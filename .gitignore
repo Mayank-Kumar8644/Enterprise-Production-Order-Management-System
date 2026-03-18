@@ -1,0 +1,15 @@
+Indubindu_files/
+Indubindu.html
+Indubindu.pdf
+flow1.png
+flow2.png
+indu_bindu_react_native_plan.md
+
+# Generated / local files
+**/node_modules/
+**/.expo/
+**/dist/
+**/web-build/
+**/*.log
+**/*.tsbuildinfo
+**/*.orig.*
