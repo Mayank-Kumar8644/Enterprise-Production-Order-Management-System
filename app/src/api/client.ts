@@ -1,17 +1,14 @@
 import axios from 'axios';
-import { Platform } from 'react-native';
 import { useAuthStore } from '../store/useAuthStore';
-
-const API_URL =
-  process.env.EXPO_PUBLIC_API_URL ||
-  (Platform.OS === 'android' ? 'http://10.0.2.2:3000' : 'http://127.0.0.1:3000');
+import { mockAxiosAdapter } from '../mock/mockBackend';
 
 export const apiClient = axios.create({
-  baseURL: API_URL,
+  baseURL: 'http://mock.local',
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json',
   },
+  adapter: mockAxiosAdapter,
 });
 
 apiClient.interceptors.request.use((config) => {

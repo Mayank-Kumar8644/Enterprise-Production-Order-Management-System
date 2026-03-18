@@ -1,20 +1,29 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, ActivityIndicator,
-  Alert, KeyboardAvoidingView, Platform, StyleSheet,
+  Alert, KeyboardAvoidingView, Platform, StyleSheet, Switch,
 } from 'react-native';
+import Constants from 'expo-constants';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiClient } from '../../../api/client';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
-import { Colors, Spacing, Radius, Typography } from '../../../theme';
+import { Colors, Radius, Typography } from '../../../theme';
+import { ConfirmationResult, signInWithPhoneNumber } from 'firebase/auth';
+import { firebaseAuth, firebaseConfig } from '../firebaseConfig';
+
+const isExpoGo = Constants.appOwnership === 'expo';
+const FirebaseRecaptchaVerifierModal = isExpoGo ? null : require('expo-firebase-recaptcha').FirebaseRecaptchaVerifierModal;
 
 export const LoginScreen = () => {
   const [phoneNumber, setPhoneNumber] = useState('');
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [loading, setLoading] = useState(false);
+  const [testMode, setTestMode] = useState(isExpoGo);
+  const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const otpInputRef = useRef<TextInput>(null);
+  const recaptchaVerifier = useRef<FirebaseRecaptchaVerifierModal>(null);
   
   const { login } = useAuthStore();
 
@@ -29,12 +38,33 @@ export const LoginScreen = () => {
       Alert.alert('Invalid Number', 'Please enter a valid 10-digit Indian phone number.');
       return;
     }
+
+    if (testMode) {
+      setOtp('123456');
+      setConfirmation(null);
+      setStep('otp');
+      return;
+    }
+
+    if (isExpoGo) {
+      Alert.alert(
+        'Firebase needs a build',
+        'Real phone OTP works in a development build or standalone app. Use Test mode inside Expo Go.'
+      );
+      return;
+    }
+
     setLoading(true);
     try {
-      await apiClient.post('/auth/request-otp', { phone: `+91${phoneNumber}` });
+      const result = await signInWithPhoneNumber(
+        firebaseAuth,
+        `+91${phoneNumber}`,
+        recaptchaVerifier.current as any
+      );
+      setConfirmation(result);
       setStep('otp');
     } catch (e: any) {
-      Alert.alert('Error', e.response?.data?.message || 'Connection failed');
+      Alert.alert('Error', e?.message || 'Failed to request OTP');
     } finally {
       setLoading(false);
     }
@@ -47,10 +77,21 @@ export const LoginScreen = () => {
     }
     setLoading(true);
     try {
-      const { data } = await apiClient.post('/auth/verify-otp', { phone: `+91${phoneNumber}`, otp });
+      let data;
+
+      if (testMode) {
+        ({ data } = await apiClient.post('/auth/verify-otp', { phone: `+91${phoneNumber}`, otp: '123456' }));
+      } else {
+        if (!confirmation) {
+          throw new Error('OTP session expired. Please request a new code.');
+        }
+        await confirmation.confirm(otp);
+        ({ data } = await apiClient.post('/auth/firebase-login', { phone: `+91${phoneNumber}` }));
+      }
+
       login(data.user, data.token);
     } catch (e: any) {
-      Alert.alert('Auth Failed', e.response?.data?.message || 'Invalid code');
+      Alert.alert('Auth Failed', e?.response?.data?.message || e?.message || 'Invalid code');
     } finally {
       setLoading(false);
     }
@@ -66,11 +107,38 @@ export const LoginScreen = () => {
           </View>
 
           <View style={s.card}>
+            <View style={s.modeRow}>
+              <View>
+                <Text style={s.modeLabel}>Test</Text>
+                <Text style={s.modeHint}>
+                  {testMode
+                    ? 'Uses 123456 for fast login'
+                    : 'Uses real Firebase OTP with invisible verification'}
+                </Text>
+              </View>
+              <Switch
+                value={testMode}
+                onValueChange={(value) => {
+                  if (!value && isExpoGo) {
+                    Alert.alert('Firebase needs a build', 'Switch to a development build to use real OTP.');
+                    return;
+                  }
+                  setTestMode(value);
+                  setOtp('');
+                  setConfirmation(null);
+                  setStep('phone');
+                }}
+                disabled={isExpoGo}
+                trackColor={{ false: Colors.border, true: Colors.brandDim }}
+                thumbColor={testMode ? Colors.brand : Colors.white}
+              />
+            </View>
+
             <Text style={s.cardTitle}>{step === 'phone' ? 'Operator Sign In' : 'Verification'}</Text>
             <Text style={s.cardSubtitle}>
               {step === 'phone' 
                 ? 'Enter your registered employee phone number' 
-                : `Enter the code sent to +91 ${phoneNumber}`}
+                : testMode ? 'Test mode is active. Use 123456 or tap Use Test OTP.' : `Enter the code sent to +91 ${phoneNumber}`}
             </Text>
 
             {step === 'phone' ? (
@@ -113,6 +181,15 @@ export const LoginScreen = () => {
                     );
                   })}
                 </View>
+                {testMode && (
+                  <TouchableOpacity
+                    onPress={() => setOtp('123456')}
+                    style={s.testOtpBtn}
+                    disabled={loading}
+                  >
+                    <Text style={s.testOtpText}>Use 123456</Text>
+                  </TouchableOpacity>
+                )}
               </TouchableOpacity>
             )}
 
@@ -130,6 +207,14 @@ export const LoginScreen = () => {
               </TouchableOpacity>
             )}
           </View>
+
+          {!testMode && FirebaseRecaptchaVerifierModal && (
+            <FirebaseRecaptchaVerifierModal
+              ref={recaptchaVerifier}
+              firebaseConfig={firebaseConfig as any}
+              attemptInvisibleVerification
+            />
+          )}
           
           <View style={s.footer}>
             <Text style={s.footerText}>Version 2.4.0 (Factory Build)</Text>
@@ -150,6 +235,9 @@ const s = StyleSheet.create({
   brandTag:  { ...Typography.xs, color: Colors.textMuted, marginTop: 10, letterSpacing: 1, textTransform: 'uppercase' },
   
   card:      { backgroundColor: Colors.bg1, padding: 30, borderRadius: Radius.xl, borderWidth: 1, borderColor: Colors.border },
+  modeRow:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: Colors.border },
+  modeLabel: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
+  modeHint:  { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
   cardTitle: { ...Typography.xl, color: Colors.textPrimary, fontWeight: '800' },
   cardSubtitle: { ...Typography.sm, color: Colors.textMuted, marginTop: 8, marginBottom: 30 },
   
@@ -164,6 +252,8 @@ const s = StyleSheet.create({
   otpBoxActive: { borderColor: Colors.brand, backgroundColor: Colors.brandDim },
   otpBoxText: { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
   otpBoxPlaceholderText: { color: Colors.textDisabled },
+  testOtpBtn: { marginTop: 12, alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 10, borderRadius: Radius.md, backgroundColor: Colors.brandDim, borderWidth: 1, borderColor: Colors.brand },
+  testOtpText: { ...Typography.sm, color: Colors.brand, fontWeight: '800' },
   
   btn:       { backgroundColor: Colors.brand, marginTop: 20, paddingVertical: 16, borderRadius: Radius.md, alignItems: 'center' },
   btnLoading:{ opacity: 0.7 },

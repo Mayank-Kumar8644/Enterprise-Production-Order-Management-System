@@ -395,6 +395,14 @@ app.post('/auth/verify-otp', (req, res) => {
   res.json({ token: `token-${user.id}`, user });
 });
 
+app.post('/auth/firebase-login', (req, res) => {
+  const clean = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
+  const user = users.find(u => u.phone.slice(-10) === clean);
+  console.log(`[AUTH] Firebase verified login for ${clean}. User found: ${!!user}`);
+  if (!user) return res.status(404).json({ message: 'Phone number not registered in the factory system.' });
+  res.json({ token: `token-${user.id}`, user });
+});
+
 // ============================================================
 // ORDER WORKFLOW (Section 4 PDF)
 // ============================================================

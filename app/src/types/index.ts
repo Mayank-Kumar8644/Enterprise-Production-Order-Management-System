@@ -122,6 +122,7 @@ export interface Order {
   dueDate: string;
   shippingMethod?: string;
   awbNumber?: string;
+  sizeVerified?: boolean;
 }
 
 export interface WorkerPerformance {
