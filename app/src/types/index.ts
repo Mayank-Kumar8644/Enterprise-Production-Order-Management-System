@@ -1,0 +1,178 @@
+// ============================================================
+// Shared TypeScript interfaces — InduBindu Factory App
+// ============================================================
+
+export type UserRole =
+  | 'admin'
+  | 'manager'
+  | 'cutting'
+  | 'tailor'
+  | 'handwork'
+  | 'qc'
+  | 'packing';
+
+export interface User {
+  id: number;
+  phone: string;
+  role: UserRole;
+  name: string;
+  employeeId?: string;
+}
+
+export type ManufacturingStage =
+  | 'pendingConfirmation'
+  | 'confirmed'
+  | 'inventoryCheck'
+  | 'readyForCutting'
+  | 'inCutting'
+  | 'readyForStitching'
+  | 'inStitching'
+  | 'readyForHandwork'
+  | 'inHandwork'
+  | 'readyForQc'
+  | 'rework'
+  | 'readyForPackaging'
+  | 'inPackaging'
+  | 'readyForShipping'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export type OrderStatus =
+  | 'pendingConfirmation'
+  | 'confirmed'
+  | 'inManufacturing'
+  | 'readyForShipping'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export type Priority = 'low' | 'medium' | 'high' | 'urgent';
+
+export interface StageTimestamp {
+  stage: ManufacturingStage;
+  startedAt?: string;
+  completedAt?: string;
+  workerId?: number;
+  workerName?: string;
+}
+
+export interface QcDecision {
+  approved: boolean;
+  rejectionReason?: string;
+  inspectedAt: string;
+  inspectorId: number;
+}
+
+export interface InventoryMatch {
+  id: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  source: 'rto' | 'exchange' | 'readyStock';
+  warehouseLocation?: string;
+}
+
+export interface ManufacturingItem {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  orderStatus?: OrderStatus;
+  orderPaymentType?: 'cod' | 'prepaid';
+  orderPriority?: Priority;
+  productName: string;
+  productImage?: string;
+  productImages?: string[];
+  measurementImage?: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  barcode: string;
+  currentStage: ManufacturingStage;
+  nextStage?: ManufacturingStage;
+  handworkRequired: boolean;
+  inventoryAvailable: boolean;
+  inventorySource?: string;
+  assignedWorkerId?: number;
+  assignedWorkerName?: string;
+  priority: Priority;
+  customer: string;
+  customerPhone?: string;
+  dueDate: string;
+  createdAt: string;
+  stageTimeline: StageTimestamp[];
+  qcDecision?: QcDecision;
+  rejectionReason?: string;
+}
+
+export interface Order {
+  id: string;
+  orderNumber: string;
+  customer: string;
+  phone: string;
+  address?: string;
+  pincode?: string;
+  orderValue: number;
+  paymentType: 'cod' | 'prepaid';
+  status: OrderStatus;
+  priority?: Priority;
+  items: ManufacturingItem[];
+  totalItems: number;
+  createdAt: string;
+  dueDate: string;
+  shippingMethod?: string;
+  awbNumber?: string;
+}
+
+export interface WorkerPerformance {
+  workerId: number;
+  workerName: string;
+  role: UserRole;
+  activeItems: number;
+  completedItems: number;
+  delayedItems: number;
+  onTimeItems: number;
+  averageLeadHours: number;
+}
+
+export interface FactoryStats {
+  totalOrders: number;
+  totalItems: number;
+  urgent: number;
+  bottlenecks: number;
+  inCutting: number;
+  readyForCutting: number;
+  inStitching: number;
+  readyForStitching: number;
+  readyForHandwork: number;
+  readyForQc: number;
+  rework: number;
+  readyForPackaging: number;
+  readyForShipping: number;
+  workers: number;
+  delayedOrders: number;
+  delayedItems: number;
+  qcRejectionRate: number;
+  tailorProductivity: number;
+  handworkProductivity: number;
+  packingProductivity: number;
+  inventoryUsage: number;
+  completedOrders: number;
+  completedItems: number;
+  workerPerformance: WorkerPerformance[];
+}
+
+export interface Worker {
+  id: number;
+  name: string;
+  role: UserRole;
+  phone: string;
+  activeItems: number;
+  completedToday: number;
+}
+
+export interface ApiError {
+  message: string;
+  code?: string;
+  statusCode?: number;
+}

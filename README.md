@@ -16,4 +16,4 @@ This workspace contains the React Native app and the local mock server used for 
 ## Notes
 
 - The design/export artifacts at the workspace root are ignored by Git.
-- The app folder has its own Git history.
+- The app folder is tracked as part of this root repository.
