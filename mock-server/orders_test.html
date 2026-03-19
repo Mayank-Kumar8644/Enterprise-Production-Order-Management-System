@@ -166,6 +166,66 @@
   <script>
     const state = { orders: [], query: '', status: 'all' };
 
+    const seedOrders = [
+      {
+        id: 'O-2401', orderNumber: '#2401', customer: 'Arjun Mehta', phone: '9088070605',
+        address: '12 Shivaji Nagar, Pune', pincode: '411005', orderValue: 18500,
+        paymentType: 'prepaid', status: 'inManufacturing', totalItems: 2, createdAt: '2026-03-10',
+        dueDate: '2026-03-18', shippingMethod: 'BluDart', sizeVerified: true,
+        items: [
+          { id: 'MI-001', orderId: 'O-2401', productName: 'Navy Blue Blazer', sku: 'BLZ-NAV-M', size: 'M', quantity: 1, barcode: 'BC001', currentStage: 'readyForCutting', priority: 'high', handworkRequired: false, inventoryAvailable: true, assignedWorkerName: null, inventorySource: 'rto', rejectionReason: null },
+          { id: 'MI-002', orderId: 'O-2401', productName: 'Matching Trouser', sku: 'TRS-BLK-M', size: 'M', quantity: 1, barcode: 'BC002', currentStage: 'inCutting', priority: 'high', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: 'Anwar Sheikh', inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2402', orderNumber: '#2402', customer: 'Vikram Singh', phone: '9012345678',
+        address: '45 MG Road, Bengaluru', pincode: '560001', orderValue: 12000,
+        paymentType: 'prepaid', status: 'inManufacturing', totalItems: 2, createdAt: '2026-03-12',
+        dueDate: '2026-03-20', shippingMethod: 'Delhivery', sizeVerified: true,
+        items: [
+          { id: 'MI-003', orderId: 'O-2402', productName: 'White Formal Shirt', sku: 'SHRT-WHT-L', size: 'L', quantity: 1, barcode: 'BC003', currentStage: 'readyForStitching', priority: 'medium', handworkRequired: false, inventoryAvailable: true, assignedWorkerName: null, inventorySource: 'exchange', rejectionReason: null },
+          { id: 'MI-004', orderId: 'O-2402', productName: 'Charcoal Trouser', sku: 'TRS-CHR-L', size: 'L', quantity: 1, barcode: 'BC004', currentStage: 'inStitching', priority: 'medium', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: 'Rajan Kumar', inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2403', orderNumber: '#2403', customer: 'Rahul Sharma', phone: '9876501234',
+        address: '7 Bandra West, Mumbai', pincode: '400050', orderValue: 45000,
+        paymentType: 'prepaid', status: 'inManufacturing', totalItems: 1, createdAt: '2026-03-10',
+        dueDate: '2026-03-17', shippingMethod: 'BluDart', sizeVerified: true,
+        items: [
+          { id: 'MI-005', orderId: 'O-2403', productName: 'Embroidered Sherwani', sku: 'SHR-EMB-40', size: '40', quantity: 1, barcode: 'BC005', currentStage: 'readyForHandwork', priority: 'urgent', handworkRequired: true, inventoryAvailable: false, assignedWorkerName: null, inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2407', orderNumber: '#2407', customer: 'Karan Mehrotra', phone: '9112233445',
+        address: '6 Park Street, Kolkata', pincode: '700016', orderValue: 16000,
+        paymentType: 'cod', status: 'pendingConfirmation', totalItems: 1, createdAt: '2026-03-15',
+        dueDate: '2026-03-21', shippingMethod: 'BluDart', sizeVerified: false,
+        items: [
+          { id: 'MI-012', orderId: 'O-2407', productName: 'Velvet Bandhgala Jacket', sku: 'BDG-VLV-40', size: '40', quantity: 1, barcode: 'BC012', currentStage: 'pendingConfirmation', priority: 'medium', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: null, inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2411', orderNumber: '#2411', customer: 'Siddharth Rao', phone: '9011223344',
+        address: '5 Koramangala, Bengaluru', pincode: '560034', orderValue: 11000,
+        paymentType: 'prepaid', status: 'confirmed', totalItems: 1, createdAt: '2026-03-16',
+        dueDate: '2026-03-25', shippingMethod: 'Shiprocket', sizeVerified: false,
+        items: [
+          { id: 'MI-017', orderId: 'O-2411', productName: 'Pintuck Kurta', sku: 'KRT-PIN-L', size: 'L', quantity: 1, barcode: 'BC017', currentStage: 'confirmed', priority: 'medium', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: null, inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2398', orderNumber: '#2398', customer: 'Neha Kapoor', phone: '9221100110',
+        address: '18 MG Road, Jaipur', pincode: '302001', orderValue: 24600,
+        paymentType: 'prepaid', status: 'delivered', totalItems: 2, createdAt: '2026-02-26',
+        dueDate: '2026-03-05', shippingMethod: 'Delhivery', sizeVerified: true, awbNumber: 'SR-55110',
+        items: [
+          { id: 'MI-021', orderId: 'O-2398', productName: 'Powder Pink Anarkali', sku: 'ANK-PPK-38', size: '38', quantity: 1, barcode: 'BC021', currentStage: 'delivered', priority: 'medium', handworkRequired: true, inventoryAvailable: false, assignedWorkerName: 'Fatima Shaikh', inventorySource: null, rejectionReason: null },
+          { id: 'MI-022', orderId: 'O-2398', productName: 'Embroidered Dupatta', sku: 'DUP-EMB-FS', size: 'Free', quantity: 1, barcode: 'BC022', currentStage: 'delivered', priority: 'low', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: 'Rajan Kumar', inventorySource: null, rejectionReason: null },
+        ],
+      },
+    ];
+
     const fmt = (v) => v == null || v === '' ? '—' : String(v);
 
     function renderStats(orders) {
@@ -292,12 +352,8 @@
       }, 50);
     }
 
-    Promise.all([
-      fetch('/orders').then(r => r.json()),
-    ]).then(([orders]) => {
-      state.orders = orders;
-      render();
-    });
+    state.orders = seedOrders;
+    render();
 
     document.getElementById('search').addEventListener('input', (e) => {
       state.query = e.target.value;

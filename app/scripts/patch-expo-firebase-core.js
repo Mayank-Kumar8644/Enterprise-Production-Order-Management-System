@@ -1,108 +1,105 @@
 const fs = require('fs');
 const path = require('path');
 
-const filePath = path.join(__dirname, '..', 'node_modules', 'expo-firebase-core', 'android', 'build.gradle');
+const buildGradlePath = path.join(__dirname, '..', 'node_modules', 'expo-firebase-core', 'android', 'build.gradle');
+const firebaseCoreModulePath = path.join(
+  __dirname,
+  '..',
+  'node_modules',
+  'expo-firebase-core',
+  'android',
+  'src',
+  'main',
+  'java',
+  'expo',
+  'modules',
+  'firebase',
+  'core',
+  'FirebaseCoreModule.java'
+);
+const firebaseCorePackagePath = path.join(
+  __dirname,
+  '..',
+  'node_modules',
+  'expo-firebase-core',
+  'android',
+  'src',
+  'main',
+  'java',
+  'expo',
+  'modules',
+  'firebase',
+  'core',
+  'FirebaseCorePackage.java'
+);
 
-function ensureFile(file, contents) {
-  const directory = path.dirname(file);
-  if (!fs.existsSync(directory)) {
-    fs.mkdirSync(directory, { recursive: true });
-  }
-  if (!fs.existsSync(file)) {
-    fs.writeFileSync(file, contents);
-  }
+if (!fs.existsSync(buildGradlePath)) {
+  process.exit(0);
 }
 
-const patches = [
-  {
-    file: filePath,
-    from: /classifier\s*=\s*'sources'/,
-    to: "archiveClassifier.set('sources')",
-    label: 'androidSourcesJar classifier',
-  },
-  {
-    file: filePath,
-    from: /android \{\n  compileSdkVersion safeExtGet\("compileSdkVersion", 31\)\n/,
-    to: 'android {\n  compileSdkVersion safeExtGet("compileSdkVersion", 31)\n\n  publishing {\n    singleVariant("release") {}\n  }\n',
-    label: 'Android publishing singleVariant release',
-  },
-  {
-    file: path.join(__dirname, '..', 'node_modules', 'expo-firebase-core', 'android', 'src', 'main', 'java', 'expo', 'modules', 'firebase', 'core', 'FirebaseCoreModule.java'),
-    from: /package expo\.modules\.firebase\.core;[\s\S]*?public class FirebaseCoreModule extends ExportedModule \{[\s\S]*?\n\}/,
-    to: `package expo.modules.firebase.core;
+let content = fs.readFileSync(buildGradlePath, 'utf8');
+let changed = false;
+
+if (content.includes("classifier = 'sources'")) {
+  content = content.replace("classifier = 'sources'", "archiveClassifier.set('sources')");
+  changed = true;
+}
+
+const androidBlockNeedle = 'android {\n  compileSdkVersion safeExtGet("compileSdkVersion", 31)\n';
+if (content.includes(androidBlockNeedle) && !content.includes('singleVariant("release")')) {
+  content = content.replace(
+    androidBlockNeedle,
+    'android {\n  compileSdkVersion safeExtGet("compileSdkVersion", 31)\n\n  publishing {\n    singleVariant("release") {}\n  }\n'
+  );
+  changed = true;
+}
+
+if (changed) {
+  fs.writeFileSync(buildGradlePath, content);
+  console.log('[postinstall] patched expo-firebase-core Gradle compatibility');
+}
+
+if (fs.existsSync(firebaseCoreModulePath)) {
+  fs.writeFileSync(
+    firebaseCoreModulePath,
+    `package expo.modules.firebase.core;
 
 import java.util.Collections;
 import java.util.List;
 
 import expo.modules.core.interfaces.InternalModule;
 
-/**
- * Compatibility shim for newer Expo modules. The app only needs the FirebaseCoreService
- * interface provider, so this legacy constants module is kept as a no-op internal module.
- */
 public class FirebaseCoreModule implements InternalModule {
   @Override
   public List<Class> getExportedInterfaces() {
     return Collections.emptyList();
   }
-}`,
-    label: 'FirebaseCoreModule compatibility shim',
-  },
-  {
-    file: path.join(__dirname, '..', 'node_modules', 'expo-firebase-core', 'android', 'src', 'main', 'java', 'expo', 'modules', 'firebase', 'core', 'FirebaseCorePackage.java'),
-    from: /import expo\.modules\.core\.ExportedModule;\n/, 
-    to: '',
-    label: 'FirebaseCorePackage import',
-  },
-  {
-    file: path.join(__dirname, '..', 'android', 'gradle.properties'),
-    from: /org\.gradle\.parallel=true\n/,
-    to: "org.gradle.parallel=true\norg.gradle.caching=true\norg.gradle.configureondemand=true\norg.gradle.daemon=true\n",
-    label: 'Gradle cache settings',
-  },
-];
-
-for (const patch of patches) {
-  if (!fs.existsSync(patch.file)) continue;
-  const original = fs.readFileSync(patch.file, 'utf8');
-  const updated = original.replace(patch.from, patch.to);
-  if (updated !== original) {
-    fs.writeFileSync(patch.file, updated);
-    console.log(`[postinstall] patched ${patch.label}`);
-  }
+}
+`
+  );
+  console.log('[postinstall] patched expo-firebase-core FirebaseCoreModule.java');
 }
 
-ensureFile(
-  path.join(
-    __dirname,
-    '..',
-    'node_modules',
-    'react-native-webview',
-    'android',
-    'build',
-    'generated',
-    'source',
-    'codegen',
-    'jni',
-    'stub.cpp'
-  ),
-  'int react_codegen_RNCWebViewSpec_stub = 0;\n'
-);
+if (fs.existsSync(firebaseCorePackagePath)) {
+  fs.writeFileSync(
+    firebaseCorePackagePath,
+    `package expo.modules.firebase.core;
 
-ensureFile(
-  path.join(
-    __dirname,
-    '..',
-    'node_modules',
-    '@react-native-async-storage',
-    'async-storage',
-    'android',
-    'build',
-    'generated',
-    'source',
-    'codegen',
-    'jni',
-    'stub.cpp'
-  ),
-  'int rnasyncstorage_stub = 0;\n'
-);
+import android.content.Context;
+
+import java.util.Collections;
+import java.util.List;
+
+import expo.modules.core.BasePackage;
+import expo.modules.core.interfaces.InternalModule;
+
+public class FirebaseCorePackage extends BasePackage {
+  @Override
+  public List<InternalModule> createInternalModules(Context context) {
+    return Collections.singletonList((InternalModule) new FirebaseCoreService(context));
+  }
+}
+`
+  );
+  console.log('[postinstall] patched expo-firebase-core FirebaseCorePackage.java');
+}
