@@ -20,7 +20,7 @@ export const LoginScreen = () => {
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [loading, setLoading] = useState(false);
-  const [testMode, setTestMode] = useState(isExpoGo);
+  const [testMode, setTestMode] = useState(true);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const otpInputRef = useRef<TextInput>(null);
   const recaptchaVerifier = useRef<FirebaseRecaptchaVerifierModal>(null);
