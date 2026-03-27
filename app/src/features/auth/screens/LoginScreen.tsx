@@ -7,10 +7,12 @@ import Constants from 'expo-constants';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiClient } from '../../../api/client';
 import { useAuthStore } from '../../../store/useAuthStore';
+import { useDataModeStore } from '../../../store/useDataModeStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
 import { ConfirmationResult, signInWithPhoneNumber } from 'firebase/auth';
 import { firebaseAuth, firebaseConfig } from '../firebaseConfig';
+import { syncShopifyDatabase } from '../../../mock/mockBackend';
 
 const isExpoGo = Constants.appOwnership === 'expo';
 const FirebaseRecaptchaVerifierModal = isExpoGo ? null : require('expo-firebase-recaptcha').FirebaseRecaptchaVerifierModal;
@@ -20,18 +22,38 @@ export const LoginScreen = () => {
   const [otp, setOtp] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [loading, setLoading] = useState(false);
+  const [dataModeLoading, setDataModeLoading] = useState(false);
   const [testMode, setTestMode] = useState(true);
   const [confirmation, setConfirmation] = useState<ConfirmationResult | null>(null);
   const otpInputRef = useRef<TextInput>(null);
-  const recaptchaVerifier = useRef<FirebaseRecaptchaVerifierModal>(null);
+  const recaptchaVerifier = useRef<any>(null);
   
   const { login } = useAuthStore();
+  const { mode: dataMode, setMode: setDataMode } = useDataModeStore();
 
   const otpDigits = useMemo(() => {
     const digits = otp.slice(0, 6).split('');
     while (digits.length < 6) digits.push('');
     return digits;
   }, [otp]);
+
+  const handleDataModeChange = async (enabled: boolean) => {
+    if (!enabled) {
+      setDataMode('factory');
+      return;
+    }
+
+    setDataModeLoading(true);
+    try {
+      await syncShopifyDatabase();
+      setDataMode('shopify');
+      Alert.alert('Shopify synced', 'Loaded a separate Shopify-backed snapshot for testing.');
+    } catch (e: any) {
+      Alert.alert('Shopify sync failed', e?.message || 'Could not load Shopify preview data.');
+    } finally {
+      setDataModeLoading(false);
+    }
+  };
 
   const handleRequestOtp = async () => {
     if (phoneNumber.length !== 10) {
@@ -107,6 +129,24 @@ export const LoginScreen = () => {
           </View>
 
           <View style={s.card}>
+            <View style={s.modeRow}>
+              <View>
+                <Text style={s.modeLabel}>Data Source</Text>
+                <Text style={s.modeHint}>
+                  {dataMode === 'factory'
+                    ? 'Current factory mock database'
+                    : 'Shopify snapshot stored separately'}
+                </Text>
+              </View>
+              <Switch
+                value={dataMode === 'shopify'}
+                onValueChange={handleDataModeChange}
+                disabled={dataModeLoading}
+                trackColor={{ false: Colors.border, true: Colors.brandDim }}
+                thumbColor={dataMode === 'shopify' ? Colors.brand : Colors.white}
+              />
+            </View>
+
             <View style={s.modeRow}>
               <View>
                 <Text style={s.modeLabel}>Test</Text>
@@ -218,7 +258,7 @@ export const LoginScreen = () => {
           
           <View style={s.footer}>
             <Text style={s.footerText}>Version 2.4.0 (Factory Build)</Text>
-            <Text style={s.footerSub}>Authorized Access Only</Text>
+            <Text style={s.footerSub}>{dataMode === 'factory' ? 'Factory data active' : 'Shopify snapshot active'}</Text>
           </View>
         </View>
       </KeyboardAvoidingView>

@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AxiosError, type AxiosAdapter, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import type { FactoryStats, InventoryMatch, ManufacturingItem, Order, User, Worker } from '../types';
 import { DEFAULT_MEASUREMENT_IMAGE, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
+import { getDataMode, type DataMode } from '../store/useDataModeStore';
 
 export type MockDatabase = {
   users: User[];
@@ -11,8 +12,10 @@ export type MockDatabase = {
   otps: Record<string, string>;
 };
 
-const STORAGE_KEY = 'indubindu.mock-db.v1';
+const FACTORY_STORAGE_KEY = 'indubindu.mock-db.v1';
+const SHOPIFY_STORAGE_KEY = 'indubindu.shopify-db.v1';
 const DEFAULT_OTP = '123456';
+const SHOPIFY_PREVIEW_URL = process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || 'http://127.0.0.1:3000/shopify/preview';
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
   'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
@@ -23,7 +26,9 @@ const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, 
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
 
 let memoryDb: MockDatabase | null = null;
+let shopifyMemoryDb: MockDatabase | null = null;
 let loadPromise: Promise<MockDatabase> | null = null;
+let shopifyLoadPromise: Promise<MockDatabase> | null = null;
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 
@@ -35,16 +40,46 @@ const freshDb = (): MockDatabase => ({
   otps: {},
 });
 
-const persist = async () => {
-  if (!memoryDb) return;
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(memoryDb));
+const freshShopifyDb = (): MockDatabase => ({
+  users: clone(seedUsers),
+  inventory: [],
+  items: [],
+  orders: [],
+  otps: {},
+});
+
+const persist = async (mode: DataMode = 'factory') => {
+  const db = mode === 'shopify' ? shopifyMemoryDb : memoryDb;
+  if (!db) return;
+  await AsyncStorage.setItem(mode === 'shopify' ? SHOPIFY_STORAGE_KEY : FACTORY_STORAGE_KEY, JSON.stringify(db));
 };
 
-const loadDb = async (): Promise<MockDatabase> => {
+const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => {
+  if (mode === 'shopify') {
+    if (shopifyMemoryDb) return shopifyMemoryDb;
+    if (!shopifyLoadPromise) {
+      shopifyLoadPromise = (async () => {
+        const raw = await AsyncStorage.getItem(SHOPIFY_STORAGE_KEY);
+        if (raw) {
+          try {
+            shopifyMemoryDb = JSON.parse(raw) as MockDatabase;
+          } catch {
+            shopifyMemoryDb = freshShopifyDb();
+          }
+        } else {
+          shopifyMemoryDb = freshShopifyDb();
+        }
+        await persist('shopify');
+        return shopifyMemoryDb;
+      })();
+    }
+    return shopifyLoadPromise;
+  }
+
   if (memoryDb) return memoryDb;
   if (!loadPromise) {
     loadPromise = (async () => {
-      const raw = await AsyncStorage.getItem(STORAGE_KEY);
+      const raw = await AsyncStorage.getItem(FACTORY_STORAGE_KEY);
       if (raw) {
         try {
           memoryDb = JSON.parse(raw) as MockDatabase;
@@ -54,7 +89,7 @@ const loadDb = async (): Promise<MockDatabase> => {
       } else {
         memoryDb = freshDb();
       }
-      await persist();
+      await persist('factory');
       return memoryDb;
     })();
   }
@@ -63,7 +98,119 @@ const loadDb = async (): Promise<MockDatabase> => {
 
 export const resetMockDatabase = async () => {
   memoryDb = freshDb();
-  await persist();
+  await persist('factory');
+};
+
+const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): Order['paymentType'] => {
+  const normalized = String(financialStatus || '').toLowerCase();
+  if (normalized.includes('paid') || normalized.includes('partially')) return 'prepaid';
+  return 'cod';
+};
+
+const mapShopifyFulfillmentStatusToOrderStatus = (fulfillmentStatus: string | null | undefined): Order['status'] => {
+  const normalized = String(fulfillmentStatus || '').toLowerCase();
+  if (normalized.includes('fulfilled')) return 'shipped';
+  if (normalized.includes('partial')) return 'inManufacturing';
+  return 'confirmed';
+};
+
+const toDatePlusDays = (value: string, days: number) => {
+  const date = new Date(value || todayKey());
+  date.setDate(date.getDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
+const buildShopifySnapshotDb = (payload: any): MockDatabase => {
+  const products = Array.isArray(payload?.products) ? payload.products : [];
+  const orders = Array.isArray(payload?.orders) ? payload.orders : [];
+
+  const shopifyOrders: Order[] = orders.map((order: any, index: number) => {
+    const lineItems = Array.isArray(order.lineItems) ? order.lineItems : [];
+    const orderId = String(order.id || `shopify-order-${index + 1}`);
+    const createdAt = String(order.createdAt || todayKey()).slice(0, 10);
+    const paymentType = mapShopifyFinancialStatusToPaymentType(order.financialStatus || order.displayFinancialStatus);
+    const status = mapShopifyFulfillmentStatusToOrderStatus(order.fulfillmentStatus || order.displayFulfillmentStatus);
+    const items = lineItems.map((item: any, itemIndex: number) => ({
+      id: `${orderId}-item-${itemIndex + 1}`,
+      orderId,
+      orderNumber: String(order.name || orderId),
+      productName: String(item.title || 'Shopify Item'),
+      productImage: undefined,
+      productImages: [],
+      measurementImage: DEFAULT_MEASUREMENT_IMAGE,
+      sku: String(item.sku || item.variantSku || `${orderId}-${itemIndex + 1}`),
+      size: String(item.variantTitle || item.size || 'N/A'),
+      quantity: Number(item.quantity || 1),
+      barcode: String(item.sku || item.barcode || `${orderId}-${itemIndex + 1}`),
+      currentStage: status === 'shipped' ? 'shipped' : 'confirmed',
+      handworkRequired: false,
+      inventoryAvailable: false,
+      assignedWorkerId: undefined,
+      assignedWorkerName: undefined,
+      priority: 'medium',
+      customer: String(order.customer?.displayName || order.customer?.name || order.shippingAddress?.name || order.customer?.email || 'Shopify Customer'),
+      customerPhone: String(order.customer?.phone || order.shippingAddress?.phone || ''),
+      dueDate: toDatePlusDays(createdAt, 7),
+      createdAt,
+      stageTimeline: [],
+      qcDecision: undefined,
+      rejectionReason: undefined,
+    } as ManufacturingItem));
+
+    return {
+      id: orderId,
+      orderNumber: String(order.name || orderId),
+      customer: String(order.customer?.displayName || order.customer?.name || order.shippingAddress?.name || 'Shopify Customer'),
+      phone: String(order.customer?.phone || order.shippingAddress?.phone || ''),
+      address: [order.shippingAddress?.address1, order.shippingAddress?.address2, order.shippingAddress?.city, order.shippingAddress?.province, order.shippingAddress?.zip, order.shippingAddress?.country].filter(Boolean).join(', '),
+      pincode: String(order.shippingAddress?.zip || ''),
+      orderValue: Number(order.totalPriceSet?.shopMoney?.amount || 0),
+      paymentType,
+      status,
+      totalItems: items.reduce((sum: number, item: ManufacturingItem) => sum + Number(item.quantity || 0), 0) || items.length,
+      createdAt,
+      dueDate: toDatePlusDays(createdAt, 7),
+      shippingMethod: 'Shopify',
+      sizeVerified: false,
+      items,
+    } as Order;
+  });
+
+  const shopifyItems = shopifyOrders.flatMap(order => order.items || []);
+  const shopifyInventory: InventoryMatch[] = products.flatMap((product: any, index: number) => {
+    const variants = Array.isArray(product.variants) ? product.variants : [];
+    return variants.map((variant: any, variantIndex: number) => ({
+      id: String(variant.id || `${product.id || 'shopify-product'}-${variantIndex + 1}`),
+      sku: String(variant.sku || `${product.handle || 'shopify'}-${variantIndex + 1}`),
+      size: String(variant.title || product.productType || 'N/A'),
+      quantity: Number(variant.inventoryQuantity || 0),
+      source: 'shopify',
+      warehouseLocation: 'shopify-sync',
+    })) as InventoryMatch[];
+  });
+
+  return {
+    users: clone(seedUsers),
+    inventory: shopifyInventory,
+    items: shopifyItems,
+    orders: shopifyOrders,
+    otps: {},
+  };
+};
+
+export const syncShopifyDatabase = async () => {
+  const response = await fetch(SHOPIFY_PREVIEW_URL);
+  if (!response.ok) {
+    throw new Error(`Failed to load Shopify preview data (${response.status})`);
+  }
+  const preview = await response.json();
+  if (!preview?.ok) {
+    throw new Error(preview?.message || 'Shopify preview endpoint returned an error');
+  }
+
+  shopifyMemoryDb = buildShopifySnapshotDb(preview);
+  await persist('shopify');
+  return shopifyMemoryDb;
 };
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
@@ -400,6 +547,11 @@ const handleGet = (db: MockDatabase, pathname: string, url: URL, config: AxiosRe
 const handlePost = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
+  if (getDataMode() === 'shopify' && (pathname.startsWith('/orders/') || pathname.startsWith('/items/'))) {
+    if (!pathname.startsWith('/auth/')) {
+      throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
+    }
+  }
   if (pathname === '/auth/request-otp') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
     const user = db.users.find(entry => entry.phone.slice(-10) === clean);
@@ -464,6 +616,9 @@ const handlePost = (db: MockDatabase, pathname: string, config: AxiosRequestConf
 
 const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const parts = getPathParts(pathname);
+  if (getDataMode() === 'shopify') {
+    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
+  }
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
     db.users = db.users.filter(user => String(user.id) !== parts[2]);
     return createResponse(config, 200, { success: true });
@@ -472,7 +627,8 @@ const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestCo
 };
 
 export const mockAxiosAdapter: AxiosAdapter = async (config) => {
-  const db = await loadDb();
+  const mode = getDataMode();
+  const db = await loadDb(mode);
   const url = parseUrl(config);
   const pathname = url.pathname.replace(/\/$/, '') || '/';
   const method = String(config.method || 'get').toLowerCase();
@@ -485,7 +641,7 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
     else if (method === 'put') response = createResponse(config, 200, { success: true });
     else throw createError(config, 405, `Unsupported method: ${method}`);
 
-    await persist();
+    await persist(mode);
     return response;
   } catch (error) {
     if (error instanceof AxiosError) throw error;

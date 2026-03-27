@@ -52,6 +52,33 @@ If you want to inspect it locally:
 2. Run `node index.js`
 3. Open `http://127.0.0.1:3000/orders-test`
 
+## Shopify integration
+
+The mock server now includes a Shopify preview bridge and webhook verifier.
+
+Set these environment variables in `mock-server/` before running the server:
+
+- `SHOPIFY_SHOP_DOMAIN`
+- `SHOPIFY_ADMIN_ACCESS_TOKEN`
+- `SHOPIFY_WEBHOOK_SECRET`
+
+Preview data is available from `GET /shopify/preview` and returns JSON in this shape:
+
+- `shop` - basic shop metadata such as `id`, `name`, `email`, `myshopifyDomain`, `currencyCode`, and `primaryDomain`
+- `products` - GraphQL `nodes` mapped to plain JSON objects with `variants`, `images`, `tags`, and timestamps
+- `orders` - GraphQL `nodes` mapped to plain JSON objects with `customer`, `shippingAddress`, `lineItems`, status fields, and totals
+
+Webhook callbacks can be sent to `POST /shopify/webhooks/:topic`. The server verifies the `X-Shopify-Hmac-Sha256` signature with `SHOPIFY_WEBHOOK_SECRET`.
+
+## App data modes
+
+Inside the app login screen, there is now a data-source switch:
+
+- `Factory` keeps using the current local mock database that supports edits and workflow actions.
+- `Shopify` loads a separate snapshot database synced from the Shopify preview endpoint and is read-only for editing actions.
+
+The Shopify snapshot stays stored separately from the factory data so you can switch back and forth without losing the current mock state.
+
 ## Test accounts
 
 The mock backend includes these roles:

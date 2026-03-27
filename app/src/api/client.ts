@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { useAuthStore } from '../store/useAuthStore';
+import { getDataMode } from '../store/useDataModeStore';
 import { mockAxiosAdapter } from '../mock/mockBackend';
 
 export const apiClient = axios.create({
@@ -13,9 +14,12 @@ export const apiClient = axios.create({
 
 apiClient.interceptors.request.use((config) => {
   const token = useAuthStore.getState().token;
+  const dataMode = getDataMode();
+  config.headers = config.headers || {};
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  config.headers['X-InduBindu-Data-Mode'] = dataMode;
   return config;
 }, (error) => {
   console.error('[API Request Error]', error);

@@ -1,10 +1,15 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({
+  verify: (req, res, buf) => {
+    req.rawBody = Buffer.from(buf);
+  },
+}));
 
 // ============================================================
 // USERS / WORKERS
@@ -216,6 +221,7 @@ let orders = [
 
 const otps = {};
 const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80';
+const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2026-01';
 
 const PRIORITY_SCORE = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE = { prepaid: 0, cod: 1 };
@@ -267,6 +273,241 @@ const sortItemsByPriority = (a, b) => {
 };
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
+
+const getShopifyConfig = () => {
+  const shopDomain = String(process.env.SHOPIFY_SHOP_DOMAIN || process.env.SHOPIFY_STORE_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  const accessToken = String(process.env.SHOPIFY_ADMIN_ACCESS_TOKEN || process.env.SHOPIFY_ACCESS_TOKEN || '').trim();
+  const webhookSecret = String(process.env.SHOPIFY_WEBHOOK_SECRET || '').trim();
+
+  return { shopDomain, accessToken, webhookSecret };
+};
+
+const shopifyGraphQL = async (query, variables = {}) => {
+  const { shopDomain, accessToken } = getShopifyConfig();
+
+  if (!shopDomain || !accessToken) {
+    const error = new Error('Missing Shopify configuration. Set SHOPIFY_SHOP_DOMAIN and SHOPIFY_ADMIN_ACCESS_TOKEN.');
+    error.code = 'SHOPIFY_CONFIG_MISSING';
+    throw error;
+  }
+
+  const response = await fetch(`https://${shopDomain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Shopify-Access-Token': accessToken,
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+
+  const json = await response.json().catch(() => ({}));
+
+  if (!response.ok || json.errors) {
+    const error = new Error(`Shopify GraphQL request failed with status ${response.status}`);
+    error.status = response.status;
+    error.details = json.errors || json;
+    throw error;
+  }
+
+  return json;
+};
+
+const verifyShopifyWebhook = (req) => {
+  const { webhookSecret } = getShopifyConfig();
+  if (!webhookSecret) {
+    const error = new Error('Missing Shopify webhook secret. Set SHOPIFY_WEBHOOK_SECRET.');
+    error.code = 'SHOPIFY_WEBHOOK_SECRET_MISSING';
+    throw error;
+  }
+
+  const signature = String(req.get('x-shopify-hmac-sha256') || '').trim();
+  const body = req.rawBody || Buffer.from('');
+
+  if (!signature || !body.length) return false;
+
+  const expected = crypto.createHmac('sha256', webhookSecret).update(body).digest('base64');
+  const expectedBuffer = Buffer.from(expected, 'utf8');
+  const signatureBuffer = Buffer.from(signature, 'utf8');
+
+  if (expectedBuffer.length !== signatureBuffer.length) return false;
+  return crypto.timingSafeEqual(expectedBuffer, signatureBuffer);
+};
+
+const normalizeShopifyShop = (shop) => ({
+  id: shop.id,
+  name: shop.name,
+  email: shop.email,
+  myshopifyDomain: shop.myshopifyDomain,
+  currencyCode: shop.currencyCode,
+  primaryDomain: shop.primaryDomain || null,
+});
+
+const normalizeShopifyProduct = (product) => ({
+  id: product.id,
+  title: product.title,
+  handle: product.handle,
+  vendor: product.vendor,
+  productType: product.productType,
+  status: product.status,
+  tags: product.tags || [],
+  createdAt: product.createdAt,
+  updatedAt: product.updatedAt,
+  options: product.options || [],
+  images: (product.images?.nodes || []).map(image => ({
+    id: image.id,
+    url: image.url,
+    altText: image.altText,
+  })),
+  variants: (product.variants?.nodes || []).map(variant => ({
+    id: variant.id,
+    title: variant.title,
+    sku: variant.sku,
+    barcode: variant.barcode,
+    price: variant.price,
+    inventoryQuantity: variant.inventoryQuantity,
+    availableForSale: variant.availableForSale,
+  })),
+});
+
+const normalizeShopifyOrder = (order) => ({
+  id: order.id,
+  name: order.name,
+  email: order.email,
+  financialStatus: order.displayFinancialStatus,
+  fulfillmentStatus: order.displayFulfillmentStatus,
+  createdAt: order.createdAt,
+  updatedAt: order.updatedAt,
+  totalPrice: order.totalPriceSet?.shopMoney || null,
+  customer: order.customer ? {
+    id: order.customer.id,
+    displayName: order.customer.displayName,
+    email: order.customer.email,
+    phone: order.customer.phone,
+  } : null,
+  shippingAddress: order.shippingAddress || null,
+  lineItems: (order.lineItems?.nodes || []).map(item => ({
+    title: item.title,
+    quantity: item.quantity,
+    sku: item.sku,
+    variantTitle: item.variantTitle,
+  })),
+});
+
+const SHOP_QUERY = `#graphql
+  query ShopifyPreviewShop {
+    shop {
+      id
+      name
+      email
+      myshopifyDomain
+      currencyCode
+      primaryDomain {
+        host
+        url
+      }
+    }
+  }
+`;
+
+const PRODUCTS_QUERY = `#graphql
+  query ShopifyPreviewProducts($first: Int!) {
+    products(first: $first, sortKey: UPDATED_AT, reverse: true) {
+      nodes {
+        id
+        title
+        handle
+        vendor
+        productType
+        status
+        tags
+        createdAt
+        updatedAt
+        options {
+          name
+          values
+        }
+        images(first: 5) {
+          nodes {
+            id
+            url
+            altText
+          }
+        }
+        variants(first: 5) {
+          nodes {
+            id
+            title
+            sku
+            barcode
+            price
+            inventoryQuantity
+            availableForSale
+          }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        hasPreviousPage
+      }
+    }
+  }
+`;
+
+const ORDERS_QUERY = `#graphql
+  query ShopifyPreviewOrders($first: Int!) {
+    orders(first: $first, sortKey: PROCESSED_AT, reverse: true) {
+      nodes {
+        id
+        name
+        email
+        displayFinancialStatus
+        displayFulfillmentStatus
+        createdAt
+        updatedAt
+        totalPriceSet {
+          shopMoney {
+            amount
+            currencyCode
+          }
+        }
+        customer {
+          id
+          displayName
+          email
+          phone
+        }
+        shippingAddress {
+          name
+          address1
+          address2
+          city
+          province
+          zip
+          country
+          phone
+        }
+        lineItems(first: 5) {
+          nodes {
+            title
+            quantity
+            sku
+            variantTitle
+          }
+        }
+      }
+      pageInfo {
+        hasNextPage
+        hasPreviousPage
+      }
+    }
+  }
+`;
+
+const parsePreviewLimit = (value, fallback) => {
+  const parsed = Number.parseInt(String(value || ''), 10);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.min(parsed, 25);
+  return fallback;
+};
 
 const normalizeItem = (item) => ({
   ...item,
@@ -344,6 +585,88 @@ app.get('/orders-test', (req, res) => {
 
 app.get('/qrs', (req, res) => {
   res.sendFile(path.join(__dirname, 'qr_template.html'));
+});
+
+// ============================================================
+// SHOPIFY
+// ============================================================
+
+app.get('/shopify/preview', async (req, res) => {
+  const { shopDomain, accessToken } = getShopifyConfig();
+  if (!shopDomain || !accessToken) {
+    return res.status(400).json({
+      ok: false,
+      message: 'Shopify is not configured.',
+      required: ['SHOPIFY_SHOP_DOMAIN', 'SHOPIFY_ADMIN_ACCESS_TOKEN'],
+      format: 'JSON via Shopify GraphQL Admin API',
+      canFetch: [
+        'shop { id name email myshopifyDomain currencyCode primaryDomain { host url } }',
+        'products(first: N) { nodes { id title handle vendor productType status tags createdAt updatedAt options variants images } pageInfo }',
+        'orders(first: N) { nodes { id name email displayFinancialStatus displayFulfillmentStatus createdAt updatedAt totalPriceSet customer shippingAddress lineItems } pageInfo }',
+      ],
+      note: 'Provide the store domain and a valid Admin API access token before retrying.',
+    });
+  }
+
+  const productsFirst = parsePreviewLimit(req.query.productsFirst, 5);
+  const ordersFirst = parsePreviewLimit(req.query.ordersFirst, 5);
+
+  try {
+    const [shopResult, productsResult, ordersResult] = await Promise.all([
+      shopifyGraphQL(SHOP_QUERY),
+      shopifyGraphQL(PRODUCTS_QUERY, { first: productsFirst }),
+      shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst }),
+    ]);
+
+    const shop = normalizeShopifyShop(shopResult.data.shop);
+    const products = (productsResult.data.products?.nodes || []).map(normalizeShopifyProduct);
+    const orders = (ordersResult.data.orders?.nodes || []).map(normalizeShopifyOrder);
+
+    return res.json({
+      ok: true,
+      format: 'json',
+      source: 'shopify-admin-graphql',
+      shop,
+      products,
+      orders,
+      pageInfo: {
+        products: productsResult.data.products?.pageInfo || null,
+        orders: ordersResult.data.orders?.pageInfo || null,
+      },
+    });
+  } catch (error) {
+    return res.status(error.status || 502).json({
+      ok: false,
+      message: error.message,
+      code: error.code,
+      details: error.details || null,
+    });
+  }
+});
+
+app.post('/shopify/webhooks/:topic', (req, res) => {
+  try {
+    if (!verifyShopifyWebhook(req)) {
+      return res.status(401).json({
+        ok: false,
+        message: 'Invalid Shopify webhook signature.',
+      });
+    }
+
+    return res.json({
+      ok: true,
+      topic: req.params.topic,
+      receivedAt: new Date().toISOString(),
+      payloadFormat: 'json',
+      payloadKeys: req.body && typeof req.body === 'object' ? Object.keys(req.body) : [],
+    });
+  } catch (error) {
+    return res.status(503).json({
+      ok: false,
+      message: error.message,
+      code: error.code,
+    });
+  }
 });
 
 // ============================================================
