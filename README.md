@@ -128,3 +128,49 @@ Use these sample barcodes from the mock data:
 
 - The app folder is tracked as part of this root repository.
 - `node_modules` folders are ignored and should be installed locally with `npm install`.
+
+## RAID server workspace
+
+If you want to run commands on the RAID server and keep them scoped to the `yash` workspace, use the helper scripts in `scripts/`:
+
+- Sync this repo to the RAID workspace:
+  - `bash scripts/raid-sync.sh`
+- Run any shell command on the server after forcing `cd` into the remote workspace first:
+  - `bash scripts/raid-run.sh 'npm start'`
+  - `bash scripts/raid-run.sh 'cd app && npm run android'`
+  - `bash scripts/raid-run.sh 'cd mock-server && node index.js'`
+
+Defaults:
+
+- host: `10.36.16.97`
+- user: `raid`
+- remote workspace: `/home/raid/yash/InduBindu_App`
+
+You can override any of those with environment variables, for example:
+
+```bash
+RAID_REMOTE_DIR=/home/raid/yash/InduBindu_App bash scripts/raid-run.sh 'npm start'
+```
+
+For Android builds, the remote host still needs the Android toolchain, Java, Node.js, and project dependencies installed. The script only moves execution; it does not provision those tools.
+
+## Cloudflare setup
+
+Use Cloudflare Tunnel to give the backend a stable public HTTPS URL without exposing the server IP.
+
+Recommended flow:
+
+1. Run the backend locally on the server:
+   - `cd mock-server && npm run start`
+2. Open a tunnel to that backend:
+   - `bash scripts/cloudflare-tunnel.sh`
+3. Copy the tunnel URL or map it to a custom hostname in Cloudflare.
+4. Set the mobile app API URL to that HTTPS hostname in `app/.env`:
+   - `EXPO_PUBLIC_API_URL=https://api.indubindu.com`
+5. Rebuild the Android release APK so the hostname is baked into the bundle.
+
+Notes:
+
+- The app must not point at `127.0.0.1` or `10.x.x.x` in production.
+- Only the backend talks to MongoDB Atlas; the phone never connects to Atlas directly.
+- If you use a custom Cloudflare hostname, keep it HTTPS and stable across devices.
