@@ -4,14 +4,10 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_ENV_FILE="$PROJECT_ROOT/app/.env"
 BACKEND_URL="${BACKEND_URL:-http://127.0.0.1:3000}"
+PUBLIC_HOSTNAME="${CLOUDFLARE_HOSTNAME:-${PUBLIC_HOSTNAME:-}}"
 NODE_BIN="${NODE_BIN:-/home/raid/jdks/node-v20.19.4-linux-x64/bin/node}"
 JAVA_HOME="${JAVA_HOME:-/home/raid/jdks/jdk-21}"
 ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/home/raid/Android/Sdk}"
-
-if ! command -v cloudflared >/dev/null 2>&1; then
-  echo "cloudflared is not installed or not on PATH." >&2
-  exit 1
-fi
 
 if [ ! -x "$NODE_BIN" ]; then
   echo "Node 20 executable not found at $NODE_BIN." >&2
@@ -23,32 +19,43 @@ if [ ! -f "$APP_ENV_FILE" ]; then
   exit 1
 fi
 
-echo "Starting Cloudflare tunnel to $BACKEND_URL..."
-tmp_log="$(mktemp)"
-
-cloudflared tunnel --url "$BACKEND_URL" --no-autoupdate >"$tmp_log" 2>&1 &
-tunnel_pid=$!
-
-cleanup() {
-  kill "$tunnel_pid" >/dev/null 2>&1 || true
-  rm -f "$tmp_log"
-}
-trap cleanup EXIT
-
-api_url=""
-for _ in $(seq 1 60); do
-  candidate="$(grep -Eo 'https://[-[:alnum:]]+\.trycloudflare\.com' "$tmp_log" | tail -n 1 || true)"
-  if [ -n "$candidate" ]; then
-    api_url="$candidate"
-    break
-  fi
-  sleep 1
-done
-
-if [ -z "$api_url" ]; then
-  echo "Could not read Cloudflare tunnel URL from output." >&2
-  cat "$tmp_log" >&2
+if [ -z "$PUBLIC_HOSTNAME" ] && ! command -v cloudflared >/dev/null 2>&1; then
+  echo "cloudflared is not installed or not on PATH." >&2
+  echo "Either install cloudflared or set CLOUDFLARE_HOSTNAME to a fixed hostname." >&2
   exit 1
+fi
+
+if [ -n "$PUBLIC_HOSTNAME" ]; then
+  api_url="https://${PUBLIC_HOSTNAME#https://}"
+  echo "Using fixed Cloudflare hostname: $api_url"
+else
+  echo "Starting Cloudflare tunnel to $BACKEND_URL..."
+  tmp_log="$(mktemp)"
+
+  cloudflared tunnel --url "$BACKEND_URL" --no-autoupdate >"$tmp_log" 2>&1 &
+  tunnel_pid=$!
+
+  cleanup() {
+    kill "$tunnel_pid" >/dev/null 2>&1 || true
+    rm -f "$tmp_log"
+  }
+  trap cleanup EXIT
+
+  api_url=""
+  for _ in $(seq 1 60); do
+    candidate="$(grep -Eo 'https://[-[:alnum:]]+\.trycloudflare\.com' "$tmp_log" | tail -n 1 || true)"
+    if [ -n "$candidate" ]; then
+      api_url="$candidate"
+      break
+    fi
+    sleep 1
+  done
+
+  if [ -z "$api_url" ]; then
+    echo "Could not read Cloudflare tunnel URL from output." >&2
+    cat "$tmp_log" >&2
+    exit 1
+  fi
 fi
 
 python3 - <<'PY' "$APP_ENV_FILE" "$api_url"

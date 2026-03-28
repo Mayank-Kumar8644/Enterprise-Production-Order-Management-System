@@ -160,20 +160,21 @@ Use Cloudflare Tunnel to give the backend a stable public HTTPS URL without expo
 
 Recommended flow:
 
-1. Run the backend locally on the server:
+1. Create and route a named tunnel to a hostname:
+   - `bash scripts/cloudflare-persistent-setup.sh`
+2. Start the backend:
    - `cd mock-server && npm run start`
-2. Open a tunnel to that backend:
-   - `bash scripts/cloudflare-tunnel.sh`
-3. Copy the tunnel URL or map it to a custom hostname in Cloudflare.
-4. Set the mobile app API URL to that HTTPS hostname in `app/.env`:
+3. Run the named tunnel:
+   - `bash scripts/cloudflare-persistent-run.sh`
+4. Point the app at that hostname in `app/.env`:
    - `EXPO_PUBLIC_API_URL=https://api.indubindu.com`
 5. Rebuild the Android release APK so the hostname is baked into the bundle.
 
 One-command release flow:
 
-- `bash scripts/cloudflare-release.sh`
+- `CLOUDFLARE_HOSTNAME=api.indubindu.com bash scripts/cloudflare-release.sh`
 
-That helper starts the tunnel, extracts the public Cloudflare URL, writes it into `app/.env`, builds the Android release APK, and sends the APK with `./sendapk.sh`.
+That helper builds the Android release APK using the fixed hostname in `app/.env` and sends the APK with `./sendapk.sh`. Use the quick tunnel flow only if you have not set up the persistent hostname yet.
 
 Notes:
 
