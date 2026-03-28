@@ -3,13 +3,18 @@ import { useAuthStore } from '../store/useAuthStore';
 import { getDataMode } from '../store/useDataModeStore';
 import { mockAxiosAdapter } from '../mock/mockBackend';
 
+const rawApiUrl = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
+const isLocalHostUrl = /localhost|127\.0\.0\.1/.test(rawApiUrl);
+const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
+const useRemoteApi = !!rawApiUrl && (!isLocalHostUrl || forceRemoteApi);
+
 export const apiClient = axios.create({
-  baseURL: 'http://mock.local',
+  baseURL: useRemoteApi ? rawApiUrl : 'http://mock.local',
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json',
   },
-  adapter: mockAxiosAdapter,
+  ...(useRemoteApi ? {} : { adapter: mockAxiosAdapter }),
 });
 
 apiClient.interceptors.request.use((config) => {

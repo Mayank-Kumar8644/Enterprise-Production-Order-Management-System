@@ -189,6 +189,10 @@ export const ItemDetailScreen = () => {
   const canDecideInventory = showPreConfirmInventory;
   const canManageAssignment = isPrivileged && orderConfirmed;
   const canAssignWorkers = canManageAssignment && !assignedToAnother;
+  const canUnassign =
+    canManageAssignment &&
+    !!item?.currentStage &&
+    !['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage);
   const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[item?.currentStage || ''] || [];
   const availableWorkers = workers.filter(w => {
     const roleMatch = workerFilter === 'all' ? true : w.role === workerFilter;
@@ -487,7 +491,7 @@ export const ItemDetailScreen = () => {
                 </TouchableOpacity>
               ))}
             </View>
-            {item.assignedWorkerId && (
+            {canUnassign && item.assignedWorkerId && (
               <TouchableOpacity style={s.unassignBtn} onPress={handleUnassign} disabled={actionLoading}>
                 <Text style={s.unassignText}>Unassign Item</Text>
               </TouchableOpacity>
@@ -526,6 +530,7 @@ export const ItemDetailScreen = () => {
             <Text style={s.helperText}>This item is assigned to another worker, so actions are locked.</Text>
           ) : actions.map((a, i) => (
             'kind' in a && a.kind === 'unassign' ? (
+              canUnassign ? (
               <TouchableOpacity
                 key={i}
                 style={[s.actionBtn, s.actionBtnSecondary, !canAct && s.actionBtnDisabled]}
@@ -534,6 +539,7 @@ export const ItemDetailScreen = () => {
               >
                 {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
               </TouchableOpacity>
+              ) : null
             ) : 'kind' in a && a.kind === 'qcApprove' ? (
               <TouchableOpacity
                 key={i}

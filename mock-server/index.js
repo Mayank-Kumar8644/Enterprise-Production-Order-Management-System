@@ -2,6 +2,8 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const crypto = require('crypto');
+const { MongoClient } = require('mongodb');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const app = express();
 app.use(cors());
@@ -222,6 +224,18 @@ let orders = [
 const otps = {};
 const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80';
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2026-01';
+const MONGODB_URI = String(process.env.MONGODB_URI || '').trim();
+const MONGODB_DB_NAME = String(process.env.MONGODB_DB_NAME || 'indubindu').trim();
+const SHOPIFY_SNAPSHOT_COLLECTION = 'shopify_snapshots';
+const FACTORY_STATE_COLLECTION = 'factory_state';
+const FACTORY_STATE_DOC_ID = 'factory_state_v1';
+
+let atlasClient = null;
+let atlasDb = null;
+let atlasReadyPromise = null;
+
+const cloneDeep = (value) => JSON.parse(JSON.stringify(value));
+const SEED_FACTORY_STATE = cloneDeep({ users, inventory, items, orders, otps });
 
 const PRIORITY_SCORE = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE = { prepaid: 0, cod: 1 };
@@ -273,6 +287,126 @@ const sortItemsByPriority = (a, b) => {
 };
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
+
+const getAtlasDb = async () => {
+  if (!MONGODB_URI) return null;
+  if (atlasDb) return atlasDb;
+  if (!atlasReadyPromise) {
+    atlasReadyPromise = (async () => {
+      atlasClient = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+      await atlasClient.connect();
+      atlasDb = atlasClient.db(MONGODB_DB_NAME);
+      return atlasDb;
+    })().catch((error) => {
+      atlasReadyPromise = null;
+      throw error;
+    });
+  }
+  return atlasReadyPromise;
+};
+
+const persistShopifySnapshot = async (payload) => {
+  try {
+    const db = await getAtlasDb();
+    if (!db) return;
+    await db.collection(SHOPIFY_SNAPSHOT_COLLECTION).insertOne({
+      _id: `shopify-${new Date().toISOString()}`,
+      payload,
+      fetchedAt: new Date(),
+    });
+  } catch (error) {
+    console.warn('[ATLAS] Unable to persist Shopify snapshot:', error.message);
+  }
+};
+
+const loadLatestShopifySnapshot = async () => {
+  try {
+    const db = await getAtlasDb();
+    if (!db) return null;
+    return await db.collection(SHOPIFY_SNAPSHOT_COLLECTION).findOne({}, { sort: { fetchedAt: -1 } });
+  } catch (error) {
+    console.warn('[ATLAS] Unable to read Shopify snapshot:', error.message);
+    return null;
+  }
+};
+
+const persistFactoryState = async () => {
+  try {
+    const db = await getAtlasDb();
+    if (!db) return;
+
+    await db.collection(FACTORY_STATE_COLLECTION).updateOne(
+      { _id: FACTORY_STATE_DOC_ID },
+      {
+        $set: {
+          users,
+          inventory,
+          items,
+          orders,
+          otps,
+          updatedAt: new Date(),
+        },
+        $setOnInsert: { createdAt: new Date() },
+      },
+      { upsert: true }
+    );
+  } catch (error) {
+    console.warn('[ATLAS] Unable to persist factory state:', error.message);
+  }
+};
+
+const loadFactoryState = async () => {
+  try {
+    const db = await getAtlasDb();
+    if (!db) return;
+
+    const doc = await db.collection(FACTORY_STATE_COLLECTION).findOne({ _id: FACTORY_STATE_DOC_ID });
+
+    if (!doc) {
+      await persistFactoryState();
+      return;
+    }
+
+    users = Array.isArray(doc.users) ? doc.users : cloneDeep(SEED_FACTORY_STATE.users);
+    inventory = Array.isArray(doc.inventory) ? doc.inventory : cloneDeep(SEED_FACTORY_STATE.inventory);
+    items = Array.isArray(doc.items) ? doc.items : cloneDeep(SEED_FACTORY_STATE.items);
+    orders = Array.isArray(doc.orders) ? doc.orders : cloneDeep(SEED_FACTORY_STATE.orders);
+
+    Object.keys(otps).forEach((key) => delete otps[key]);
+    if (doc.otps && typeof doc.otps === 'object') {
+      Object.assign(otps, doc.otps);
+    }
+  } catch (error) {
+    console.warn('[ATLAS] Unable to load factory state, using seed data:', error.message);
+    users = cloneDeep(SEED_FACTORY_STATE.users);
+    inventory = cloneDeep(SEED_FACTORY_STATE.inventory);
+    items = cloneDeep(SEED_FACTORY_STATE.items);
+    orders = cloneDeep(SEED_FACTORY_STATE.orders);
+    Object.keys(otps).forEach((key) => delete otps[key]);
+  }
+};
+
+const shouldPersistFactoryState = (req) => {
+  const method = String(req.method || '').toUpperCase();
+  if (!['POST', 'PUT', 'DELETE'].includes(method)) return false;
+  const url = String(req.path || req.url || '');
+  return (
+    url.startsWith('/admin/users') ||
+    url.startsWith('/orders/') ||
+    url.startsWith('/items/') ||
+    url.startsWith('/auth/request-otp') ||
+    url.startsWith('/auth/verify-otp')
+  );
+};
+
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    if (res.statusCode < 400 && shouldPersistFactoryState(req)) {
+      void persistFactoryState();
+    }
+  });
+  next();
+});
 
 const getShopifyConfig = () => {
   const shopDomain = String(process.env.SHOPIFY_SHOP_DOMAIN || process.env.SHOPIFY_STORE_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -621,8 +755,7 @@ app.get('/shopify/preview', async (req, res) => {
     const shop = normalizeShopifyShop(shopResult.data.shop);
     const products = (productsResult.data.products?.nodes || []).map(normalizeShopifyProduct);
     const orders = (ordersResult.data.orders?.nodes || []).map(normalizeShopifyOrder);
-
-    return res.json({
+    const payload = {
       ok: true,
       format: 'json',
       source: 'shopify-admin-graphql',
@@ -633,8 +766,22 @@ app.get('/shopify/preview', async (req, res) => {
         products: productsResult.data.products?.pageInfo || null,
         orders: ordersResult.data.orders?.pageInfo || null,
       },
-    });
+      cachedAt: new Date().toISOString(),
+    };
+
+    void persistShopifySnapshot(payload);
+
+    return res.json(payload);
   } catch (error) {
+    const cached = await loadLatestShopifySnapshot();
+    if (cached?.payload) {
+      return res.json({
+        ...cached.payload,
+        source: 'atlas-cache',
+        cachedAt: cached.fetchedAt,
+      });
+    }
+
     return res.status(error.status || 502).json({
       ok: false,
       message: error.message,
@@ -899,6 +1046,31 @@ app.post('/items/:id/unassign', (req, res) => {
   res.json(normalizeForResponse(item));
 });
 
+app.post('/items/:id/update', (req, res) => {
+  const item = findItem(req.params.id);
+  if (!item) return res.status(404).json({ message: 'Item not found' });
+
+  if (req.body.size !== undefined) {
+    const nextSize = String(req.body.size || '').trim();
+    if (nextSize) item.size = nextSize;
+  }
+  if (req.body.productName !== undefined) {
+    const nextName = String(req.body.productName || '').trim();
+    if (nextName) item.productName = nextName;
+  }
+  if (req.body.customerPhone !== undefined) {
+    item.customerPhone = String(req.body.customerPhone || '').trim() || undefined;
+  }
+  if (req.body.sharedInstructions !== undefined) {
+    item.sharedInstructions = String(req.body.sharedInstructions || '').trim() || undefined;
+  }
+  if (req.body.priority !== undefined && ['urgent', 'high', 'medium', 'low'].includes(String(req.body.priority))) {
+    item.priority = String(req.body.priority);
+  }
+
+  res.json(normalizeForResponse(item));
+});
+
 // ============================================================
 // DASHBOARD / STATS
 // ============================================================
@@ -944,7 +1116,6 @@ app.get('/stats', (req, res) => {
   const delayedOrders = orders.filter(o => o.status !== 'cancelled' && new Date(o.dueDate) < new Date(todayKey())).length;
   const delayedItems = countDelayedItems();
   const qcDecisions = items.filter(i => i.qcDecision);
-  res.json(result.map(normalizeItem).sort(sortItemsByPriority));
   const productivityFor = (role) => {
     const rows = workerPerformance.filter(w => w.role === role);
     if (!rows.length) return 0;
@@ -987,5 +1158,19 @@ app.get('/stats', (req, res) => {
   });
 });
 
-app.listen(3000, '0.0.0.0', () => console.log('🚀 Factory API on port 3000 (Multi-mode Optimized)'));
+const startServer = async () => {
+  if (MONGODB_URI) {
+    try {
+      await getAtlasDb();
+      await loadFactoryState();
+      console.log(`[ATLAS] Connected to ${MONGODB_DB_NAME}`);
+    } catch (error) {
+      console.warn('[ATLAS] Connection failed, continuing without Atlas cache:', error.message);
+    }
+  }
+
+  app.listen(3000, '0.0.0.0', () => console.log('🚀 Factory API on port 3000 (Multi-mode Optimized)'));
+};
+
+startServer();
 

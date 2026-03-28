@@ -1,9 +1,13 @@
 Indubindu_files/
 Indubindu.html
 Indubindu.pdf
+Made-to-Order Manufacturing Management System.pdf
+BUILD_SUMMARY.md
+CHAT_CONTEXT.md
 flow1.png
 flow2.png
 indu_bindu_react_native_plan.md
+new_plan_client.txt
 
 # Generated / local files
 **/node_modules/
@@ -13,3 +17,5 @@ indu_bindu_react_native_plan.md
 **/*.log
 **/*.tsbuildinfo
 **/*.orig.*
+mock-server/.env
+.idea/
