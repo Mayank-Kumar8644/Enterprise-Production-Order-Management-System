@@ -169,6 +169,12 @@ Recommended flow:
    - `EXPO_PUBLIC_API_URL=https://api.indubindu.com`
 5. Rebuild the Android release APK so the hostname is baked into the bundle.
 
+One-command release flow:
+
+- `bash scripts/cloudflare-release.sh`
+
+That helper starts the tunnel, extracts the public Cloudflare URL, writes it into `app/.env`, builds the Android release APK, and sends the APK with `./sendapk.sh`.
+
 Notes:
 
 - The app must not point at `127.0.0.1` or `10.x.x.x` in production.
