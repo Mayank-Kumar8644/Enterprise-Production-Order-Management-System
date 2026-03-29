@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert } from 'react-native';
 import { CameraView, Camera } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Radius, Typography } from '../../../theme';
 import { useScanStore } from '../../../store/useScanStore';
+import { apiClient } from '../../../api/client';
 
 export const ScannerScreen = () => {
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
@@ -20,11 +21,94 @@ export const ScannerScreen = () => {
     getCameraPermissions();
   }, []);
 
-  const handleBarCodeScanned = ({ data }: { data: string }) => {
+  const toOrderId = (value: string) => {
+    const token = String(value || '').trim().toUpperCase();
+    if (!token) return null;
+    if (/^O-\d+$/.test(token)) return token;
+    if (/^#\d+$/.test(token)) return `O-${token.slice(1)}`;
+    if (/^\d+$/.test(token)) return `O-${token}`;
+    return null;
+  };
+
+  const parseOrderItemScan = (value: string) => {
+    const compact = String(value || '').trim().replace(/\s+/g, '').toUpperCase();
+    const match = compact.match(/^(O-\d+|#\d+|\d+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
+    if (!match) return null;
+
+    const orderId = toOrderId(match[1]);
+    const itemId = String(match[2] || '').toUpperCase();
+    if (!orderId || !itemId) return null;
+    return {
+      orderId,
+      itemId,
+      canonicalBarcode: `${orderId}-${itemId}`,
+    };
+  };
+
+  const handleBarCodeScanned = async ({ data }: { data: string }) => {
     setScanned(true);
-    markScan(data, 'scanner');
-    // Navigation to Item Detail using scanned barcode
-    navigation.replace('ItemDetailScreen', { itemId: data });
+    const raw = String(data || '').trim();
+    const compact = raw.replace(/\s+/g, '');
+    const upper = compact.toUpperCase();
+    const parsedPair = parseOrderItemScan(raw);
+
+    if (!compact) {
+      setScanned(false);
+      return;
+    }
+
+    const itemCandidates = Array.from(new Set([
+      raw,
+      compact,
+      upper,
+      parsedPair?.itemId,
+      parsedPair?.canonicalBarcode,
+    ].filter(Boolean) as string[]));
+    const orderCandidates = new Set<string>();
+    const directOrder = toOrderId(upper);
+    if (directOrder) orderCandidates.add(directOrder);
+    if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
+
+    for (const candidate of itemCandidates) {
+      try {
+        const response = await apiClient.get(`/items/${encodeURIComponent(candidate)}`);
+        const resolvedItem = response.data;
+        const resolvedBarcode = String(resolvedItem?.barcode || candidate).trim();
+        if (resolvedItem?.id) {
+          markScan(resolvedBarcode, 'scanner');
+          navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
+          return;
+        }
+      } catch {
+        // continue to fallback checks
+      }
+
+      try {
+        const response = await apiClient.get('/items', { params: { barcode: candidate } });
+        const firstMatch = Array.isArray(response.data) ? response.data[0] : undefined;
+        if (firstMatch?.id) {
+          markScan(String(firstMatch.barcode || parsedPair?.canonicalBarcode || candidate), 'scanner');
+          navigation.replace('ItemDetailScreen', { itemId: firstMatch.id });
+          return;
+        }
+      } catch {
+        // continue to fallback checks
+      }
+    }
+
+    for (const orderId of orderCandidates) {
+      try {
+        await apiClient.get(`/orders/${orderId}`);
+        markScan(orderId, 'scanner');
+        navigation.replace('OrderDetailScreen', { orderId });
+        return;
+      } catch {
+        // continue until exhausted
+      }
+    }
+
+    Alert.alert('Not found', 'No matching item or order was found for this code.');
+    setScanned(false);
   };
 
   if (hasPermission === null) {

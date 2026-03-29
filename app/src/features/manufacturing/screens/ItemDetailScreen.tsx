@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   View, Text, TouchableOpacity, ActivityIndicator, Alert,
   ScrollView, Image, StyleSheet, TextInput, Modal, RefreshControl, Platform,
+  Linking,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { apiClient } from '../../../api/client';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
@@ -117,7 +119,7 @@ export const ItemDetailScreen = () => {
   const navigation = useNavigation<any>();
   const { user } = useAuthStore();
   const hasValidScanFor = useScanStore(state => state.hasValidScanFor);
-  const itemId = route.params?.itemId;
+  const itemId = String(route.params?.itemId || route.params?.id || route.params?.barcode || '').trim();
 
   const [item, setItem] = useState<ManufacturingItem | null>(null);
   const [workers, setWorkers] = useState<Worker[]>([]);
@@ -134,6 +136,12 @@ export const ItemDetailScreen = () => {
   const [scanSearchOpen, setScanSearchOpen] = useState(false);
 
   const fetchData = useCallback(async () => {
+    if (!itemId) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
     try {
       const [itemRes, workerRes] = await Promise.all([
         apiClient.get<ManufacturingItem>(`/items/${itemId}`),
@@ -159,9 +167,20 @@ export const ItemDetailScreen = () => {
     }
   }, [itemId, navigation, user?.role]);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
+  useEffect(() => {
+    if (!itemId) {
+      Alert.alert('Invalid item', 'Item details could not be opened. Please scan again.');
+      navigation.goBack();
+      return;
+    }
+    fetchData();
+  }, [fetchData, itemId, navigation]);
 
-  const onRefresh = () => { setRefreshing(true); fetchData(); };
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchData();
+  };
 
   const images = useMemo(() => (item ? getItemImages(item) : []), [item]);
   const isPrivileged = user?.role === 'manager' || user?.role === 'admin';
@@ -482,12 +501,19 @@ export const ItemDetailScreen = () => {
               ) : availableWorkers.length === 0 ? (
                 <Text style={s.helperText}>No compatible workers for this stage.</Text>
               ) : availableWorkers.map(w => (
-                <TouchableOpacity key={w.id} style={s.workerCard} onPress={() => handleAssign(w)} disabled={actionLoading || !canAssignWorkers}>
+                <TouchableOpacity
+                  key={w.id}
+                  style={s.workerCard}
+                  onPress={() => handleAssign(w)}
+                  onLongPress={() => Linking.openURL(`tel:${w.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'))}
+                  disabled={actionLoading || !canAssignWorkers}
+                >
                   <View>
                     <Text style={s.workerName}>{item.assignedWorkerId === w.id ? `Assigned: ${w.name}` : w.name}</Text>
-                    <Text style={s.workerRole}>{ROLE_LABELS[w.role] || w.role} · Active {w.activeItems} · Done {w.completedToday}</Text>
+                    <Text style={s.workerRole}>{ROLE_LABELS[w.role] || w.role} · {w.phone}</Text>
+                    <Text style={s.workerRole}>Active {w.activeItems} · Done {w.completedToday}</Text>
                   </View>
-                  <Text style={s.workerAssign}>{item.assignedWorkerId === w.id ? 'Assigned' : 'Assign'}</Text>
+                  <Text style={s.workerAssign}>{item.assignedWorkerId === w.id ? 'Assigned' : 'Assign (hold to call)'}</Text>
                 </TouchableOpacity>
               ))}
             </View>

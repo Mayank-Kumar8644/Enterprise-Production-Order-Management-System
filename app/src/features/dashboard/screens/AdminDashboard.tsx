@@ -1,7 +1,7 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
-  Image, StyleSheet, RefreshControl, Alert, Platform, Modal, TextInput
+  Image, StyleSheet, RefreshControl, Alert, Platform, Modal, TextInput, Linking
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -9,16 +9,18 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, ROLE_LABELS } from '../../../theme';
-import type { FactoryStats, Order, Worker, InventoryMatch } from '../../../types';
+import type { FactoryStats, Order, Worker, InventoryMatch, ManufacturingItem, UserRole } from '../../../types';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
 
-type ManagementTab = 'overview' | 'orders' | 'items' | 'cod' | 'prepaid' | 'inventory' | 'team';
+type ManagementTab = 'overview' | 'orders' | 'items' | 'review' | 'cod' | 'prepaid' | 'inventory' | 'team';
 
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
+const ADD_USER_ROLE_OPTIONS: UserRole[] = ['cutting', 'tailor', 'handwork', 'qc'];
 
 const getOrderPriority = (order: Order) => {
   if (order.priority) return order.priority;
@@ -60,12 +62,16 @@ export const AdminDashboard = () => {
   const [items, setItems] = useState<any[]>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [inventory, setInventory] = useState<InventoryMatch[]>([]);
+  const [fabricInventory, setFabricInventory] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory'>('queue');
 
   // Add User Modal State
   const [showAddUser, setShowAddUser] = useState(false);
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [newUserName, setNewUserName] = useState('');
   const [newUserPhone, setNewUserPhone] = useState('');
   const [newUserRole, setNewUserRole] = useState('tailor');
@@ -75,22 +81,34 @@ export const AdminDashboard = () => {
 
   const isAdmin = user?.role === 'admin';
   const isManager = user?.role === 'manager';
+  const canManageUsers = isAdmin || isManager;
+  const canReviewQueue = isAdmin || isManager;
+  const availableRoleOptions = useMemo<UserRole[]>(() => {
+    if (editingUserId && newUserRole === 'packing') {
+      return [...ADD_USER_ROLE_OPTIONS, 'packing'];
+    }
+    return ADD_USER_ROLE_OPTIONS;
+  }, [editingUserId, newUserRole]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [sRes, oRes, itRes, wRes, iRes] = await Promise.all([
+      const [sRes, oRes, itRes, wRes, iRes, fRes, nRes] = await Promise.all([
         apiClient.get('/stats').catch(() => ({ data: {} })),
         apiClient.get('/orders').catch(() => ({ data: [] })),
         apiClient.get('/items').catch(() => ({ data: [] })),
         apiClient.get('/workers').catch(() => ({ data: [] })),
         apiClient.get('/inventory/all').catch(() => ({ data: [] })),
+        apiClient.get('/fabric').catch(() => ({ data: [] })),
+        apiClient.get('/notifications').catch(() => ({ data: [] })),
       ]);
       setStats(sRes.data);
       setOrders(sortOrders(oRes.data || []));
       setItems(sortItems(itRes.data || []));
       setWorkers(wRes.data || []);
       setInventory(iRes.data || []);
+      setFabricInventory(fRes.data || []);
+      setNotifications(nRes.data || []);
     } catch (e: any) {
       // Non-blocking fetch
     } finally {
@@ -100,10 +118,14 @@ export const AdminDashboard = () => {
   }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
-  const onRefresh = () => { setRefreshing(true); fetchData(); };
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchData();
+  };
 
   const handleConfirmOrder = (id: string) => {
-    Alert.alert('Confirm Order', 'Approve this order for manufacturing? SKU will be generated and item sent to Cutting.', [
+    Alert.alert('Accept COD Order', 'Approve this COD order so manufacturing can begin?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Confirm', onPress: async () => {
         setActionLoading(true);
@@ -114,6 +136,90 @@ export const AdminDashboard = () => {
       }}
     ]);
   };
+
+  const handleRejectOrder = (id: string) => {
+    Alert.alert('Reject COD Order', 'Reject this COD order and mark it as cancelled?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Reject', style: 'destructive', onPress: async () => {
+        setActionLoading(true);
+        try {
+          await apiClient.post(`/orders/${id}/cancel`);
+          await fetchData();
+        } catch { /* error */ } finally { setActionLoading(false); }
+      }}
+    ]);
+  };
+
+  const handleVerifySize = async (orderId: string) => {
+    setActionLoading(true);
+    try {
+      await apiClient.post(`/orders/${orderId}/verify-size`);
+      await fetchData();
+    } catch {
+      Alert.alert('Blocked', 'Could not confirm the size for this order.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleReviewInventory = async (item: ManufacturingItem, useInventory: boolean) => {
+    setActionLoading(true);
+    try {
+      await apiClient.post(`/items/${item.id}/inventory-decision`, {
+        useInventory,
+        actorRole: user?.role,
+        scanBarcode: item.barcode,
+      });
+      await fetchData();
+    } catch (error: any) {
+      Alert.alert('Blocked', error?.response?.data?.message || 'Could not update inventory status.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const reviewItems = useMemo(() => {
+    return orders.flatMap((order) => (order.items || []).map((item) => ({
+      ...item,
+      reviewOrderId: order.id,
+      reviewOrderNumber: order.orderNumber,
+      reviewCustomer: order.customer,
+      reviewPaymentType: order.paymentType,
+      reviewStatus: order.status,
+      reviewSizeVerified: !!order.sizeVerified,
+      reviewInventoryReviewed: !!item.inventoryReviewed,
+      reviewAddress: order.address,
+    } as ManufacturingItem & {
+      reviewOrderId: string;
+      reviewOrderNumber: string;
+      reviewCustomer: string;
+      reviewPaymentType: 'cod' | 'prepaid';
+      reviewStatus: Order['status'];
+      reviewSizeVerified: boolean;
+      reviewInventoryReviewed: boolean;
+      reviewAddress?: string;
+    }))).filter((item) => {
+      const eligible =
+        (item.reviewPaymentType === 'cod' && item.reviewStatus === 'confirmed') ||
+        (item.reviewPaymentType === 'prepaid' && item.reviewStatus === 'confirmed' && item.reviewSizeVerified);
+      if (!eligible) return false;
+      if (reviewFilter === 'queue') return !item.reviewInventoryReviewed;
+      if (reviewFilter === 'cod') return item.reviewPaymentType === 'cod';
+      if (reviewFilter === 'prepaid') return item.reviewPaymentType === 'prepaid';
+      if (reviewFilter === 'inventory') return !!item.inventoryAvailable;
+      if (reviewFilter === 'not-inventory') return !item.inventoryAvailable;
+      return true;
+    });
+  }, [orders, reviewFilter]);
+
+  const reviewCount = orders
+    .flatMap(order =>
+      ((order.paymentType === 'cod' && order.status === 'confirmed') ||
+      (order.paymentType === 'prepaid' && order.status === 'confirmed' && !!order.sizeVerified))
+        ? (order.items || [])
+        : []
+    )
+    .filter(item => !item.inventoryReviewed).length;
 
   const handleRemoveUser = (id: number) => {
     Alert.alert('Remove User', 'Are you sure you want to remove this worker?', [
@@ -127,22 +233,37 @@ export const AdminDashboard = () => {
     ]);
   };
 
-  const handleAddUser = async () => {
+  const handleEditUser = (worker: Worker) => {
+    setEditingUserId(worker.id);
+    setNewUserName(worker.name);
+    setNewUserPhone(worker.phone.slice(-10));
+    setNewUserRole(worker.role);
+    setShowAddUser(true);
+  };
+
+  const handleSaveUser = async () => {
     if (!newUserName || !newUserPhone) {
       Alert.alert('Error', 'Please fill in all fields.');
       return;
     }
     setActionLoading(true);
     try {
-      await apiClient.post('/admin/users', {
+      const payload = {
         name: newUserName,
         phone: newUserPhone,
         role: newUserRole,
         employeeId: `${newUserRole.substring(0, 3).toUpperCase()}-${Math.floor(Math.random() * 1000)}`
-      });
+      };
+      if (editingUserId) {
+        await apiClient.put(`/admin/users/${editingUserId}`, payload);
+      } else {
+        await apiClient.post('/admin/users', payload);
+      }
       setShowAddUser(false);
+      setEditingUserId(null);
       setNewUserName('');
       setNewUserPhone('');
+      setNewUserRole('tailor');
       fetchData();
     } catch (e) {
       Alert.alert('Error', 'Could not add user.');
@@ -231,6 +352,8 @@ export const AdminDashboard = () => {
       .some(v => String(v).toLowerCase().includes(q));
   }));
 
+  const stageFilteredItems = visibleItems.filter(item => stageFilter === 'all' || item.currentStage === stageFilter);
+
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       <View style={s.header}>
@@ -239,14 +362,16 @@ export const AdminDashboard = () => {
           <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']}</Text>
         </View>
         <View style={s.headerActions}>
-          <TouchableOpacity style={s.scanBtn} onPress={openScanner}>
-            <Text style={s.scanBtnText}>Scan QR</Text>
-          </TouchableOpacity>
-          {isAdmin && (
-            <TouchableOpacity style={[s.scanBtn, s.exportBtn]} onPress={handleExportXlsx} disabled={exporting}>
-              <Text style={s.scanBtnText}>{exporting ? 'Exporting…' : 'Export XLSX'}</Text>
+          <View style={s.headerPrimaryActions}>
+            <TouchableOpacity style={s.scanBtn} onPress={openScanner}>
+              <Text style={s.scanBtnText}>Scan QR</Text>
             </TouchableOpacity>
-          )}
+            {isAdmin && (
+              <TouchableOpacity style={[s.scanBtn, s.exportBtn]} onPress={handleExportXlsx} disabled={exporting}>
+                <Text style={s.scanBtnText}>{exporting ? 'Exporting…' : 'Export XLSX'}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
           <TouchableOpacity style={s.logoutBtn} onPress={logout}>
             <Text style={s.logoutText}>Sign Out</Text>
           </TouchableOpacity>
@@ -258,10 +383,11 @@ export const AdminDashboard = () => {
           <TabItem label="Overview" active={tab === 'overview'} onPress={() => setTab('overview')} />
           <TabItem label="All Orders" active={tab === 'orders'} onPress={() => setTab('orders')} badge={orders.length} />
           <TabItem label="All Items" active={tab === 'items'} onPress={() => setTab('items')} badge={items.length} />
-          {isManager && <TabItem label="COD Approvals" active={tab === 'cod'} onPress={() => setTab('cod')} badge={orders.filter(o => o.status === 'pendingConfirmation' && o.paymentType === 'cod').length} />}
-          {isManager && <TabItem label="Prepaid Queue" active={tab === 'prepaid'} onPress={() => setTab('prepaid')} badge={orders.filter(o => o.status === 'confirmed' && o.paymentType === 'prepaid').length} />}
-          {isAdmin && <TabItem label="Inventory"     active={tab === 'inventory'} onPress={() => setTab('inventory')} />}
-          {isAdmin && <TabItem label="Team & Productivity" active={tab === 'team'} onPress={() => setTab('team')} />}
+          {canReviewQueue && <TabItem label="Inventory Queue" active={tab === 'review'} onPress={() => setTab('review')} badge={reviewCount} />}
+          {canReviewQueue && <TabItem label="COD Approvals" active={tab === 'cod'} onPress={() => setTab('cod')} badge={orders.filter(o => o.status === 'pendingConfirmation' && o.paymentType === 'cod').length} />}
+          {canReviewQueue && <TabItem label="Prepaid Queue" active={tab === 'prepaid'} onPress={() => setTab('prepaid')} badge={orders.filter(o => o.status === 'confirmed' && o.paymentType === 'prepaid').length} />}
+          {canManageUsers && <TabItem label="Inventory" active={tab === 'inventory'} onPress={() => setTab('inventory')} />}
+          {canManageUsers && <TabItem label="Team" active={tab === 'team'} onPress={() => setTab('team')} badge={workers.length} />}
         </ScrollView>
       </View>
 
@@ -283,7 +409,16 @@ export const AdminDashboard = () => {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
           showsVerticalScrollIndicator={false}
         >
-          {tab === 'overview' && <ManufacturingOverview stats={stats} isAdmin={isAdmin} onOpenStage={openStageFilter} />}
+          {tab === 'overview' && notifications.length > 0 && (
+            <View style={s.alertCard}>
+              <Text style={s.alertTitle}>Fabric Alert</Text>
+              {notifications.slice(0, 3).map(note => (
+                <Text key={note.id} style={s.alertText}>{note.title}: {note.message}</Text>
+              ))}
+            </View>
+          )}
+
+          {tab === 'overview' && <ManufacturingOverview stats={stats} isAdmin={isAdmin || isManager} onOpenStage={openStageFilter} />}
 
           {tab === 'orders' && (
             <View style={s.listContainer}>
@@ -319,16 +454,21 @@ export const AdminDashboard = () => {
                   </TouchableOpacity>
                 ))}
               </ScrollView>
-              {visibleItems.length === 0 && <Text style={s.emptyText}>No items found.</Text>}
-              {visibleItems.filter(item => stageFilter === 'all' || item.currentStage === stageFilter).map(item => {
+              {stageFilteredItems.length === 0 && <Text style={s.emptyText}>No items found for this stage.</Text>}
+              {stageFilteredItems.map(item => {
                 const image = getPrimaryItemImage(item);
                 return (
                   <TouchableOpacity key={item.id} style={s.itemCard} onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}>
                     <Image source={{ uri: image }} style={s.itemThumb} />
                     <View style={{ flex: 1 }}>
                       <Text style={s.itemName}>{item.productName}</Text>
-                      <Text style={s.itemMeta}>{item.barcode} · {item.orderNumber} · {item.currentStage}</Text>
+                      <Text style={s.itemMeta}>{item.barcode} · {item.orderNumber} · {item.currentStage}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
                       <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'} · {item.priority}</Text>
+                      {isAdmin && (
+                        <Text style={s.itemMeta}>
+                          Inventory: {!item.inventoryReviewed ? 'Pending review' : (item.inventoryAvailable ? 'In stock' : 'Not in stock')}
+                        </Text>
+                      )}
                     </View>
                   </TouchableOpacity>
                 );
@@ -345,14 +485,97 @@ export const AdminDashboard = () => {
                   order={o} 
                   type={tab}
                   onConfirm={() => handleConfirmOrder(o.id)}
+                  onReject={() => handleRejectOrder(o.id)}
                   onView={() => navigation.navigate('OrderDetailScreen', { orderId: o.id })}
+                  onSizeConfirm={() => handleVerifySize(o.id)}
+                  onCall={() => Linking.openURL(`tel:${o.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'))}
                 />
+              ))}
+            </View>
+          )}
+
+          {tab === 'review' && (
+            <View style={s.listContainer}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.reviewFilterRow}>
+                {[
+                  ['queue', 'To Review'],
+                  ['all', 'All'],
+                  ['cod', 'COD'],
+                  ['prepaid', 'Prepaid'],
+                  ['inventory', 'In Inventory'],
+                  ['not-inventory', 'Not In Inventory'],
+                ].map(([value, label]) => (
+                  <TouchableOpacity
+                    key={value}
+                    style={[s.reviewChip, reviewFilter === value && s.reviewChipActive]}
+                    onPress={() => setReviewFilter(value as any)}
+                  >
+                    <Text style={[s.reviewChipText, reviewFilter === value && s.reviewChipTextActive]}>{label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+              {reviewItems.length === 0 ? <Text style={s.emptyText}>No review items found.</Text> : reviewItems.map(item => (
+                <View key={item.id} style={s.reviewCard}>
+                  <View style={s.reviewHeader}>
+                    <View>
+                      <Text style={s.reviewOrder}>{item.reviewOrderNumber}</Text>
+                      <Text style={s.reviewCustomer}>{item.reviewCustomer}</Text>
+                    </View>
+                    <View style={[s.payChip, { backgroundColor: item.reviewPaymentType === 'cod' ? Colors.warningDim : Colors.successDim }]}>
+                      <Text style={[s.payText, { color: item.reviewPaymentType === 'cod' ? Colors.warning : Colors.success }]}>{item.reviewPaymentType.toUpperCase()}</Text>
+                    </View>
+                  </View>
+
+                  <Text style={s.reviewName}>{item.productName}</Text>
+                  <Text style={s.reviewMeta}>Size {item.size} · {item.sku} · {item.currentStage}</Text>
+                  <Text style={s.reviewMeta}>
+                    Inventory Decision: {item.reviewInventoryReviewed ? (item.inventoryAvailable ? 'In Inventory' : 'Not In Inventory') : 'Pending'} · Size Verified: {item.reviewSizeVerified ? 'Yes' : 'No'}
+                  </Text>
+                  {item.sharedInstructions ? <Text style={s.reviewNote}>Note: {item.sharedInstructions}</Text> : null}
+                  <View style={s.reviewActionRow}>
+                    <TouchableOpacity
+                      style={[s.reviewActionBtn, s.reviewOkBtn]}
+                      onPress={() => handleReviewInventory(item, true)}
+                      disabled={actionLoading || item.reviewInventoryReviewed}
+                    >
+                      <Text style={s.reviewOkText}>In Inventory</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[s.reviewActionBtn, s.reviewNoBtn]}
+                      onPress={() => handleReviewInventory(item, false)}
+                      disabled={actionLoading || item.reviewInventoryReviewed}
+                    >
+                      <Text style={s.reviewNoText}>Not In Inventory</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <TouchableOpacity style={s.reviewLinkBtn} onPress={() => navigation.navigate('OrderDetailScreen', { orderId: item.reviewOrderId })}>
+                    <Text style={s.reviewLinkText}>Open Order</Text>
+                  </TouchableOpacity>
+                </View>
               ))}
             </View>
           )}
 
           {tab === 'inventory' && (
             <View style={s.listContainer}>
+              <View style={s.sectionHeaderRow}>
+                <Text style={s.sectionTitle}>Fabric Inventory</Text>
+              </View>
+              {fabricInventory.length === 0 ? <Text style={s.emptyText}>No fabric inventory found.</Text> : fabricInventory.map(fabric => (
+                <View key={fabric.id} style={s.fabricCard}>
+                  <View style={s.fabricInfo}>
+                    <Text style={s.fabricName}>{fabric.fabricName}</Text>
+                    <Text style={s.fabricMeta}>{fabric.color} · {fabric.sku}</Text>
+                    <Text style={s.fabricMeta}>Low stock at {fabric.lowStockThreshold} meters</Text>
+                  </View>
+                  <View style={s.invQtyBox}>
+                    <Text style={[s.invQty, fabric.stockMeters <= fabric.lowStockThreshold && { color: Colors.danger }]}>{fabric.stockMeters.toFixed(1)}</Text>
+                    <Text style={s.invQtyLabel}>M</Text>
+                  </View>
+                </View>
+              ))}
+
               <View style={s.sectionHeaderRow}>
                 <Text style={s.sectionTitle}>Stock Overview</Text>
               </View>
@@ -374,29 +597,50 @@ export const AdminDashboard = () => {
             </View>
           )}
 
-          {tab === 'team' && (
+          {tab === 'team' && canManageUsers && (
             <View style={s.listContainer}>
               <View style={s.sectionHeaderRow}>
                 <Text style={s.sectionTitle}>Manage Workers</Text>
-                <TouchableOpacity style={s.addBtn} onPress={() => setShowAddUser(true)}>
+                <TouchableOpacity
+                  style={s.addBtn}
+                  onPress={() => {
+                    setEditingUserId(null);
+                    setNewUserName('');
+                    setNewUserPhone('');
+                    setNewUserRole('tailor');
+                    setShowAddUser(true);
+                  }}
+                >
                   <Text style={s.addBtnText}>+ Add User</Text>
                 </TouchableOpacity>
               </View>
               {workers.length === 0 ? <Text style={s.emptyText}>No workers active.</Text> : workers.map(w => (
                 <View key={w.id} style={s.wCard}>
-                  <Image source={{ uri: `https://i.pravatar.cc/100?u=${w.id}` }} style={s.wAvatar} />
                   <View style={s.wInfo}>
                     <Text style={s.wName}>{w.name}</Text>
                     <Text style={s.wRole}>{ROLE_LABELS[w.role] || w.role}</Text>
+                    <Text style={s.wRole}>{w.phone}</Text>
                     <Text style={s.wRole}>Completed Today: {w.completedToday}</Text>
+                    <Text style={s.wRole}>Earnings Today: ₹{w.earningsToday || 0}</Text>
                   </View>
-                  <View style={s.wLoad}>
-                    <Text style={s.wLoadVal}>{w.activeItems}</Text>
-                    <Text style={s.wLoadLabel}>Active Tasks</Text>
+                  <View style={s.wActions}>
+                    <View style={s.wLoad}>
+                      <Text style={s.wLoadVal}>{w.activeItems}</Text>
+                      <Text style={s.wLoadLabel}>Active Tasks</Text>
+                    </View>
+                    <TouchableOpacity
+                      style={s.callBtn}
+                      onPress={() => Linking.openURL(`tel:${w.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'))}
+                    >
+                      <Text style={s.callBtnText}>Call</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.editBtn} onPress={() => handleEditUser(w)}>
+                      <Text style={s.editBtnText}>Edit</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.removeBtn} onPress={() => handleRemoveUser(w.id)}>
+                      <Text style={s.removeBtnText}>Remove</Text>
+                    </TouchableOpacity>
                   </View>
-                  <TouchableOpacity style={s.removeBtn} onPress={() => handleRemoveUser(w.id)}>
-                    <Text style={s.removeBtnText}>Remove</Text>
-                  </TouchableOpacity>
                 </View>
               ))}
             </View>
@@ -409,14 +653,14 @@ export const AdminDashboard = () => {
       <Modal visible={showAddUser} transparent animationType="slide">
         <View style={s.modalBackdrop}>
           <View style={s.modalContent}>
-            <Text style={s.modalTitle}>Add New Worker</Text>
+            <Text style={s.modalTitle}>{editingUserId ? 'Edit Worker' : 'Add New Worker'}</Text>
             
             <TextInput style={s.input} placeholder="Full Name" placeholderTextColor={Colors.textMuted} value={newUserName} onChangeText={setNewUserName} />
             <TextInput style={s.input} placeholder="Phone Number (10 digits)" placeholderTextColor={Colors.textMuted} value={newUserPhone} onChangeText={setNewUserPhone} keyboardType="phone-pad" maxLength={10} />
             
             <Text style={s.label}>Select Role:</Text>
             <View style={s.roleGrid}>
-              {['cutting', 'tailor', 'handwork', 'qc', 'packing'].map(role => (
+              {availableRoleOptions.map(role => (
                 <TouchableOpacity 
                   key={role} 
                   style={[s.roleChip, newUserRole === role && s.roleChipActive]}
@@ -428,11 +672,11 @@ export const AdminDashboard = () => {
             </View>
 
             <View style={s.modalActions}>
-              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => setShowAddUser(false)}>
+              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); }}>
                 <Text style={s.mCancelText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[s.mBtn, s.mSaveBtn]} onPress={handleAddUser} disabled={actionLoading}>
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.mSaveText}>Add User</Text>}
+              <TouchableOpacity style={[s.mBtn, s.mSaveBtn]} onPress={handleSaveUser} disabled={actionLoading}>
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.mSaveText}>{editingUserId ? 'Save Changes' : 'Add User'}</Text>}
               </TouchableOpacity>
             </View>
           </View>
@@ -457,13 +701,15 @@ const ManufacturingOverview = ({ stats, isAdmin, onOpenStage }: { stats: any, is
         <View style={s.grid}>
           <StatCard label="Daily Orders" value={stats?.dailyOrders} color={Colors.brand} />
           <StatCard label="Orders in Prod" value={stats?.ordersInProduction} color={Colors.brand} />
+          <StatCard label="Daily Earnings" value={`₹${stats?.dailyEarnings || 0}`} color={Colors.success} />
           <StatCard label="Completed Orders" value={stats?.completedOrders} color={Colors.success} />
-          <StatCard label="Delayed Orders" value={stats?.ordersDelayed} color={Colors.danger} />
+          <StatCard label="Delayed Orders" value={stats?.delayedOrders} color={Colors.danger} />
           <StatCard label="Delayed Items" value={stats?.delayedItems} color={Colors.danger} />
           <StatCard label="Tailor Prod." value={`${stats?.tailorProductivity}%`} color={Colors.success} />
           <StatCard label="Handwork Prod." value={`${stats?.handworkProductivity}%`} color={Colors.info} />
           <StatCard label="QC Rejections" value={`${stats?.qcRejectionRate}%`} color={Colors.warning} />
           <StatCard label="Inv. Usage" value={`${stats?.inventoryUsage}%`} color={Colors.info} />
+          <StatCard label="Low Fabric" value={stats?.fabricLowStockCount} color={Colors.warning} />
         </View>
       </View>
     )}
@@ -491,7 +737,7 @@ const StatCard = ({ label, value, color, onPress }: any) => (
   </TouchableOpacity>
 );
 
-const OrderCard = ({ order, type, onConfirm, onView }: any) => (
+const OrderCard = ({ order, type, onConfirm, onReject, onView, onCall, onSizeConfirm }: any) => (
   <TouchableOpacity style={s.oCard} onPress={onView} activeOpacity={0.8}>
     <View style={s.oHeader}>
       <Text style={s.oNum}>{order.orderNumber}</Text>
@@ -502,9 +748,30 @@ const OrderCard = ({ order, type, onConfirm, onView }: any) => (
     <Text style={s.oName}>{order.customer}</Text>
     <Text style={s.oMeta}>{order.totalItems} Items · {order.address}</Text>
     <View style={s.oActions}>
-      <TouchableOpacity style={[s.oBtn, s.btnConfirm]} onPress={onConfirm}>
-        <Text style={s.btnTextConfirm}>{type === 'cod' ? 'Confirm COD' : 'Generate SKU & Send to Production'}</Text>
-      </TouchableOpacity>
+      {type === 'cod' ? (
+        <View style={s.cardButtonRow}>
+          <TouchableOpacity style={[s.oBtn, s.btnReject]} onPress={onReject}>
+            <Text style={s.btnTextReject}>Reject</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.oBtn, s.btnConfirm]} onPress={onConfirm}>
+            <Text style={s.btnTextConfirm}>Accept</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={s.cardButtonRow}>
+          {order.sizeVerified ? null : (
+            <TouchableOpacity style={[s.oBtn, s.btnReview]} onPress={onSizeConfirm}>
+              <Text style={s.btnTextReview}>Confirm Size</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={[s.oBtn, s.btnReview]} onPress={onView}>
+            <Text style={s.btnTextReview}>Review & Edit</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={[s.oBtn, s.btnConfirm]} onPress={onCall}>
+            <Text style={s.btnTextConfirm}>Call Customer</Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   </TouchableOpacity>
 );
@@ -520,11 +787,12 @@ const shadow = Platform.select({
 
 const s = StyleSheet.create({
   safe:          { flex: 1, backgroundColor: Colors.bg0 },
-  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
+  headerActions: { flexShrink: 1, alignItems: 'flex-end', justifyContent: 'flex-start' },
+  headerPrimaryActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, marginBottom: 8 },
   brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
   userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
-  logoutBtn:     { paddingVertical: 6, paddingHorizontal: 12, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
+  logoutBtn:     { alignSelf: 'flex-end', paddingVertical: 8, paddingHorizontal: 14, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
   logoutText:    { ...Typography.sm, color: Colors.brand, fontWeight: '700' },
   scanBtn:       { paddingVertical: 8, paddingHorizontal: 12, borderRadius: Radius.md, backgroundColor: Colors.brand },
   exportBtn:     { backgroundColor: Colors.info },
@@ -543,6 +811,13 @@ const s = StyleSheet.create({
   content:       { flex: 1 },
   searchWrap:    { paddingHorizontal: Spacing.xl, paddingTop: Spacing.md, paddingBottom: Spacing.sm, backgroundColor: Colors.bg0 },
   searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },
+  alertCard:     { marginHorizontal: Spacing.xl, marginTop: Spacing.lg, marginBottom: Spacing.sm, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.warningDim, borderWidth: 1, borderColor: Colors.warning + '30' },
+  alertTitle:    { ...Typography.base, color: Colors.warning, fontWeight: '900', marginBottom: 8 },
+  alertText:     { ...Typography.sm, color: Colors.textPrimary, marginTop: 4 },
+  fabricCard:    { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', ...shadow },
+  fabricInfo:    { flex: 1 },
+  fabricName:    { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
+  fabricMeta:    { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
   
   overviewContainer: { padding: Spacing.xl },
   sectionTitle:  { ...Typography.lg, color: Colors.textPrimary, fontWeight: '800', marginBottom: 16 },
@@ -574,9 +849,35 @@ const s = StyleSheet.create({
   oName:         { ...Typography.lg, color: Colors.textPrimary, fontWeight: '800' },
   oMeta:         { ...Typography.sm, color: Colors.textMuted, marginTop: 6 },
   oActions:      { marginTop: 16 },
+  cardButtonRow: { flexDirection: 'row', gap: 10 },
   oBtn:          { paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
   btnConfirm:    { backgroundColor: Colors.brand },
+  btnReject:     { backgroundColor: Colors.dangerDim, flex: 1 },
+  btnReview:     { backgroundColor: Colors.bg2, flex: 1 },
   btnTextConfirm:{ color: Colors.white, fontWeight: '800', ...Typography.sm },
+  btnTextReject: { color: Colors.danger, fontWeight: '800', ...Typography.sm },
+  btnTextReview: { color: Colors.textPrimary, fontWeight: '800', ...Typography.sm },
+
+  reviewFilterRow: { paddingBottom: 12 },
+  reviewChip:      { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.full, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border, marginRight: 8 },
+  reviewChipActive:{ backgroundColor: Colors.brand, borderColor: Colors.brand },
+  reviewChipText:  { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
+  reviewChipTextActive: { color: Colors.white },
+  reviewCard:      { backgroundColor: Colors.bg1, padding: Spacing.lg, borderRadius: Radius.lg, marginBottom: 14, ...shadow },
+  reviewHeader:    { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  reviewOrder:     { ...Typography.sm, color: Colors.textSecondary, fontWeight: '800' },
+  reviewCustomer:  { ...Typography.base, color: Colors.textPrimary, fontWeight: '900', marginTop: 2 },
+  reviewName:      { ...Typography.lg, color: Colors.textPrimary, fontWeight: '800' },
+  reviewMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 6 },
+  reviewNote:      { ...Typography.sm, color: Colors.info, marginTop: 8, fontWeight: '700' },
+  reviewActionRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  reviewActionBtn: { flex: 1, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  reviewOkBtn:    { backgroundColor: Colors.successDim },
+  reviewOkText:    { color: Colors.success, fontWeight: '800', ...Typography.sm },
+  reviewNoBtn:    { backgroundColor: Colors.dangerDim },
+  reviewNoText:    { color: Colors.danger, fontWeight: '800', ...Typography.sm },
+  reviewLinkBtn:   { marginTop: 12, alignItems: 'center', paddingVertical: 10, borderRadius: Radius.md, backgroundColor: Colors.bg2 },
+  reviewLinkText:  { color: Colors.textPrimary, fontWeight: '800', ...Typography.sm },
 
   itemCard:      { flexDirection: 'row', backgroundColor: Colors.bg1, padding: Spacing.md, borderRadius: Radius.lg, marginBottom: 12, alignItems: 'center', gap: 12, ...shadow },
   itemThumb:     { width: 64, height: 64, borderRadius: Radius.md, backgroundColor: Colors.bg2 },
@@ -594,14 +895,18 @@ const s = StyleSheet.create({
   invQtyLabel:   { ...Typography.xs, color: Colors.brand, fontWeight: '700', marginTop: 2 },
 
   wCard:         { flexDirection: 'row', backgroundColor: Colors.bg1, padding: Spacing.md, borderRadius: Radius.lg, marginBottom: 12, alignItems: 'center', ...shadow },
-  wAvatar:       { width: 50, height: 50, borderRadius: 25, marginRight: 12 },
   wInfo:         { flex: 1 },
   wName:         { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   wRole:         { ...Typography.sm, color: Colors.textSecondary, marginTop: 2 },
-  wLoad:         { alignItems: 'center', paddingHorizontal: 8 },
+  wActions:      { alignItems: 'flex-end', gap: 6, paddingLeft: 8 },
+  wLoad:         { alignItems: 'flex-end' },
   wLoadVal:      { ...Typography.lg, color: Colors.info, fontWeight: '900' },
   wLoadLabel:    { ...Typography.xs, color: Colors.textMuted },
-  removeBtn:     { padding: 8, backgroundColor: Colors.dangerDim, borderRadius: Radius.sm, marginLeft: 8 },
+  callBtn:       { paddingVertical: 8, paddingHorizontal: 12, backgroundColor: Colors.successDim, borderRadius: Radius.sm },
+  callBtnText:   { color: Colors.success, fontWeight: '800', ...Typography.xs },
+  editBtn:       { padding: 8, backgroundColor: Colors.infoDim, borderRadius: Radius.sm },
+  editBtnText:   { color: Colors.info, fontWeight: '700', ...Typography.xs },
+  removeBtn:     { padding: 8, backgroundColor: Colors.dangerDim, borderRadius: Radius.sm },
   removeBtnText: { color: Colors.danger, fontWeight: '700', ...Typography.xs },
 
   empty:         { paddingVertical: 40, alignItems: 'center' },

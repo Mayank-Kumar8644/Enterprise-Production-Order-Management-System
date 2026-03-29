@@ -1,28 +1,50 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
-  Image, StyleSheet, Alert, RefreshControl, Platform
+  Image, StyleSheet, Alert, RefreshControl, Platform, Modal, TextInput, Linking, KeyboardAvoidingView
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { apiClient } from '../../../api/client';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
+import { useAuthStore } from '../../../store/useAuthStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS } from '../../../theme';
-import type { Order, ManufacturingItem } from '../../../types';
+import type { Order, ManufacturingItem, InventoryMatch } from '../../../types';
 
 export const OrderDetailScreen = () => {
   const navigation = useNavigation<any>();
   const route      = useRoute<any>();
-  const orderId    = route.params?.orderId;
+  const orderId    = String(route.params?.orderId || route.params?.id || '').trim();
+  const { user } = useAuthStore();
 
   const [order, setOrder] = useState<Order | null>(null);
+  const [inventoryMap, setInventoryMap] = useState<Record<string, InventoryMatch[]>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [actionLoading, setActionLoading] = useState(false);
+  const [actionLoading, setActionLoading] = useState<string | null>(null);
+  const [editingItem, setEditingItem] = useState<ManufacturingItem | null>(null);
+  const [editForm, setEditForm] = useState({
+    size: '',
+    productName: '',
+    customerPhone: '',
+    sharedInstructions: '',
+  });
 
   const fetchOrder = useCallback(async () => {
+    if (!orderId) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
+
     try {
       const res = await apiClient.get<Order>(`/orders/${orderId}`);
       setOrder(res.data);
+      const inventoryEntries = await Promise.all((res.data.items || []).map(async (item) => {
+        const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
+        return [item.id, invRes.data || []] as const;
+      }));
+      setInventoryMap(Object.fromEntries(inventoryEntries));
     } catch {
       Alert.alert('Error', 'Could not load order details.');
       navigation.goBack();
@@ -30,21 +52,88 @@ export const OrderDetailScreen = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [orderId]);
+  }, [orderId, navigation]);
 
-  useEffect(() => { fetchOrder(); }, [fetchOrder]);
+  useEffect(() => {
+    if (!orderId) {
+      Alert.alert('Invalid order', 'Order details could not be opened. Please scan again.');
+      navigation.goBack();
+      return;
+    }
+    fetchOrder();
+  }, [fetchOrder, navigation, orderId]);
 
-  const onRefresh = () => { setRefreshing(true); fetchOrder(); };
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchOrder();
+  };
+
+  const isManager = user?.role === 'manager' || user?.role === 'admin';
+
+  const openEditItem = (item: ManufacturingItem) => {
+    setEditingItem(item);
+    setEditForm({
+      size: item.size || '',
+      productName: item.productName || '',
+      customerPhone: item.customerPhone || '',
+      sharedInstructions: item.sharedInstructions || '',
+    });
+  };
+
+  const handleSaveItem = async () => {
+    if (!editingItem) return;
+    setActionLoading(editingItem.id);
+    try {
+      await apiClient.post(`/items/${editingItem.id}/update`, {
+        size: editForm.size,
+        productName: editForm.productName,
+        customerPhone: editForm.customerPhone,
+        sharedInstructions: editForm.sharedInstructions,
+        actorRole: user?.role,
+      });
+      setEditingItem(null);
+      await fetchOrder();
+    } catch (error: any) {
+      Alert.alert('Update failed', error?.response?.data?.message || 'Could not save item changes.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const handleRouteItem = async (item: ManufacturingItem) => {
+    setActionLoading(item.id);
+    try {
+      const matches = inventoryMap[item.id] || [];
+      const useInventory = matches.length > 0 || item.inventoryAvailable;
+      await apiClient.post(`/items/${item.id}/inventory-decision`, {
+        useInventory,
+        inventoryId: matches[0]?.id,
+        actorRole: user?.role,
+        scanBarcode: item.barcode,
+      });
+      await fetchOrder();
+    } catch (error: any) {
+      Alert.alert('Action failed', error?.response?.data?.message || 'Could not route item.');
+    } finally {
+      setActionLoading(null);
+    }
+  };
+
+  const callCustomer = () => {
+    if (!order?.phone) return;
+    Linking.openURL(`tel:${order.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'));
+  };
 
   // ---- Section 14 PDF: Shipping Actions ----
   const handleGenerateLabel = () => {
     Alert.alert('Generate Label', 'Create AWB and Shipping Label via Shiprocket?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Generate', onPress: async () => {
-        setActionLoading(true);
+        setActionLoading('shipping');
         // Mock shipping API call
         setTimeout(() => {
-          setActionLoading(false);
+          setActionLoading(null);
           Alert.alert('Success', 'AWB Created: SR-55291. Label sent to printer.');
           fetchOrder();
         }, 1500);
@@ -104,6 +193,11 @@ export const OrderDetailScreen = () => {
             <Text style={s.label}>Shipping Address</Text>
             <Text style={s.value}>{order.address}, {order.pincode}</Text>
           </View>
+          {isManager && (
+            <TouchableOpacity style={s.callBtn} onPress={callCustomer}>
+              <Text style={s.callBtnText}>Call Customer</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Section 14: Shipping Controls */}
@@ -114,7 +208,7 @@ export const OrderDetailScreen = () => {
             <TouchableOpacity 
               style={s.shippingBtn} 
               onPress={handleGenerateLabel}
-              disabled={actionLoading}
+              disabled={!!actionLoading}
             >
               {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Generate Shipping Label</Text>}
             </TouchableOpacity>
@@ -127,37 +221,79 @@ export const OrderDetailScreen = () => {
         </View>
 
         {order.items?.map((item: ManufacturingItem) => (
-          <TouchableOpacity 
-            key={item.id} 
-            style={s.itemRow} 
-            onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}
-          >
-            <View style={s.itemThumbWrapper}>
-              {item.productImage ? (
-                <Image source={{ uri: item.productImage }} style={s.itemThumb} />
-              ) : (
-                <View style={[s.itemThumb, s.itemThumbEmpty]} />
-              )}
-            </View>
-            <View style={s.itemInfo}>
-              <Text style={s.itemName}>{item.productName}</Text>
-              <Text style={s.itemMeta}>{item.sku} · Size {item.size}</Text>
-              <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
-              <View style={s.itemStageRow}>
-                <View style={[s.itemStageBadge, (Colors.stages as any)[item.currentStage] ? { backgroundColor: (Colors.stages as any)[item.currentStage].bg } : {}]}>
-                  <Text style={[s.itemStageText, (Colors.stages as any)[item.currentStage] ? { color: (Colors.stages as any)[item.currentStage].text } : {}]}>
-                    {STAGE_LABELS[item.currentStage] || item.currentStage}
-                  </Text>
-                </View>
-                {item.priority === 'urgent' && <Text style={s.urgentTag}>URGENT</Text>}
+          <View key={item.id} style={s.itemRow}>
+            <TouchableOpacity
+              style={s.itemMain}
+              onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}
+              activeOpacity={0.8}
+            >
+              <View style={s.itemThumbWrapper}>
+                {item.productImage ? (
+                  <Image source={{ uri: item.productImage }} style={s.itemThumb} />
+                ) : (
+                  <View style={[s.itemThumb, s.itemThumbEmpty]} />
+                )}
               </View>
-            </View>
-            <Text style={s.chevron}>›</Text>
-          </TouchableOpacity>
+              <View style={s.itemInfo}>
+                <Text style={s.itemName}>{item.productName}</Text>
+                <Text style={s.itemMeta}>{item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
+                {item.sharedInstructions ? <Text style={s.sharedInstructions} numberOfLines={2}>Note: {item.sharedInstructions}</Text> : null}
+                <View style={s.itemStageRow}>
+                  <View style={[s.itemStageBadge, (Colors.stages as any)[item.currentStage] ? { backgroundColor: (Colors.stages as any)[item.currentStage].bg } : {}]}>
+                    <Text style={[s.itemStageText, (Colors.stages as any)[item.currentStage] ? { color: (Colors.stages as any)[item.currentStage].text } : {}]}>
+                      {STAGE_LABELS[item.currentStage] || item.currentStage}
+                    </Text>
+                  </View>
+                  {item.priority === 'urgent' && <Text style={s.urgentTag}>URGENT</Text>}
+                </View>
+              </View>
+            </TouchableOpacity>
+
+            {isManager && order.paymentType === 'prepaid' && (
+              <View style={s.managerActions}>
+                <TouchableOpacity style={[s.managerBtn, s.managerEditBtn]} onPress={() => openEditItem(item)} disabled={actionLoading === item.id}>
+                  <Text style={s.managerEditText}>Edit Size / Info</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[s.managerBtn, s.managerRouteBtn]} onPress={() => handleRouteItem(item)} disabled={actionLoading === item.id}>
+                  {actionLoading === item.id ? <ActivityIndicator color={Colors.white} /> : <Text style={s.managerRouteText}>{(inventoryMap[item.id] || []).length > 0 || item.inventoryAvailable ? 'Push to QC' : 'Push to Cutting'}</Text>}
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
         ))}
 
         <View style={{ height: 40 }} />
       </ScrollView>
+
+      <Modal visible={!!editingItem} transparent animationType="slide" onRequestClose={() => setEditingItem(null)}>
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={s.modalBackdrop}>
+          <View style={s.modalContent}>
+            <Text style={s.modalTitle}>Edit Item</Text>
+            <Text style={s.modalLabel}>Size</Text>
+            <TextInput style={s.modalInput} value={editForm.size} onChangeText={(text) => setEditForm(current => ({ ...current, size: text }))} />
+            <Text style={s.modalLabel}>Item Name</Text>
+            <TextInput style={s.modalInput} value={editForm.productName} onChangeText={(text) => setEditForm(current => ({ ...current, productName: text }))} />
+            <Text style={s.modalLabel}>Customer Phone</Text>
+            <TextInput style={s.modalInput} value={editForm.customerPhone} onChangeText={(text) => setEditForm(current => ({ ...current, customerPhone: text }))} keyboardType="phone-pad" />
+            <Text style={s.modalLabel}>Shared Instructions</Text>
+            <TextInput
+              style={[s.modalInput, s.modalTextArea]}
+              value={editForm.sharedInstructions}
+              onChangeText={(text) => setEditForm(current => ({ ...current, sharedInstructions: text }))}
+              multiline
+            />
+            <View style={s.modalActions}>
+              <TouchableOpacity style={[s.modalBtn, s.modalCancelBtn]} onPress={() => setEditingItem(null)}>
+                <Text style={s.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[s.modalBtn, s.modalSaveBtn]} onPress={handleSaveItem} disabled={actionLoading === editingItem?.id}>
+                {actionLoading === editingItem?.id ? <ActivityIndicator color={Colors.white} /> : <Text style={s.modalSaveText}>Save</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -192,16 +328,38 @@ const s = StyleSheet.create({
   shippingBtnText: { ...Typography.base, color: Colors.white, fontWeight: '800' },
 
   itemsHeader:   { marginBottom: 12 },
-  itemRow:       { flexDirection: 'row', alignItems: 'center', backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.md, marginBottom: 12, ...shadow },
+  itemRow:       { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.md, marginBottom: 12, ...shadow },
+  itemMain:      { flexDirection: 'row', alignItems: 'center', width: '100%' },
   itemThumbWrapper: { shadowColor: '#000', shadowOpacity: 0.1, shadowRadius: 4, shadowOffset: { width: 0, height: 2 } },
   itemThumb:     { width: 70, height: 70, borderRadius: Radius.md, marginRight: 16 },
   itemThumbEmpty:{ backgroundColor: Colors.bg2 },
   itemInfo:      { flex: 1 },
   itemName:      { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   itemMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  sharedInstructions: { ...Typography.xs, color: Colors.info, marginTop: 6, fontWeight: '700' },
   itemStageRow:  { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 8 },
   itemStageBadge:{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm },
   itemStageText: { ...Typography.xs, fontWeight: '800' },
   urgentTag:     { ...Typography.xs, color: Colors.danger, fontWeight: '800' },
   chevron:       { ...Typography.xl, color: Colors.textDisabled, marginLeft: 10 },
+  managerActions:{ width: '100%', marginTop: 14, flexDirection: 'row', gap: 10 },
+  managerBtn:    { flex: 1, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  managerEditBtn:{ backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
+  managerRouteBtn:{ backgroundColor: Colors.brand },
+  managerEditText:{ ...Typography.xs, color: Colors.textPrimary, fontWeight: '800' },
+  managerRouteText:{ ...Typography.xs, color: Colors.white, fontWeight: '800' },
+  callBtn:       { marginTop: 12, backgroundColor: Colors.brandDim, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  callBtnText:   { ...Typography.sm, color: Colors.brand, fontWeight: '800' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: Spacing.xl },
+  modalContent:  { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.xl, ...shadow },
+  modalTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900', marginBottom: 16 },
+  modalLabel:    { ...Typography.xs, color: Colors.textMuted, fontWeight: '700', marginTop: 10, marginBottom: 6, textTransform: 'uppercase' },
+  modalInput:    { backgroundColor: Colors.bg0, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, padding: 12, color: Colors.textPrimary },
+  modalTextArea: { minHeight: 100, textAlignVertical: 'top' },
+  modalActions:  { flexDirection: 'row', gap: 12, marginTop: 16 },
+  modalBtn:      { flex: 1, borderRadius: Radius.md, paddingVertical: 14, alignItems: 'center' },
+  modalCancelBtn:{ backgroundColor: Colors.bg2 },
+  modalSaveBtn:  { backgroundColor: Colors.brand },
+  modalCancelText:{ color: Colors.textPrimary, fontWeight: '800' },
+  modalSaveText: { color: Colors.white, fontWeight: '800' },
 });
