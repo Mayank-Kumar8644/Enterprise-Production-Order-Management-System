@@ -30,6 +30,51 @@ export const ScannerScreen = () => {
     return null;
   };
 
+  const decodeSafe = (value: string) => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  };
+
+  const extractScanTokens = (value: string) => {
+    const tokens = new Set<string>();
+
+    const pushToken = (entry: string | null | undefined) => {
+      const token = String(entry || '').trim();
+      if (!token) return;
+
+      const compact = token.replace(/\s+/g, '');
+      const decoded = decodeSafe(token);
+      const decodedCompact = decoded.replace(/\s+/g, '');
+
+      [token, compact, token.toUpperCase(), compact.toUpperCase(), decoded, decodedCompact, decoded.toUpperCase(), decodedCompact.toUpperCase()]
+        .filter(Boolean)
+        .forEach((candidate) => tokens.add(candidate));
+    };
+
+    pushToken(value);
+
+    try {
+      const url = new URL(String(value || '').trim());
+      const scanParamKeys = ['barcode', 'code', 'item', 'itemId', 'id', 'token', 'qr', 'value'];
+      scanParamKeys.forEach((key) => pushToken(url.searchParams.get(key)));
+
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts.length > 0) {
+        pushToken(parts[parts.length - 1]);
+      }
+      if (parts.length > 1) {
+        pushToken(parts[parts.length - 2]);
+      }
+    } catch {
+      // not a URL payload, fall through to direct token lookups
+    }
+
+    return Array.from(tokens);
+  };
+
   const parseOrderItemScan = (value: string) => {
     const compact = String(value || '').trim().replace(/\s+/g, '').toUpperCase();
     const match = compact.match(/^(O-\d+|#\d+|\d+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
@@ -48,23 +93,28 @@ export const ScannerScreen = () => {
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
     setScanned(true);
     const raw = String(data || '').trim();
+    const extractedTokens = extractScanTokens(raw);
     const compact = raw.replace(/\s+/g, '');
     const upper = compact.toUpperCase();
-    const parsedPair = parseOrderItemScan(raw);
+    const parsedPair = extractedTokens
+      .map((token) => parseOrderItemScan(token))
+      .find((value) => !!value) || null;
 
-    if (!compact) {
+    if (!compact && extractedTokens.length === 0) {
       setScanned(false);
       return;
     }
 
     const itemCandidates = Array.from(new Set([
-      raw,
-      compact,
-      upper,
+      ...extractedTokens,
       parsedPair?.itemId,
       parsedPair?.canonicalBarcode,
     ].filter(Boolean) as string[]));
     const orderCandidates = new Set<string>();
+    extractedTokens.forEach((token) => {
+      const orderToken = toOrderId(token);
+      if (orderToken) orderCandidates.add(orderToken);
+    });
     const directOrder = toOrderId(upper);
     if (directOrder) orderCandidates.add(directOrder);
     if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
@@ -98,7 +148,7 @@ export const ScannerScreen = () => {
 
     for (const orderId of orderCandidates) {
       try {
-        await apiClient.get(`/orders/${orderId}`);
+        await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
         markScan(orderId, 'scanner');
         navigation.replace('OrderDetailScreen', { orderId });
         return;

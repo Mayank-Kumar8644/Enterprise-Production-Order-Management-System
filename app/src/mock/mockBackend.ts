@@ -625,6 +625,12 @@ const buildShopifySnapshotDb = (payload: any): MockDatabase => {
   };
 };
 
+const hasNewShopifyOrders = (currentDb: MockDatabase, incomingDb: MockDatabase) => {
+  const existingOrderIds = new Set((currentDb.orders || []).map((order) => String(order.id || '').trim()).filter(Boolean));
+  const incomingOrderIds = (incomingDb.orders || []).map((order) => String(order.id || '').trim()).filter(Boolean);
+  return incomingOrderIds.some((id) => !existingOrderIds.has(id));
+};
+
 export const syncShopifyDatabase = async () => {
   const previewUrl = getShopifyPreviewUrl();
   if (previewUrl) {
@@ -642,7 +648,14 @@ export const syncShopifyDatabase = async () => {
         throw new Error(preview?.message || 'Shopify preview endpoint returned an error');
       }
 
-      shopifyMemoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview)));
+      const incomingSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview)));
+      const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
+      if (existingSnapshot && !hasNewShopifyOrders(existingSnapshot, incomingSnapshot)) {
+        shopifyMemoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
+        return shopifyMemoryDb;
+      }
+
+      shopifyMemoryDb = incomingSnapshot;
       await persist('shopify');
       return shopifyMemoryDb;
     } catch {
@@ -653,7 +666,6 @@ export const syncShopifyDatabase = async () => {
   try {
     const existingSnapshot = shopifyMemoryDb || await loadDb('shopify');
     shopifyMemoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
-    await persist('shopify');
     return shopifyMemoryDb;
   } catch {
     // if loading snapshot fails, continue to deterministic fallback below
@@ -1237,12 +1249,12 @@ const handlePost = (db: MockDatabase, pathname: string, config: AxiosRequestConf
 
 const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const parts = getPathParts(pathname);
-  if (getDataMode() === 'shopify') {
-    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
-  }
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
     db.users = db.users.filter(user => String(user.id) !== parts[2]);
     return createResponse(config, 200, { success: true });
+  }
+  if (getDataMode() === 'shopify') {
+    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
@@ -1250,9 +1262,6 @@ const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestCo
 const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
-  if (getDataMode() === 'shopify') {
-    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
-  }
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
     const user = db.users.find(entry => String(entry.id) === parts[2]);
     if (!user) throw createError(config, 404, 'User not found');
@@ -1261,6 +1270,9 @@ const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfi
     if (body.role !== undefined) user.role = String(body.role) as User['role'];
     if (body.employeeId !== undefined) user.employeeId = String(body.employeeId || '').trim() || undefined;
     return createResponse(config, 200, user);
+  }
+  if (getDataMode() === 'shopify') {
+    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };

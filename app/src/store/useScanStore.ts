@@ -17,7 +17,9 @@ export const useScanStore = create<ScanState>((set, get) => ({
   clearScan: () => set({ scannedBarcode: null, scannedAt: null, scannedBy: null }),
   hasValidScanFor: (barcode, maxAgeMs = 5 * 60 * 1000) => {
     const { scannedBarcode, scannedAt } = get();
-    if (!barcode || !scannedBarcode || scannedBarcode !== barcode || !scannedAt) return false;
+    const expected = String(barcode || '').trim().toLowerCase();
+    const actual = String(scannedBarcode || '').trim().toLowerCase();
+    if (!expected || !actual || actual !== expected || !scannedAt) return false;
     return Date.now() - scannedAt <= maxAgeMs;
   },
 }));

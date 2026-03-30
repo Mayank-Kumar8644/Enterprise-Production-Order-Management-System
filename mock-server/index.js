@@ -2,7 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const crypto = require('crypto');
-const { MongoClient } = require('mongodb');
+const { createClient } = require('@supabase/supabase-js');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const app = express();
@@ -224,18 +224,176 @@ let orders = [
 const otps = {};
 const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80';
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2026-01';
-const MONGODB_URI = String(process.env.MONGODB_URI || '').trim();
-const MONGODB_DB_NAME = String(process.env.MONGODB_DB_NAME || 'indubindu').trim();
-const SHOPIFY_SNAPSHOT_COLLECTION = 'shopify_snapshots';
-const FACTORY_STATE_COLLECTION = 'factory_state';
-const FACTORY_STATE_DOC_ID = 'factory_state_v1';
+const SUPABASE_URL = String(process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
+const SUPABASE_ANON_KEY = String(process.env.SUPABASE_ANON_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+const SUPABASE_STATE_TABLE = String(process.env.SUPABASE_STATE_TABLE || 'indubindu_app_state').trim();
+const SUPABASE_FACTORY_STATE_ID = String(process.env.SUPABASE_FACTORY_STATE_ID || 'factory').trim() || 'factory';
+const SUPABASE_SHOPIFY_CACHE_ID = String(process.env.SUPABASE_SHOPIFY_CACHE_ID || 'shopify-cache').trim() || 'shopify-cache';
+const HAS_SUPABASE_CONFIG = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
-let atlasClient = null;
-let atlasDb = null;
-let atlasReadyPromise = null;
+let supabaseClient = null;
+let latestShopifySnapshot = null;
 
 const cloneDeep = (value) => JSON.parse(JSON.stringify(value));
-const SEED_FACTORY_STATE = cloneDeep({ users, inventory, items, orders, otps });
+
+const normalizeUpperToken = (value) => String(value || '').trim().toUpperCase();
+
+const buildCanonicalBarcode = (orderId, itemId) => {
+  const orderToken = normalizeUpperToken(orderId);
+  const itemToken = normalizeUpperToken(itemId);
+  if (!orderToken || !itemToken) return '';
+  return `${orderToken}-${itemToken}`;
+};
+
+const parseOrderItemLookup = (value) => {
+  const compact = normalizeUpperToken(value).replace(/\s+/g, '');
+  const match = compact.match(/^(O-\d+|#\d+|\d+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
+  if (!match) return null;
+
+  const orderToken = String(match[1] || '').toUpperCase();
+  const itemId = String(match[2] || '').toUpperCase();
+  const orderId =
+    /^O-\d+$/.test(orderToken)
+      ? orderToken
+      : /^#\d+$/.test(orderToken)
+        ? `O-${orderToken.slice(1)}`
+        : /^\d+$/.test(orderToken)
+          ? `O-${orderToken}`
+          : '';
+
+  if (!orderId || !itemId) return null;
+  return { orderId, itemId, canonicalBarcode: buildCanonicalBarcode(orderId, itemId) };
+};
+
+const getItemBarcodeCandidates = (item) => {
+  const canonical = buildCanonicalBarcode(item.orderId, item.id);
+  const legacy = Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : [];
+  const candidates = [item.id, item.barcode, canonical, ...legacy]
+    .map((entry) => normalizeUpperToken(entry))
+    .filter(Boolean);
+
+  return Array.from(new Set(candidates));
+};
+
+const getSupabaseClient = () => {
+  if (supabaseClient) return supabaseClient;
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+
+  supabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  return supabaseClient;
+};
+
+const snapshotFactoryState = () => ({
+  users: cloneDeep(users),
+  inventory: cloneDeep(inventory),
+  items: cloneDeep(items),
+  orders: cloneDeep(orders),
+  otps: cloneDeep(otps),
+});
+
+const applyFactoryStateSnapshot = (payload) => {
+  if (!payload || typeof payload !== 'object') return false;
+  if (!Array.isArray(payload.users)) return false;
+  if (!Array.isArray(payload.inventory)) return false;
+  if (!Array.isArray(payload.items)) return false;
+  if (!Array.isArray(payload.orders)) return false;
+
+  users = cloneDeep(payload.users);
+  inventory = cloneDeep(payload.inventory);
+  items = cloneDeep(payload.items);
+  orders = cloneDeep(payload.orders);
+
+  Object.keys(otps).forEach((key) => delete otps[key]);
+  if (payload.otps && typeof payload.otps === 'object') {
+    Object.assign(otps, cloneDeep(payload.otps));
+  }
+
+  return true;
+};
+
+const persistFactoryStateToSupabase = async (id = SUPABASE_FACTORY_STATE_ID) => {
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  const payload = snapshotFactoryState();
+  const { error } = await client.from(SUPABASE_STATE_TABLE).upsert(
+    {
+      id,
+      payload,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) throw error;
+  return true;
+};
+
+const loadFactoryStateFromSupabase = async (id = SUPABASE_FACTORY_STATE_ID) => {
+  const client = getSupabaseClient();
+  if (!client) return false;
+
+  const { data, error } = await client
+    .from(SUPABASE_STATE_TABLE)
+    .select('payload')
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) throw error;
+  return applyFactoryStateSnapshot(data?.payload);
+};
+
+const persistShopifySnapshot = async (payload) => {
+  const snapshot = {
+    payload,
+    fetchedAt: new Date().toISOString(),
+  };
+  latestShopifySnapshot = snapshot;
+
+  const client = getSupabaseClient();
+  if (!client) return;
+
+  const { error } = await client.from(SUPABASE_STATE_TABLE).upsert(
+    {
+      id: SUPABASE_SHOPIFY_CACHE_ID,
+      payload: snapshot,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+
+  if (error) {
+    console.warn('[SUPABASE] Could not persist Shopify cache:', error.message);
+  }
+};
+
+const loadLatestShopifySnapshot = async () => {
+  if (latestShopifySnapshot) return latestShopifySnapshot;
+
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  try {
+    const { data, error } = await client
+      .from(SUPABASE_STATE_TABLE)
+      .select('payload')
+      .eq('id', SUPABASE_SHOPIFY_CACHE_ID)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    const cachedPayload = data?.payload || null;
+    if (cachedPayload?.payload && cachedPayload?.fetchedAt) {
+      latestShopifySnapshot = cachedPayload;
+    }
+  } catch (error) {
+    console.warn('[SUPABASE] Could not read Shopify cache:', error.message);
+  }
+
+  return latestShopifySnapshot;
+};
 
 const PRIORITY_SCORE = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE = { prepaid: 0, cod: 1 };
@@ -287,126 +445,6 @@ const sortItemsByPriority = (a, b) => {
 };
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
-
-const getAtlasDb = async () => {
-  if (!MONGODB_URI) return null;
-  if (atlasDb) return atlasDb;
-  if (!atlasReadyPromise) {
-    atlasReadyPromise = (async () => {
-      atlasClient = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
-      await atlasClient.connect();
-      atlasDb = atlasClient.db(MONGODB_DB_NAME);
-      return atlasDb;
-    })().catch((error) => {
-      atlasReadyPromise = null;
-      throw error;
-    });
-  }
-  return atlasReadyPromise;
-};
-
-const persistShopifySnapshot = async (payload) => {
-  try {
-    const db = await getAtlasDb();
-    if (!db) return;
-    await db.collection(SHOPIFY_SNAPSHOT_COLLECTION).insertOne({
-      _id: `shopify-${new Date().toISOString()}`,
-      payload,
-      fetchedAt: new Date(),
-    });
-  } catch (error) {
-    console.warn('[ATLAS] Unable to persist Shopify snapshot:', error.message);
-  }
-};
-
-const loadLatestShopifySnapshot = async () => {
-  try {
-    const db = await getAtlasDb();
-    if (!db) return null;
-    return await db.collection(SHOPIFY_SNAPSHOT_COLLECTION).findOne({}, { sort: { fetchedAt: -1 } });
-  } catch (error) {
-    console.warn('[ATLAS] Unable to read Shopify snapshot:', error.message);
-    return null;
-  }
-};
-
-const persistFactoryState = async () => {
-  try {
-    const db = await getAtlasDb();
-    if (!db) return;
-
-    await db.collection(FACTORY_STATE_COLLECTION).updateOne(
-      { _id: FACTORY_STATE_DOC_ID },
-      {
-        $set: {
-          users,
-          inventory,
-          items,
-          orders,
-          otps,
-          updatedAt: new Date(),
-        },
-        $setOnInsert: { createdAt: new Date() },
-      },
-      { upsert: true }
-    );
-  } catch (error) {
-    console.warn('[ATLAS] Unable to persist factory state:', error.message);
-  }
-};
-
-const loadFactoryState = async () => {
-  try {
-    const db = await getAtlasDb();
-    if (!db) return;
-
-    const doc = await db.collection(FACTORY_STATE_COLLECTION).findOne({ _id: FACTORY_STATE_DOC_ID });
-
-    if (!doc) {
-      await persistFactoryState();
-      return;
-    }
-
-    users = Array.isArray(doc.users) ? doc.users : cloneDeep(SEED_FACTORY_STATE.users);
-    inventory = Array.isArray(doc.inventory) ? doc.inventory : cloneDeep(SEED_FACTORY_STATE.inventory);
-    items = Array.isArray(doc.items) ? doc.items : cloneDeep(SEED_FACTORY_STATE.items);
-    orders = Array.isArray(doc.orders) ? doc.orders : cloneDeep(SEED_FACTORY_STATE.orders);
-
-    Object.keys(otps).forEach((key) => delete otps[key]);
-    if (doc.otps && typeof doc.otps === 'object') {
-      Object.assign(otps, doc.otps);
-    }
-  } catch (error) {
-    console.warn('[ATLAS] Unable to load factory state, using seed data:', error.message);
-    users = cloneDeep(SEED_FACTORY_STATE.users);
-    inventory = cloneDeep(SEED_FACTORY_STATE.inventory);
-    items = cloneDeep(SEED_FACTORY_STATE.items);
-    orders = cloneDeep(SEED_FACTORY_STATE.orders);
-    Object.keys(otps).forEach((key) => delete otps[key]);
-  }
-};
-
-const shouldPersistFactoryState = (req) => {
-  const method = String(req.method || '').toUpperCase();
-  if (!['POST', 'PUT', 'DELETE'].includes(method)) return false;
-  const url = String(req.path || req.url || '');
-  return (
-    url.startsWith('/admin/users') ||
-    url.startsWith('/orders/') ||
-    url.startsWith('/items/') ||
-    url.startsWith('/auth/request-otp') ||
-    url.startsWith('/auth/verify-otp')
-  );
-};
-
-app.use((req, res, next) => {
-  res.on('finish', () => {
-    if (res.statusCode < 400 && shouldPersistFactoryState(req)) {
-      void persistFactoryState();
-    }
-  });
-  next();
-});
 
 const getShopifyConfig = () => {
   const shopDomain = String(process.env.SHOPIFY_SHOP_DOMAIN || process.env.SHOPIFY_STORE_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -643,14 +681,30 @@ const parsePreviewLimit = (value, fallback) => {
   return fallback;
 };
 
-const normalizeItem = (item) => ({
-  ...item,
-  productImages: item.productImages || [item.productImage].filter(Boolean),
-  measurementImage: item.measurementImage || DEFAULT_MEASUREMENT_IMAGE,
-  orderStatus: getOrderForItem(item)?.status,
-  orderPaymentType: getOrderForItem(item)?.paymentType,
-  orderPriority: getOrderPriority(getOrderForItem(item)),
-});
+const normalizeItem = (item) => {
+  const canonicalBarcode = buildCanonicalBarcode(item.orderId, item.id);
+  const currentBarcode = normalizeUpperToken(item.barcode);
+  const legacySet = new Set(
+    (Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : [])
+      .map((entry) => normalizeUpperToken(entry))
+      .filter(Boolean)
+  );
+
+  if (currentBarcode && canonicalBarcode && currentBarcode !== canonicalBarcode) {
+    legacySet.add(currentBarcode);
+  }
+
+  return {
+    ...item,
+    barcode: canonicalBarcode || currentBarcode,
+    legacyBarcodes: legacySet.size > 0 ? Array.from(legacySet) : undefined,
+    productImages: item.productImages || [item.productImage].filter(Boolean),
+    measurementImage: item.measurementImage || DEFAULT_MEASUREMENT_IMAGE,
+    orderStatus: getOrderForItem(item)?.status,
+    orderPaymentType: getOrderForItem(item)?.paymentType,
+    orderPriority: getOrderPriority(getOrderForItem(item)),
+  };
+};
 
 const normalizeOrder = (order) => ({
   ...order,
@@ -698,17 +752,284 @@ const calcWorkerPerformance = (worker) => {
 const hasValidScan = (req, item) => {
   const actorRole = String(req.body.actorRole || req.headers['x-actor-role'] || '').trim();
   if (actorRole === 'admin' || actorRole === 'manager') return true;
-  const barcode = String(req.body.scanBarcode || req.headers['x-scan-barcode'] || '').trim();
-  return barcode && barcode === item.barcode;
+  const barcode = normalizeUpperToken(req.body.scanBarcode || req.headers['x-scan-barcode'] || '');
+  if (!barcode) return false;
+  return getItemBarcodeCandidates(item).includes(barcode);
+};
+
+const persistShopifyModeStateIfNeeded = async (modeState) => {
+  if (modeState.mode !== 'shopify') return;
+  await persistModeStateToSupabase('shopify', modeState.state);
 };
 
 const normalizeForResponse = (entity) => entity ? normalizeItem(entity) : entity;
+
+const toQrItem = (item) => {
+  const normalized = normalizeItem(item);
+  return {
+    id: normalized.id,
+    orderId: normalized.orderId,
+    orderNumber: normalized.orderNumber,
+    productName: normalized.productName,
+    currentStage: normalized.currentStage,
+    barcode: normalized.barcode,
+    legacyBarcodes: normalized.legacyBarcodes || [],
+  };
+};
+
+const loadSupabaseQrItems = async (mode = 'factory') => {
+  const client = getSupabaseClient();
+  if (!client) return null;
+  const stateId = mode === 'factory' ? SUPABASE_FACTORY_STATE_ID : mode;
+
+  const { data, error } = await client
+    .from(SUPABASE_STATE_TABLE)
+    .select('payload')
+    .eq('id', stateId)
+    .maybeSingle();
+
+  if (error) {
+    throw error;
+  }
+
+  const payload = data?.payload || null;
+  if (!payload || !Array.isArray(payload.items)) {
+    return [];
+  }
+
+  return payload.items.map((item) => toQrItem(item));
+};
+
+const resolveDataMode = (req) => {
+  const headerMode = String(req.get('x-indubindu-data-mode') || '').trim().toLowerCase();
+  const queryMode = String(req.query?.mode || '').trim().toLowerCase();
+  const mode = headerMode || queryMode;
+  return mode === 'shopify' ? 'shopify' : 'factory';
+};
+
+const isValidStatePayload = (payload) => {
+  if (!payload || typeof payload !== 'object') return false;
+  return Array.isArray(payload.users)
+    && Array.isArray(payload.inventory)
+    && Array.isArray(payload.items)
+    && Array.isArray(payload.orders);
+};
+
+const loadModeStateFromSupabase = async (mode) => {
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  const stateId = mode === 'factory' ? SUPABASE_FACTORY_STATE_ID : mode;
+  const { data, error } = await client
+    .from(SUPABASE_STATE_TABLE)
+    .select('payload')
+    .eq('id', stateId)
+    .maybeSingle();
+
+  if (error) throw error;
+
+  const payload = data?.payload || null;
+  if (!isValidStatePayload(payload)) return null;
+  return cloneDeep(payload);
+};
+
+const persistModeStateToSupabase = async (mode, payload) => {
+  const client = getSupabaseClient();
+  if (!client) return false;
+  if (!isValidStatePayload(payload)) return false;
+
+  const stateId = mode === 'factory' ? SUPABASE_FACTORY_STATE_ID : mode;
+  const { error } = await client
+    .from(SUPABASE_STATE_TABLE)
+    .upsert(
+      {
+        id: stateId,
+        payload,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+
+  if (error) throw error;
+  return true;
+};
+
+const getModeState = async (req) => {
+  const mode = resolveDataMode(req);
+  if (mode === 'factory') {
+    return {
+      mode,
+      state: {
+        users,
+        inventory,
+        items,
+        orders,
+        otps,
+      },
+      source: 'factory-memory',
+    };
+  }
+
+  try {
+    const supabaseState = await loadModeStateFromSupabase('shopify');
+    if (supabaseState) {
+      return {
+        mode,
+        state: supabaseState,
+        source: 'shopify-supabase',
+      };
+    }
+  } catch (error) {
+    console.warn('[SUPABASE] Could not load shopify state:', error.message);
+  }
+
+  return {
+    mode: 'factory',
+    state: {
+      users,
+      inventory,
+      items,
+      orders,
+      otps,
+    },
+    source: 'factory-fallback',
+  };
+};
+
+const findItemInCollection = (idOrBarcode, itemCollection) => {
+  const token = normalizeUpperToken(idOrBarcode);
+  if (!token) return undefined;
+
+  const parsedPair = parseOrderItemLookup(token);
+  if (parsedPair) {
+    const byPair = itemCollection.find(
+      (item) => normalizeUpperToken(item.orderId) === parsedPair.orderId
+        && normalizeUpperToken(item.id) === parsedPair.itemId
+    );
+    if (byPair) return byPair;
+  }
+
+  return itemCollection.find((item) => getItemBarcodeCandidates(item).includes(token));
+};
+
+const findOrderInCollection = (idOrNumber, orderCollection) => {
+  const token = normalizeUpperToken(idOrNumber);
+  if (!token) return undefined;
+
+  const parsedPair = parseOrderItemLookup(token);
+  const effective = parsedPair?.orderId || token;
+  const normalizedNumber = effective.replace(/^O-/, '').replace(/^#/, '');
+
+  return orderCollection.find((order) => {
+    const orderId = normalizeUpperToken(order.id);
+    const orderNumber = normalizeUpperToken(String(order.orderNumber || '').replace(/^#/, ''));
+    return orderId === effective || orderNumber === normalizedNumber;
+  });
+};
+
+const getOrderForItemInCollection = (item, orderCollection) => orderCollection.find((order) => order.id === item.orderId);
+
+const getOrderPriorityInCollection = (order, itemCollection) => {
+  if (!order) return 'low';
+  const orderItems = itemCollection.filter((item) => item.orderId === order.id);
+  const priorities = orderItems.map((item) => item.priority || 'low');
+  return priorities.sort((a, b) => PRIORITY_SCORE[a] - PRIORITY_SCORE[b])[0] || 'low';
+};
+
+const normalizeItemForState = (item, orderCollection, itemCollection) => {
+  const canonicalBarcode = buildCanonicalBarcode(item.orderId, item.id);
+  const currentBarcode = normalizeUpperToken(item.barcode);
+  const legacySet = new Set(
+    (Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : [])
+      .map((entry) => normalizeUpperToken(entry))
+      .filter(Boolean)
+  );
+
+  if (currentBarcode && canonicalBarcode && currentBarcode !== canonicalBarcode) {
+    legacySet.add(currentBarcode);
+  }
+
+  const order = getOrderForItemInCollection(item, orderCollection);
+
+  return {
+    ...item,
+    barcode: canonicalBarcode || currentBarcode,
+    legacyBarcodes: legacySet.size > 0 ? Array.from(legacySet) : undefined,
+    productImages: item.productImages || [item.productImage].filter(Boolean),
+    measurementImage: item.measurementImage || DEFAULT_MEASUREMENT_IMAGE,
+    orderStatus: order?.status,
+    orderPaymentType: order?.paymentType,
+    orderPriority: getOrderPriorityInCollection(order, itemCollection),
+  };
+};
+
+const normalizeOrderForState = (order, orderCollection, itemCollection) => ({
+  ...order,
+  priority: getOrderPriorityInCollection(order, itemCollection),
+  items: itemCollection
+    .filter((item) => item.orderId === order.id)
+    .map((item) => normalizeItemForState(item, orderCollection, itemCollection))
+    .sort(sortItemsByPriority),
+});
+
+const toQrItemForState = (item, orderCollection, itemCollection) => {
+  const normalized = normalizeItemForState(item, orderCollection, itemCollection);
+  return {
+    id: normalized.id,
+    orderId: normalized.orderId,
+    orderNumber: normalized.orderNumber,
+    productName: normalized.productName,
+    currentStage: normalized.currentStage,
+    barcode: normalized.barcode,
+    legacyBarcodes: normalized.legacyBarcodes || [],
+  };
+};
 
 // ============================================================
 // HELPERS
 // ============================================================
 
-const findItem = (idOrBarcode) => items.find(i => i.id === idOrBarcode || i.barcode === idOrBarcode);
+const findItem = (idOrBarcode) => {
+  const token = normalizeUpperToken(idOrBarcode);
+  if (!token) return undefined;
+
+  const parsedPair = parseOrderItemLookup(token);
+  if (parsedPair) {
+    const byPair = items.find((item) => normalizeUpperToken(item.orderId) === parsedPair.orderId && normalizeUpperToken(item.id) === parsedPair.itemId);
+    if (byPair) return byPair;
+  }
+
+  return items.find((item) => getItemBarcodeCandidates(item).includes(token));
+};
+
+const shouldPersistFactoryState = (req) => {
+  if (resolveDataMode(req) !== 'factory') return false;
+
+  const method = String(req.method || '').toUpperCase();
+  if (!['POST', 'PUT', 'DELETE'].includes(method)) return false;
+
+  const requestPath = String(req.path || req.url || '');
+  return (
+    requestPath.startsWith('/admin/users') ||
+    requestPath.startsWith('/auth/request-otp') ||
+    requestPath.startsWith('/auth/verify-otp') ||
+    requestPath.startsWith('/orders/') ||
+    requestPath.startsWith('/items/')
+  );
+};
+
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    if (!shouldPersistFactoryState(req)) return;
+
+    void persistFactoryStateToSupabase().catch((error) => {
+      console.warn('[SUPABASE] Could not persist factory state:', error.message);
+    });
+  });
+
+  next();
+});
 
 // ============================================================
 // QRs
@@ -719,6 +1040,41 @@ app.get('/orders-test', (req, res) => {
 
 app.get('/qrs', (req, res) => {
   res.sendFile(path.join(__dirname, 'qr_template.html'));
+});
+
+app.get('/qrs/data', async (req, res) => {
+  const mode = String(req.query.mode || 'factory').trim().toLowerCase() === 'shopify' ? 'shopify' : 'factory';
+  const sourcePref = String(req.query.source || 'supabase').trim().toLowerCase();
+
+  if (sourcePref !== 'local') {
+    try {
+      const supabaseItems = await loadSupabaseQrItems(mode);
+      if (Array.isArray(supabaseItems)) {
+        return res.json({
+          ok: true,
+          source: 'supabase',
+          mode,
+          count: supabaseItems.length,
+          items: supabaseItems,
+        });
+      }
+    } catch (error) {
+      console.warn('[SUPABASE] Could not load QR items:', error.message);
+    }
+  }
+
+  const modeState = await getModeState(req);
+  const localItems = modeState.state.items.map((item) =>
+    toQrItemForState(item, modeState.state.orders, modeState.state.items)
+  );
+
+  return res.json({
+    ok: true,
+    source: modeState.source,
+    mode,
+    count: localItems.length,
+    items: localItems,
+  });
 });
 
 // ============================================================
@@ -777,7 +1133,7 @@ app.get('/shopify/preview', async (req, res) => {
     if (cached?.payload) {
       return res.json({
         ...cached.payload,
-        source: 'atlas-cache',
+        source: 'database-cache',
         cachedAt: cached.fetchedAt,
       });
     }
@@ -877,58 +1233,116 @@ app.post('/auth/firebase-login', (req, res) => {
 // ORDER WORKFLOW (Section 4 PDF)
 // ============================================================
 
-app.post('/orders/:id/confirm', (req, res) => {
+app.post('/orders/:id/confirm', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
   console.log(`[ORDER] Confirming order ${req.params.id}`);
-  const o = orders.find(x => x.id === req.params.id);
+  const o = findOrderInCollection(req.params.id, modeOrders);
   if (!o) return res.status(404).json({ message: 'Order not found' });
   o.status = 'inManufacturing';
-  items.filter(i => i.orderId === o.id).forEach(i => {
+  modeItems.filter(i => i.orderId === o.id).forEach(i => {
     i.currentStage = i.inventoryAvailable ? 'readyForQc' : 'readyForCutting';
   });
-  res.json(o);
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify order confirmation.', error: error.message });
+    }
+  }
+
+  res.json(normalizeOrderForState(o, modeOrders, modeItems));
 });
 
-app.post('/orders/:id/verify-size', (req, res) => {
+app.post('/orders/:id/verify-size', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
   console.log(`[ORDER] Verifying size for order ${req.params.id}`);
-  const o = orders.find(x => x.id === req.params.id);
+  const o = findOrderInCollection(req.params.id, modeOrders);
   if (!o) return res.status(404).json({ message: 'Order not found' });
   o.sizeVerified = true;
-  res.json(o);
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify size verification.', error: error.message });
+    }
+  }
+
+  res.json(normalizeOrderForState(o, modeOrders, modeItems));
 });
 
-app.post('/orders/:id/cancel', (req, res) => {
+app.post('/orders/:id/cancel', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
   console.log(`[ORDER] Cancelling order ${req.params.id}`);
-  const o = orders.find(x => x.id === req.params.id);
+  const o = findOrderInCollection(req.params.id, modeOrders);
   if (!o) return res.status(404).json({ message: 'Order not found' });
   o.status = 'cancelled';
-  res.json(o);
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify order cancellation.', error: error.message });
+    }
+  }
+
+  res.json(normalizeOrderForState(o, modeOrders, modeItems));
 });
 
 // ============================================================
 // ITEMS / MANUFACTURING (Section 6-12 PDF)
 // ============================================================
 
-app.get('/items', (req, res) => {
+app.get('/items', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
   const { stage, assignedTo, orderId, barcode } = req.query;
-  let result = items;
+  let result = modeItems;
   if (stage)      result = result.filter(i => i.currentStage === stage);
   if (assignedTo) result = result.filter(i => i.assignedWorkerId == assignedTo);
-  if (orderId)    result = result.filter(i => i.orderId === orderId);
-  if (barcode)    result = result.filter(i => i.barcode === barcode);
-  res.json(result.map(normalizeItem));
+  if (orderId) {
+    const orderToken = normalizeUpperToken(orderId);
+    const parsedPair = parseOrderItemLookup(orderToken);
+    const effectiveOrderId = parsedPair?.orderId || orderToken;
+    result = result.filter(i => normalizeUpperToken(i.orderId) === effectiveOrderId || normalizeUpperToken(i.orderNumber || '').replace(/^#/, '') === effectiveOrderId.replace(/^O-/, ''));
+  }
+  if (barcode) {
+    const token = normalizeUpperToken(barcode);
+    result = result.filter(i => getItemBarcodeCandidates(i).includes(token));
+  }
+  res.json(result.map((item) => normalizeItemForState(item, modeOrders, modeItems)));
 });
 
-app.get('/items/:id', (req, res) => {
-  const item = findItem(req.params.id);
+app.get('/items/:id', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
-  res.json(normalizeItem(item));
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
-app.post('/items/:id/transition', (req, res) => {
+app.post('/items/:id/transition', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+
   console.log(`[ITEM] Transitioning ${req.params.id} to ${req.body.nextStage}`);
-  const item = findItem(req.params.id);
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
-  const order = getOrderForItem(item);
+  const order = getOrderForItemInCollection(item, modeOrders);
   if (order && order.status === 'pendingConfirmation') return res.status(409).json({ message: 'Order must be confirmed before workflow actions.' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before starting work.' });
 
@@ -965,13 +1379,25 @@ app.post('/items/:id/transition', (req, res) => {
     item.assignedWorkerId = req.body.workerId;
     item.assignedWorkerName = req.body.workerName;
   }
-  
-  res.json(normalizeForResponse(item));
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify transition.', error: error.message });
+    }
+  }
+
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
-app.post('/items/:id/qc', (req, res) => {
+app.post('/items/:id/qc', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+
   console.log(`[QC] Decision for ${req.params.id}: ${req.body.approved ? 'Approved' : 'Rejected'}`);
-  const item = findItem(req.params.id);
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before QC.' });
   if (!req.body.approved && !(req.body.rejectionReason || '').trim()) {
@@ -986,41 +1412,70 @@ app.post('/items/:id/qc', (req, res) => {
   };
   item.rejectionReason = req.body.approved ? null : (req.body.rejectionReason || null);
   item.currentStage = req.body.approved ? 'readyForPackaging' : 'rework';
-  
-  res.json(normalizeForResponse(item));
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify QC decision.', error: error.message });
+    }
+  }
+
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
-app.post('/items/:id/inventory-decision', (req, res) => {
+app.post('/items/:id/inventory-decision', async (req, res) => {
+  const modeState = await getModeState(req);
+  const mode = modeState.mode;
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+  const modeInventory = modeState.state.inventory;
+
   console.log(`[INV] Decision for ${req.params.id}: UseInv ${req.body.useInventory}`);
-  const item = findItem(req.params.id);
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
-  const order = getOrderForItem(item);
+  const order = getOrderForItemInCollection(item, modeOrders);
   if (!['admin', 'manager'].includes(String(req.body.actorRole || '')) && !hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before making an inventory decision.' });
 
   item.inventoryAvailable = !!req.body.useInventory;
+  item.inventoryReviewed = true;
   item.inventorySource = req.body.useInventory ? 'readyStock' : null;
 
   if (order?.status !== 'pendingConfirmation') {
     if (req.body.useInventory) {
       item.currentStage = 'readyForQc';
       if (req.body.inventoryId) {
-        const invItem = inventory.find(i => i.id === req.body.inventoryId);
+        const invItem = modeInventory.find(i => i.id === req.body.inventoryId);
         if (invItem && invItem.quantity > 0) invItem.quantity -= 1;
       }
     } else {
       item.currentStage = 'readyForCutting';
     }
   }
-  res.json(normalizeForResponse(item));
+
+  if (mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify inventory decision.', error: error.message });
+    }
+  }
+
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
-app.post('/items/:id/assign', (req, res) => {
-  const item = findItem(req.params.id);
+app.post('/items/:id/assign', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+  const modeUsers = modeState.state.users;
+
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
-  const order = getOrderForItem(item);
+  const order = getOrderForItemInCollection(item, modeOrders);
   if (order && order.status === 'pendingConfirmation') return res.status(409).json({ message: 'Order must be confirmed before assignment.' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before assignment.' });
-  const worker = users.find(u => u.id === Number(req.body.workerId));
+  const worker = modeUsers.find(u => u.id === Number(req.body.workerId));
   if (!worker) return res.status(404).json({ message: 'Worker not found' });
   if (!['admin', 'manager'].includes(String(req.body.actorRole || '')) && !isWorkerRoleAllowed(item, worker.role)) {
     return res.status(409).json({ message: 'That worker cannot be assigned at the current stage.' });
@@ -1031,23 +1486,49 @@ app.post('/items/:id/assign', (req, res) => {
 
   item.assignedWorkerId = req.body.workerId || null;
   item.assignedWorkerName = req.body.workerName || null;
-  res.json(normalizeForResponse(item));
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify assignment.', error: error.message });
+    }
+  }
+
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
-app.post('/items/:id/unassign', (req, res) => {
-  const item = findItem(req.params.id);
+app.post('/items/:id/unassign', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
-  const order = getOrderForItem(item);
+  const order = getOrderForItemInCollection(item, modeOrders);
   if (order && order.status === 'pendingConfirmation') return res.status(409).json({ message: 'Order must be confirmed before assignment changes.' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before unassigning.' });
 
   item.assignedWorkerId = null;
   item.assignedWorkerName = null;
-  res.json(normalizeForResponse(item));
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify unassignment.', error: error.message });
+    }
+  }
+
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
-app.post('/items/:id/update', (req, res) => {
-  const item = findItem(req.params.id);
+app.post('/items/:id/update', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeItems = modeState.state.items;
+  const modeOrders = modeState.state.orders;
+
+  const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
 
   if (req.body.size !== undefined) {
@@ -1068,54 +1549,119 @@ app.post('/items/:id/update', (req, res) => {
     item.priority = String(req.body.priority);
   }
 
-  res.json(normalizeForResponse(item));
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify item update.', error: error.message });
+    }
+  }
+
+  res.json(normalizeItemForState(item, modeOrders, modeItems));
 });
 
 // ============================================================
 // DASHBOARD / STATS
 // ============================================================
 
-app.get('/orders', (req, res) => {
-  res.json(orders.map(normalizeOrder).sort(sortByPriority));
+app.get('/orders', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
+  res.json(
+    modeOrders
+      .map((order) => normalizeOrderForState(order, modeOrders, modeItems))
+      .sort(sortByPriority)
+  );
 });
 
-app.get('/orders/:id', (req, res) => {
-  const o = orders.find(x => x.id === req.params.id);
+app.get('/orders/:id', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
+  const o = findOrderInCollection(req.params.id, modeOrders);
   if (!o) return res.status(404).json({ message: 'Order not found' });
-  res.json(normalizeOrder(o));
+  res.json(normalizeOrderForState(o, modeOrders, modeItems));
 });
 
-app.get('/inventory/all', (req, res) => {
-  res.json(inventory);
+app.get('/inventory/all', async (req, res) => {
+  const modeState = await getModeState(req);
+  res.json(modeState.state.inventory);
 });
 
-app.get('/inventory', (req, res) => {
+app.get('/inventory', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeInventory = modeState.state.inventory;
   const { sku, size } = req.query;
-  let result = inventory;
+  let result = modeInventory;
   if (sku)  result = result.filter(i => i.sku === sku);
   if (size) result = result.filter(i => i.size === size);
   res.json(result);
 });
 
-app.get('/workers', (req, res) => {
-  res.json(users.filter(u => u.role !== 'admin').map(u => {
-    // calculate completed today dynamically
-    const completed = items.filter(i => i.stageTimeline.some(t => t.workerId === u.id && t.completedAt)).length;
+app.get('/workers', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeUsers = modeState.state.users;
+  const modeItems = modeState.state.items;
+
+  res.json(modeUsers.filter(u => u.role !== 'admin').map(u => {
+    // Keep parity with existing behavior while reading from the active mode state.
+    const completed = modeItems.filter(i => i.stageTimeline.some(t => t.workerId === u.id && t.completedAt)).length;
     return {
       ...u,
-      activeItems: items.filter(i => i.assignedWorkerId === u.id).length,
+      activeItems: modeItems.filter(i => i.assignedWorkerId === u.id).length,
       completedToday: completed
     };
   }));
 });
 
-app.get('/stats', (req, res) => {
-  const totalOrders = orders.filter(o => o.status !== 'cancelled').length;
-  const totalItems = items.length;
-  const completed = items.filter(i => ['readyForShipping', 'shipped', 'delivered'].includes(i.currentStage));
-  const delayedOrders = orders.filter(o => o.status !== 'cancelled' && new Date(o.dueDate) < new Date(todayKey())).length;
-  const delayedItems = countDelayedItems();
-  const qcDecisions = items.filter(i => i.qcDecision);
+app.get('/stats', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeUsers = modeState.state.users;
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+  const modeInventory = modeState.state.inventory;
+
+  const totalOrders = modeOrders.filter(o => o.status !== 'cancelled').length;
+  const totalItems = modeItems.length;
+  const completed = modeItems.filter(i => ['readyForShipping', 'shipped', 'delivered'].includes(i.currentStage));
+  const delayedOrders = modeOrders.filter(o => o.status !== 'cancelled' && new Date(o.dueDate) < new Date(todayKey())).length;
+  const delayedItems = modeItems.filter(item => {
+    const overdue = new Date(item.dueDate) < new Date(todayKey());
+    const activeStages = ['readyForCutting','inCutting','readyForStitching','inStitching','readyForHandwork','inHandwork','readyForQc','rework','readyForPackaging','readyForShipping'];
+    return overdue && activeStages.includes(item.currentStage) && item.currentStage !== 'shipped' && item.currentStage !== 'delivered';
+  }).length;
+  const qcDecisions = modeItems.filter(i => i.qcDecision);
+  const workerPerformance = modeUsers
+    .filter(u => u.role !== 'admin')
+    .map((worker) => {
+      const workerItems = modeItems.filter(i => i.assignedWorkerId === worker.id || i.stageTimeline.some(t => t.workerId === worker.id));
+      const completedItems = workerItems.filter(i => ['readyForShipping', 'shipped', 'delivered'].includes(i.currentStage)).length;
+      const delayedWorkerItems = workerItems.filter(i => daysBetween(i.createdAt, i.dueDate) < daysBetween(i.createdAt, todayKey()) && !['shipped', 'delivered'].includes(i.currentStage)).length;
+      const leadHours = workerItems
+        .map(i => {
+          const first = i.stageTimeline.find(t => t.workerId === worker.id && t.startedAt);
+          const last = [...i.stageTimeline].reverse().find(t => t.workerId === worker.id && (t.completedAt || t.startedAt));
+          if (!first || !last) return 0;
+          return (new Date(last.completedAt || last.startedAt).getTime() - new Date(first.startedAt).getTime()) / (1000 * 60 * 60);
+        })
+        .filter(Boolean);
+      const avgLead = leadHours.length ? Math.round((leadHours.reduce((a, b) => a + b, 0) / leadHours.length) * 10) / 10 : 0;
+
+      return {
+        workerId: worker.id,
+        workerName: worker.name,
+        role: worker.role,
+        activeItems: modeItems.filter(i => i.assignedWorkerId === worker.id).length,
+        completedItems,
+        delayedItems: delayedWorkerItems,
+        onTimeItems: Math.max(completedItems - delayedWorkerItems, 0),
+        averageLeadHours: avgLead,
+      };
+    });
+
   const productivityFor = (role) => {
     const rows = workerPerformance.filter(w => w.role === role);
     if (!rows.length) return 0;
@@ -1129,44 +1675,52 @@ app.get('/stats', (req, res) => {
   res.json({
     totalOrders,
     totalItems,
-    urgent: items.filter(i => i.priority === 'urgent').length,
-    bottlenecks: items.filter(i => i.currentStage === 'rework').length,
-    readyForCutting: items.filter(i => i.currentStage === 'readyForCutting').length,
-    inCutting: items.filter(i => i.currentStage === 'inCutting').length,
-    readyForStitching: items.filter(i => i.currentStage === 'readyForStitching').length,
-    inStitching: items.filter(i => i.currentStage === 'inStitching').length,
-    readyForHandwork: items.filter(i => i.currentStage === 'readyForHandwork').length,
-    inHandwork: items.filter(i => i.currentStage === 'inHandwork').length,
-    readyForQc: items.filter(i => i.currentStage === 'readyForQc').length,
-    rework: items.filter(i => i.currentStage === 'rework').length,
-    readyForPackaging: items.filter(i => i.currentStage === 'readyForPackaging').length,
-    readyForShipping: items.filter(i => i.currentStage === 'readyForShipping').length,
+    urgent: modeItems.filter(i => i.priority === 'urgent').length,
+    bottlenecks: modeItems.filter(i => i.currentStage === 'rework').length,
+    readyForCutting: modeItems.filter(i => i.currentStage === 'readyForCutting').length,
+    inCutting: modeItems.filter(i => i.currentStage === 'inCutting').length,
+    readyForStitching: modeItems.filter(i => i.currentStage === 'readyForStitching').length,
+    inStitching: modeItems.filter(i => i.currentStage === 'inStitching').length,
+    readyForHandwork: modeItems.filter(i => i.currentStage === 'readyForHandwork').length,
+    inHandwork: modeItems.filter(i => i.currentStage === 'inHandwork').length,
+    readyForQc: modeItems.filter(i => i.currentStage === 'readyForQc').length,
+    rework: modeItems.filter(i => i.currentStage === 'rework').length,
+    readyForPackaging: modeItems.filter(i => i.currentStage === 'readyForPackaging').length,
+    readyForShipping: modeItems.filter(i => i.currentStage === 'readyForShipping').length,
     completedItems: completed.length,
-    completedOrders: orders.filter(o => ['shipped', 'delivered'].includes(o.status)).length,
-    workers: users.filter(u => u.role !== 'admin').length,
+    completedOrders: modeOrders.filter(o => ['shipped', 'delivered'].includes(o.status)).length,
+    workers: modeUsers.filter(u => u.role !== 'admin').length,
     delayedOrders,
     delayedItems,
-    dailyOrders: orders.filter(o => o.createdAt === todayKey()).length,
-    ordersInProduction: orders.filter(o => o.status === 'inManufacturing').length,
+    dailyOrders: modeOrders.filter(o => o.createdAt === todayKey()).length,
+    ordersInProduction: modeOrders.filter(o => o.status === 'inManufacturing').length,
     ordersDelayed: delayedOrders,
     tailorProductivity: productivityFor('tailor'),
     handworkProductivity: productivityFor('handwork'),
     packingProductivity: productivityFor('packing'),
     qcRejectionRate,
-    inventoryUsage: inventory.length ? Math.round((inventory.filter(i => i.quantity > 0).length / inventory.length) * 100) : 0,
+    inventoryUsage: modeInventory.length ? Math.round((modeInventory.filter(i => i.quantity > 0).length / modeInventory.length) * 100) : 0,
     workerPerformance,
   });
 });
 
 const startServer = async () => {
-  if (MONGODB_URI) {
+  if (HAS_SUPABASE_CONFIG) {
     try {
-      await getAtlasDb();
-      await loadFactoryState();
-      console.log(`[ATLAS] Connected to ${MONGODB_DB_NAME}`);
+      const loaded = await loadFactoryStateFromSupabase();
+      if (loaded) {
+        console.log('[STORE] Loaded factory state from Supabase');
+      } else {
+        await persistFactoryStateToSupabase();
+        console.log('[STORE] Seeded factory state to Supabase');
+      }
     } catch (error) {
-      console.warn('[ATLAS] Connection failed, continuing without Atlas cache:', error.message);
+      console.warn('[SUPABASE] Could not load factory state, using in-memory data:', error.message);
     }
+
+    console.log('[STORE] Supabase mode enabled');
+  } else {
+    console.log('[STORE] Running with in-memory mock data');
   }
 
   app.listen(3000, '0.0.0.0', () => console.log('🚀 Factory API on port 3000 (Multi-mode Optimized)'));

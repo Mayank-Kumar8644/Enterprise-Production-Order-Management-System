@@ -1,0 +1,753 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  View, Text, TouchableOpacity, ActivityIndicator, Alert,
+  ScrollView, Image, StyleSheet, TextInput, Modal, RefreshControl, Platform,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import { apiClient } from '../../../api/client';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
+import { useAuthStore } from '../../../store/useAuthStore';
+import { useScanStore } from '../../../store/useScanStore';
+import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
+import type { ManufacturingItem, InventoryMatch, Worker, UserRole } from '../../../types';
+import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
+import * as Sharing from 'expo-sharing';
+import { File, Paths } from 'expo-file-system';
+
+const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>> = {
+  readyForCutting: ['cutting'],
+  inCutting: ['cutting'],
+  readyForStitching: ['tailor'],
+  inStitching: ['tailor'],
+  rework: ['tailor'],
+  readyForHandwork: ['handwork'],
+  inHandwork: ['handwork'],
+  readyForQc: ['qc'],
+  readyForPackaging: ['packing'],
+  inPackaging: ['packing'],
+  readyForShipping: ['packing'],
+};
+
+const TRANSITIONS: Record<string, Record<string, { label: string; nextStage: string; requiresConfirm?: boolean }[]>> = {
+  cutting: {
+    readyForCutting: [{ label: 'Start Cutting', nextStage: 'inCutting' }],
+    inCutting: [{ label: 'Mark Cutting Complete', nextStage: 'readyForStitching', requiresConfirm: true }],
+  },
+  tailor: {
+    readyForStitching: [{ label: 'Start Stitching', nextStage: 'inStitching' }],
+    inStitching: [
+      { label: 'Stitching Done → Need Handwork', nextStage: 'readyForHandwork', requiresConfirm: true },
+      { label: 'Stitching Done → Send to QC', nextStage: 'readyForQc', requiresConfirm: true },
+    ],
+    rework: [{ label: 'Start Rework', nextStage: 'inStitching' }],
+  },
+  handwork: {
+    readyForHandwork: [{ label: 'Start Handwork', nextStage: 'inHandwork' }],
+    inHandwork: [{ label: 'Handwork Done → Send to QC', nextStage: 'readyForQc', requiresConfirm: true }],
+  },
+  qc: { readyForQc: [] },
+  packing: { readyForPackaging: [{ label: 'Mark Packed & Done', nextStage: 'readyForShipping', requiresConfirm: true }] },
+  manager: {
+    readyForCutting: [{ label: 'Push to Cutting', nextStage: 'inCutting' }],
+    inCutting: [{ label: 'Push to Stitching', nextStage: 'readyForStitching' }],
+    readyForStitching: [{ label: 'Push to QC', nextStage: 'readyForQc' }],
+    readyForQc: [{ label: 'Push to Packing', nextStage: 'readyForPackaging' }],
+    rework: [{ label: 'Override to Stitching', nextStage: 'readyForStitching' }],
+  },
+};
+
+type ActionButton = {
+  label: string;
+  kind: 'transition' | 'unassign' | 'qcApprove' | 'qcReject';
+  nextStage?: string;
+  requiresConfirm?: boolean;
+};
+
+const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
+  cutting: {
+    readyForCutting: [
+      { label: 'Start Cutting', kind: 'transition', nextStage: 'inCutting' },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+    inCutting: [
+      { label: 'Send to Stitching', kind: 'transition', nextStage: 'readyForStitching', requiresConfirm: true },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+  },
+  tailor: {
+    readyForStitching: [
+      { label: 'Start Stitching', kind: 'transition', nextStage: 'inStitching' },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+    inStitching: [
+      { label: 'Send to Handwork', kind: 'transition', nextStage: 'readyForHandwork', requiresConfirm: true },
+      { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
+    ],
+    rework: [
+      { label: 'Restart Stitching', kind: 'transition', nextStage: 'inStitching' },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+  },
+  handwork: {
+    readyForHandwork: [
+      { label: 'Start Handwork', kind: 'transition', nextStage: 'inHandwork' },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+    inHandwork: [
+      { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+  },
+  qc: {
+    readyForQc: [
+      { label: 'Approve QC', kind: 'qcApprove' },
+      { label: 'Reject QC', kind: 'qcReject' },
+    ],
+  },
+  packing: {
+    readyForPackaging: [
+      { label: 'Mark Packed', kind: 'transition', nextStage: 'readyForShipping', requiresConfirm: true },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+  },
+};
+
+export const ItemDetailScreen = () => {
+  const route = useRoute<any>();
+  const navigation = useNavigation<any>();
+  const { user } = useAuthStore();
+  const hasValidScanFor = useScanStore(state => state.hasValidScanFor);
+  const itemId = route.params?.itemId;
+
+  const [item, setItem] = useState<ManufacturingItem | null>(null);
+  const [workers, setWorkers] = useState<Worker[]>([]);
+  const [inventory, setInventory] = useState<InventoryMatch[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [showQcModal, setShowQcModal] = useState(false);
+  const [qcReason, setQcReason] = useState('');
+  const [showImageViewer, setShowImageViewer] = useState(false);
+  const [selectedImage, setSelectedImage] = useState('');
+  const [zoom, setZoom] = useState(1);
+  const [workerFilter, setWorkerFilter] = useState<'all' | 'admin' | 'manager' | 'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>('all');
+  const [scanSearchOpen, setScanSearchOpen] = useState(false);
+
+  const fetchData = useCallback(async () => {
+    try {
+      const [itemRes, workerRes] = await Promise.all([
+        apiClient.get<ManufacturingItem>(`/items/${itemId}`),
+        apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] })),
+      ]);
+
+      const nextItem = itemRes.data;
+      setItem(nextItem);
+      setWorkers(workerRes.data || []);
+
+      if (nextItem.inventoryAvailable && (user?.role === 'manager' || user?.role === 'admin')) {
+        const invRes = await apiClient.get<InventoryMatch[]>(`/inventory?sku=${nextItem.sku}&size=${nextItem.size}`).catch(() => ({ data: [] }));
+        setInventory(invRes.data || []);
+      } else {
+        setInventory([]);
+      }
+    } catch {
+      Alert.alert('Error', 'Item not found.');
+      navigation.goBack();
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [itemId, navigation, user?.role]);
+
+  useEffect(() => { fetchData(); }, [fetchData]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchData();
+  };
+
+  const images = useMemo(() => (item ? getItemImages(item) : []), [item]);
+  const isPrivileged = user?.role === 'manager' || user?.role === 'admin';
+  const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
+  const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
+  const canAct = !!item && (isPrivileged || hasValidScanFor(item.barcode)) && !assignedToAnother;
+  const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
+  const showPreConfirmInventory = isPrivileged && item?.orderStatus === 'pendingConfirmation';
+  const actions = useMemo(() => {
+    if (!item) return [];
+    if (!orderConfirmed) return [];
+    if (isPrivileged) return TRANSITIONS[user?.role || '']?.[item.currentStage] || [];
+    if (assignedToAnother) return [];
+    if (user?.role === 'tailor' && item.currentStage === 'inStitching') {
+      return item.handworkRequired
+        ? WORKER_ACTIONS.tailor.inStitching
+        : [
+            { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
+            { label: 'Unassign', kind: 'unassign' },
+          ];
+    }
+    return WORKER_ACTIONS[user?.role || '']?.[item.currentStage] || [];
+  }, [assignedToAnother, item, isPrivileged, orderConfirmed, user?.role]);
+  const isQc = user?.role === 'qc' && item?.currentStage === 'readyForQc';
+  const canDecideInventory = showPreConfirmInventory;
+  const canManageAssignment = isPrivileged && orderConfirmed;
+  const canAssignWorkers = canManageAssignment && !assignedToAnother;
+  const canUnassign =
+    canManageAssignment &&
+    !!item?.currentStage &&
+    !['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage);
+  const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[item?.currentStage || ''] || [];
+  const availableWorkers = workers.filter(w => {
+    const roleMatch = workerFilter === 'all' ? true : w.role === workerFilter;
+    const stageMatch = assignableRoles.length ? assignableRoles.includes(w.role as any) : true;
+    return roleMatch && stageMatch;
+  });
+  const currentItem = item;
+  const assignedWorkerRole = currentItem?.assignedWorkerId
+    ? workers.find(w => w.id === currentItem.assignedWorkerId)?.role
+    : undefined;
+  const assignmentLabel = !currentItem?.assignedWorkerId
+    ? 'Unassigned'
+    : assignedToMe
+      ? 'Assigned to me'
+      : `Assigned: ${currentItem?.assignedWorkerName || 'Unknown'} (${ROLE_LABELS[assignedWorkerRole || ''] || 'Worker'})`;
+  const scanModeLabel = isPrivileged ? 'Scan optional for search' : canAct ? 'Scan verified' : 'Scan required';
+
+  const openImage = (uri: string) => {
+    setSelectedImage(uri);
+    setZoom(1);
+    setShowImageViewer(true);
+  };
+
+  const downloadImage = async (uri: string) => {
+    try {
+      const ext = uri.split('.').pop()?.split('?')[0] || 'jpg';
+      const local = new File(Paths.cache, `indubindu-${Date.now()}.${ext}`);
+      const downloaded = await File.downloadFileAsync(uri, local);
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(downloaded.uri, { mimeType: 'image/*' });
+      } else {
+        Alert.alert('Downloaded', downloaded.uri);
+      }
+    } catch {
+      Alert.alert('Error', 'Could not download the image.');
+    }
+  };
+
+  const handleAction = async (nextStage: string, confirmFirst?: boolean) => {
+    if (!item || !orderConfirmed || !canAct) {
+      Alert.alert('Scan required', 'Scan the item QR before starting work.');
+      return;
+    }
+
+    const run = async () => {
+      setActionLoading(true);
+      try {
+        const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/transition`, {
+          nextStage,
+          workerId: user?.id,
+          workerName: user?.name,
+          actorRole: user?.role,
+          scanBarcode: item.barcode,
+        });
+        setItem(res.data);
+        await fetchData();
+        Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
+      } catch (err: any) {
+        Alert.alert('Action blocked', err.response?.data?.message || 'Could not update item.');
+      } finally {
+        setActionLoading(false);
+      }
+    };
+
+    if (confirmFirst) {
+      Alert.alert('Confirm Status Change', `Move to ${STAGE_LABELS[nextStage] || nextStage}?`, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Yes', onPress: run },
+      ]);
+      return;
+    }
+    run();
+  };
+
+  const handleQc = async (approved: boolean) => {
+    if (!item || !orderConfirmed || !canAct) {
+      Alert.alert(isPrivileged ? 'Action blocked' : 'Scan required', isPrivileged ? 'This item is assigned to another worker.' : 'Scan the item QR before QC.');
+      return;
+    }
+    const trimmedReason = qcReason.trim();
+    if (!approved && !trimmedReason) {
+      Alert.alert('Required', 'Rejection reason is required before rejecting.');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/qc`, {
+        approved,
+        rejectionReason: trimmedReason,
+        inspectorId: user?.id,
+        actorRole: user?.role,
+        scanBarcode: item.barcode,
+      });
+      setItem(res.data);
+      await fetchData();
+      setShowQcModal(false);
+      Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'Sent to packaging.' : 'Sent to rework queue.');
+    } catch (err: any) {
+      Alert.alert('QC blocked', err.response?.data?.message || 'Could not complete QC.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleInventoryUse = async (useInventory: boolean) => {
+    if (!item || (!orderConfirmed && !showPreConfirmInventory) || (!canAct && !showPreConfirmInventory)) {
+      Alert.alert('Scan required', 'Scan the item QR before making an inventory decision.');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/inventory-decision`, {
+        useInventory,
+        actorRole: user?.role,
+        scanBarcode: item.barcode,
+      });
+      setItem(res.data);
+      await fetchData();
+      Alert.alert('Confirmed', useInventory ? 'Marked as inventory item.' : 'Marked as not in inventory.');
+    } catch (err: any) {
+      Alert.alert('Blocked', err.response?.data?.message || 'Could not apply inventory decision.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleAssign = async (worker: Worker) => {
+    if (!item || !canManageAssignment) {
+      Alert.alert('Not allowed', 'Assignments are only available after the order is confirmed.');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/assign`, {
+        workerId: worker.id,
+        workerName: worker.name,
+        actorRole: user?.role,
+        scanBarcode: item.barcode,
+      });
+      setItem(res.data);
+      await fetchData();
+      Alert.alert('Assigned', `${worker.name} is now handling this item.`);
+    } catch (err: any) {
+      Alert.alert('Assignment blocked', err.response?.data?.message || 'Could not assign worker.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleUnassign = async () => {
+    if (!item || !canManageAssignment) {
+      Alert.alert('Not allowed', 'Assignments are only available after the order is confirmed.');
+      return;
+    }
+    setActionLoading(true);
+    try {
+      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/unassign`, { actorRole: user?.role, scanBarcode: item.barcode });
+      setItem(res.data);
+      await fetchData();
+      Alert.alert('Unassigned', 'The item can now be assigned to someone else.');
+    } catch (err: any) {
+      Alert.alert('Blocked', err.response?.data?.message || 'Could not unassign.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  if (loading || !item) {
+    return (
+      <SafeAreaView style={s.safe}>
+        <View style={s.centered}><ActivityIndicator color={Colors.brand} size="large" /></View>
+      </SafeAreaView>
+    );
+  }
+
+  const primaryImage = getPrimaryItemImage(item);
+  const measurementImage = getMeasurementImage(item);
+
+  return (
+    <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
+      <View style={s.header}>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}><Text style={s.backText}>←  Back</Text></TouchableOpacity>
+        <View style={s.headerRight}>
+          <Text style={s.barcodeText}>{item.barcode}</Text>
+          <View style={[s.scanChip, isPrivileged ? s.scanChipOptional : canAct ? s.scanChipOn : s.scanChipOff]}>
+            <Text style={[s.scanChipText, isPrivileged ? s.scanChipTextOptional : canAct ? s.scanChipTextOn : s.scanChipTextOff]}>{scanModeLabel}</Text>
+          </View>
+        </View>
+      </View>
+
+      <ScrollView
+        style={s.scroll}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={s.heroWrapper}>
+          <TouchableOpacity activeOpacity={0.85} onPress={() => openImage(primaryImage)}>
+            <Image source={{ uri: primaryImage }} style={s.hero} />
+          </TouchableOpacity>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.thumbStrip}>
+            {images.map(uri => (
+              <TouchableOpacity key={uri} onPress={() => openImage(uri)}>
+                <Image source={{ uri }} style={s.thumb} />
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity onPress={() => openImage(measurementImage)}>
+              <View style={s.measureThumbWrap}>
+                <Text style={s.measureThumbText}>Measurement</Text>
+              </View>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+
+        <View style={s.infoSection}>
+          <View style={s.titleRow}>
+            <View style={{ flex: 1, marginRight: 16 }}>
+              <Text style={s.prodName}>{item.productName}</Text>
+              <Text style={s.skuSize}>{item.sku} · Size {item.size} · Qty {item.quantity}</Text>
+            </View>
+            <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[item.currentStage]?.bg || Colors.bg2 }]}>
+              <Text style={[s.stageText, { color: (Colors.stages as any)[item.currentStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[item.currentStage] || item.currentStage}</Text>
+            </View>
+          </View>
+
+          <View style={s.divider} />
+
+          {!isPrivileged && !canAct && orderConfirmed && (
+            <View style={s.scanWarning}>
+              <Text style={s.scanWarningTitle}>Scan required before work</Text>
+              <Text style={s.scanWarningText}>Actions like cutting, stitching, handwork, QC, packing and assignment stay locked until this item is scanned.</Text>
+              <TouchableOpacity style={s.scanAgainBtn} onPress={() => navigation.navigate('ScannerScreen')}>
+                <Text style={s.scanAgainText}>Open Scanner</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {showPreConfirmInventory && (
+            <View style={s.scanHintBox}>
+              <Text style={s.scanWarningTitle}>Scan is optional for search</Text>
+              <Text style={s.scanWarningText}>Mark whether this item is already in inventory before confirming the order.</Text>
+              <View style={{ flexDirection: 'row', gap: 12, marginTop: 12 }}>
+                <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => handleInventoryUse(true)}>
+                  <Text style={s.mBtnText}>In Inventory</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[s.mBtn, s.mBtnReject]} onPress={() => handleInventoryUse(false)}>
+                  <Text style={s.mBtnText}>Not In Inventory</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          <View style={s.assignmentBanner}>
+            <Text style={s.assignmentBannerTitle}>Assignment</Text>
+            <Text style={s.assignmentBannerText}>{assignmentLabel}</Text>
+            {assignedToAnother && !isPrivileged && <Text style={s.assignmentBannerLock}>Another worker owns this item</Text>}
+          </View>
+
+          <View style={s.metaGrid}>
+            <Meta label="Customer" value={item.customer} />
+            <Meta label="Due Date" value={item.dueDate} color={item.priority === 'urgent' ? Colors.danger : undefined} />
+            <Meta label="Priority" value={item.priority.toUpperCase()} color={(Colors.priority as any)[item.priority]} />
+            <Meta label="Handwork" value={item.handworkRequired ? 'REQUIRED' : 'NO'} />
+          </View>
+        </View>
+
+        {canManageAssignment && (
+          <View style={s.actionSection}>
+            <Text style={s.sectionTitle}>Assignment</Text>
+            <Text style={s.helperText}>Assign only after scanning the QR code. Unassign first if someone else is holding it.</Text>
+            {assignableRoles.length === 0 ? (
+              <Text style={s.helperText}>No worker assignment is allowed at this stage.</Text>
+            ) : null}
+            <View style={s.assignmentMeta}>
+              <Text style={s.assignmentText}>Current: {item.assignedWorkerName || 'Unassigned'}</Text>
+              {item.assignedWorkerId && <Text style={s.assignmentBadge}>Locked</Text>}
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.roleStrip}>
+              {(['all', 'cutting', 'tailor', 'handwork', 'qc', 'packing'] as const).map(role => (
+                <TouchableOpacity key={role} style={[s.roleChip, workerFilter === role && s.roleChipActive]} onPress={() => setWorkerFilter(role)}>
+                  <Text style={[s.roleChipText, workerFilter === role && s.roleChipTextActive]}>{role === 'all' ? 'All' : ROLE_LABELS[role] || role}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <View style={s.workerList}>
+              {assignedToAnother ? (
+                <Text style={s.helperText}>This item is already assigned. Unassign it first before selecting another worker.</Text>
+              ) : availableWorkers.length === 0 ? (
+                <Text style={s.helperText}>No compatible workers for this stage.</Text>
+              ) : availableWorkers.map(w => (
+                <TouchableOpacity key={w.id} style={s.workerCard} onPress={() => handleAssign(w)} disabled={actionLoading || !canAssignWorkers}>
+                  <View>
+                    <Text style={s.workerName}>{item.assignedWorkerId === w.id ? `Assigned: ${w.name}` : w.name}</Text>
+                    <Text style={s.workerRole}>{ROLE_LABELS[w.role] || w.role} · Active {w.activeItems} · Done {w.completedToday}</Text>
+                  </View>
+                  <Text style={s.workerAssign}>{item.assignedWorkerId === w.id ? 'Assigned' : 'Assign'}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {canUnassign && item.assignedWorkerId && (
+              <TouchableOpacity style={s.unassignBtn} onPress={handleUnassign} disabled={actionLoading}>
+                <Text style={s.unassignText}>Unassign Item</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        {canDecideInventory && (
+          <View style={s.actionSection}>
+            <Text style={s.sectionTitle}>Inventory Check Before Confirmation</Text>
+            <Text style={s.helperText}>No assignment or workflow action is available until this order is confirmed.</Text>
+            <TouchableOpacity style={[s.actionBtn, s.actionBtnSuccess]} onPress={() => handleInventoryUse(true)} disabled={actionLoading}>
+              {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>In Inventory</Text>}
+            </TouchableOpacity>
+            <TouchableOpacity style={[s.actionBtn, s.actionBtnDanger]} onPress={() => handleInventoryUse(false)} disabled={actionLoading}>
+              {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>Not In Inventory</Text>}
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {isQc && (
+          <View style={s.actionSection}>
+            <Text style={s.sectionTitle}>Quality Control (Section 12)</Text>
+            <TouchableOpacity style={s.qcInspectBtn} onPress={() => setShowQcModal(true)}>
+              <Text style={s.qcInspectText}>Perform Inspection</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {orderConfirmed && (
+        <View style={s.actionSection}>
+          <Text style={s.sectionTitle}>Status Update</Text>
+          {actions.length === 0 ? (
+            <Text style={s.helperText}>No workflow action available for your role and current stage.</Text>
+          ) : assignedToAnother && !isPrivileged ? (
+            <Text style={s.helperText}>This item is assigned to another worker, so actions are locked.</Text>
+          ) : actions.map((a, i) => (
+            'kind' in a && a.kind === 'unassign' ? (
+              canUnassign ? (
+              <TouchableOpacity
+                key={i}
+                style={[s.actionBtn, s.actionBtnSecondary, !canAct && s.actionBtnDisabled]}
+                onPress={handleUnassign}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+              </TouchableOpacity>
+              ) : null
+            ) : 'kind' in a && a.kind === 'qcApprove' ? (
+              <TouchableOpacity
+                key={i}
+                style={[s.actionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
+                onPress={() => handleQc(true)}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+              </TouchableOpacity>
+            ) : 'kind' in a && a.kind === 'qcReject' ? (
+              <TouchableOpacity
+                key={i}
+                style={[s.actionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
+                onPress={() => setShowQcModal(true)}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                key={i}
+                style={[s.actionBtn, !canAct && s.actionBtnDisabled]}
+                onPress={() => handleAction(a.nextStage || '', a.requiresConfirm)}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+              </TouchableOpacity>
+            )
+          ))}
+        </View>
+        )}
+
+        <Modal visible={scanSearchOpen} transparent animationType="fade" onRequestClose={() => setScanSearchOpen(false)}>
+          <View style={s.modalBackdrop}>
+            <View style={s.modalContent}>
+              <Text style={s.modalTitle}>Scan Search</Text>
+              <Text style={s.modalDesc}>Managers and admins can scan as a shortcut to jump to any item or order.</Text>
+              <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => { setScanSearchOpen(false); navigation.navigate('ScannerScreen'); }}>
+                <Text style={s.mBtnText}>Open Scanner</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.mCancel} onPress={() => setScanSearchOpen(false)}><Text style={s.mCancelText}>Close</Text></TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
+        <View style={{ height: 60 }} />
+      </ScrollView>
+
+      <Modal visible={showImageViewer} transparent animationType="fade" onRequestClose={() => setShowImageViewer(false)}>
+        <View style={s.viewerBackdrop}>
+          <View style={s.viewerHeader}>
+            <TouchableOpacity onPress={() => setShowImageViewer(false)} style={s.viewerBtn}><Text style={s.viewerBtnText}>Close</Text></TouchableOpacity>
+            <View style={s.viewerActions}>
+              <TouchableOpacity onPress={() => setZoom(z => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))} style={s.viewerBtn}><Text style={s.viewerBtnText}>-</Text></TouchableOpacity>
+              <Text style={s.viewerZoom}>{Math.round(zoom * 100)}%</Text>
+              <TouchableOpacity onPress={() => setZoom(z => Math.min(3, Math.round((z + 0.25) * 100) / 100))} style={s.viewerBtn}><Text style={s.viewerBtnText}>+</Text></TouchableOpacity>
+            </View>
+            <TouchableOpacity onPress={() => downloadImage(selectedImage)} style={s.viewerBtn}><Text style={s.viewerBtnText}>Download</Text></TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={s.viewerScroll} maximumZoomScale={3} minimumZoomScale={1}>
+            <Image source={{ uri: selectedImage }} style={[s.viewerImage, { transform: [{ scale: zoom }] }]} resizeMode="contain" />
+          </ScrollView>
+        </View>
+      </Modal>
+
+      <Modal visible={showQcModal} transparent animationType="fade">
+        <View style={s.modalBackdrop}>
+          <View style={s.modalContent}>
+            <Text style={s.modalTitle}>QC DECISION</Text>
+            <Text style={s.modalDesc}>Inspect garment for defects, stitching quality, and measurements.</Text>
+
+            <TextInput
+              style={s.qcInput}
+              placeholder="Rejection reason *"
+              placeholderTextColor={Colors.textMuted}
+              value={qcReason}
+              onChangeText={setQcReason}
+              multiline
+            />
+
+            <View style={s.modalActions}>
+              <TouchableOpacity style={[s.mBtn, s.mBtnReject, !qcReason.trim() && s.mBtnDisabled]} onPress={() => handleQc(false)} disabled={!qcReason.trim()}>
+                <Text style={s.mBtnText}>Reject</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => handleQc(true)}>
+                <Text style={s.mBtnText}>Approve</Text>
+              </TouchableOpacity>
+            </View>
+            <TouchableOpacity style={s.mCancel} onPress={() => setShowQcModal(false)}><Text style={s.mCancelText}>Cancel</Text></TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+};
+
+const Meta = ({ label, value, color }: any) => (
+  <View style={s.metaCell}>
+    <Text style={s.metaLabel}>{label}</Text>
+    <Text style={[s.metaValue, color ? { color } : {}]}>{value}</Text>
+  </View>
+);
+
+const shadow = Platform.select({
+  ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 8 },
+  android: { elevation: 3 },
+});
+
+const s = StyleSheet.create({
+  safe:          { flex: 1, backgroundColor: Colors.bg0 },
+  centered:      { flex: 1, justifyContent: 'center', alignItems: 'center' },
+  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
+  backBtn:       { paddingVertical: 4 },
+  backText:      { ...Typography.lg, color: Colors.brand, fontWeight: '800' },
+  headerRight:   { alignItems: 'flex-end', gap: 8 },
+  barcodeText:   { ...Typography.sm, color: Colors.textMuted, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
+  scanChip:      { paddingHorizontal: 10, paddingVertical: 4, borderRadius: Radius.full },
+  scanChipOn:    { backgroundColor: Colors.successDim },
+  scanChipOff:   { backgroundColor: Colors.warningDim },
+  scanChipOptional: { backgroundColor: Colors.infoDim },
+  scanChipText:  { ...Typography.xs, fontWeight: '800' },
+  scanChipTextOn:{ color: Colors.success },
+  scanChipTextOff:{ color: Colors.warning },
+  scanChipTextOptional:{ color: Colors.info },
+  scroll:        { flex: 1 },
+  heroWrapper:   { backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
+  hero:          { width: '100%', height: 320 },
+  thumbStrip:    { padding: Spacing.md, gap: 10, alignItems: 'center' },
+  thumb:         { width: 76, height: 76, borderRadius: Radius.md, backgroundColor: Colors.bg2 },
+  measureThumbWrap: { width: 76, height: 76, borderRadius: Radius.md, backgroundColor: Colors.brandDim, alignItems: 'center', justifyContent: 'center', padding: 8 },
+  measureThumbText: { ...Typography.xs, color: Colors.brand, fontWeight: '900', textAlign: 'center' },
+  infoSection:   { padding: Spacing.xl, backgroundColor: Colors.bg1, marginBottom: Spacing.lg, ...shadow },
+  titleRow:      { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 16 },
+  prodName:      { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
+  skuSize:       { ...Typography.base, color: Colors.textSecondary, marginTop: 6, fontWeight: '600' },
+  stageBadge:    { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.sm },
+  stageText:     { ...Typography.sm, fontWeight: '900' },
+  divider:       { height: 1, backgroundColor: Colors.border, marginVertical: 20 },
+  scanWarning:   { backgroundColor: Colors.warningDim, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.warning + '33' },
+  scanWarningTitle: { ...Typography.base, color: Colors.warning, fontWeight: '900' },
+  scanWarningText:  { ...Typography.sm, color: Colors.textSecondary, marginTop: 6, lineHeight: 20 },
+  scanAgainBtn:  { marginTop: 12, alignSelf: 'flex-start', backgroundColor: Colors.warning, paddingHorizontal: 14, paddingVertical: 10, borderRadius: Radius.md },
+  scanAgainText: { color: Colors.white, fontWeight: '800' },
+  scanHintBox:   { backgroundColor: Colors.infoDim, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.info + '30' },
+  assignmentBanner: { backgroundColor: Colors.bg0, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border },
+  assignmentBannerTitle: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
+  assignmentBannerText: { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
+  assignmentBannerLock: { ...Typography.sm, color: Colors.warning, marginTop: 6, fontWeight: '700' },
+  metaGrid:      { flexDirection: 'row', flexWrap: 'wrap', gap: 20 },
+  metaCell:      { width: '45%' },
+  metaLabel:     { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 },
+  metaValue:     { ...Typography.lg, color: Colors.textPrimary, fontWeight: '700' },
+  actionSection: { padding: Spacing.xl, backgroundColor: Colors.bg1, marginBottom: Spacing.lg, ...shadow },
+  sectionTitle:  { ...Typography.sm, color: Colors.textSecondary, fontWeight: '800', textTransform: 'uppercase', marginBottom: 12, letterSpacing: 1 },
+  helperText:    { ...Typography.sm, color: Colors.textMuted, marginBottom: 16, lineHeight: 20 },
+  actionBtn:     { backgroundColor: Colors.brand, paddingVertical: 16, borderRadius: Radius.lg, alignItems: 'center', marginBottom: 12 },
+  actionBtnSecondary: { backgroundColor: Colors.info },
+  actionBtnSuccess: { backgroundColor: Colors.success },
+  actionBtnDanger: { backgroundColor: Colors.danger },
+  actionBtnDisabled: { opacity: 0.45 },
+  actionBtnText: { color: Colors.white, fontWeight: '900', ...Typography.lg },
+  assignmentMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  assignmentText: { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
+  assignmentBadge:{ ...Typography.xs, color: Colors.warning, fontWeight: '900', backgroundColor: Colors.warningDim, paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.full },
+  roleStrip:     { gap: 8, paddingBottom: 12 },
+  roleChip:      { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.full, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
+  roleChipActive:{ backgroundColor: Colors.brand, borderColor: Colors.brand },
+  roleChipText:  { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
+  roleChipTextActive:{ color: Colors.white },
+  workerList:    { gap: 10, marginTop: 4 },
+  workerCard:    { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: Colors.bg0, padding: 14, borderRadius: Radius.lg, borderWidth: 1, borderColor: Colors.border },
+  workerName:    { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
+  workerRole:    { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  workerAssign:  { ...Typography.sm, color: Colors.brand, fontWeight: '900' },
+  unassignBtn:   { marginTop: 14, backgroundColor: Colors.dangerDim, borderRadius: Radius.md, paddingVertical: 14, alignItems: 'center' },
+  unassignText:  { color: Colors.danger, fontWeight: '900' },
+  invOption:     { flexDirection: 'row', alignItems: 'center', backgroundColor: Colors.bg0, padding: 20, borderRadius: Radius.lg, marginBottom: 12, borderWidth: 1, borderColor: Colors.success + '40' },
+  invTitle:      { ...Typography.base, color: Colors.success, fontWeight: '800' },
+  invMeta:       { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  useBtn:        { color: Colors.success, fontWeight: '900', ...Typography.base },
+  ignoreBtn:     { paddingVertical: 16, alignItems: 'center' },
+  ignoreText:    { color: Colors.textMuted, ...Typography.base, fontWeight: '700' },
+  qcInspectBtn:  { backgroundColor: Colors.info, paddingVertical: 16, borderRadius: Radius.lg, alignItems: 'center' },
+  qcInspectText: { color: Colors.white, fontWeight: '900', ...Typography.lg },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: Spacing.xl },
+  modalContent:  { backgroundColor: Colors.bg1, borderRadius: Radius.xl, padding: Spacing.xl, ...shadow },
+  modalTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900', textAlign: 'center' },
+  modalDesc:     { ...Typography.base, color: Colors.textSecondary, textAlign: 'center', marginTop: 12, marginBottom: 24 },
+  qcInput:       { backgroundColor: Colors.bg0, borderRadius: Radius.md, padding: 16, height: 100, color: Colors.textPrimary, borderWidth: 1, borderColor: Colors.border, marginBottom: 24, textAlignVertical: 'top' },
+  modalActions:  { flexDirection: 'row', gap: 16 },
+  mBtn:          { flex: 1, paddingVertical: 16, borderRadius: Radius.md, alignItems: 'center' },
+  mBtnReject:    { backgroundColor: Colors.danger },
+  mBtnApprove:   { backgroundColor: Colors.success },
+  mBtnDisabled:  { opacity: 0.45 },
+  mBtnText:      { color: Colors.white, fontWeight: '900', ...Typography.base },
+  mCancel:       { marginTop: 20, alignItems: 'center', paddingVertical: 10 },
+  mCancelText:   { color: Colors.textMuted, ...Typography.base, fontWeight: '700' },
+  viewerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)' },
+  viewerHeader:   { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: Spacing.md, gap: 8 },
+  viewerActions:  { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  viewerBtn:      { backgroundColor: 'rgba(255,255,255,0.14)', paddingHorizontal: 12, paddingVertical: 10, borderRadius: Radius.md },
+  viewerBtnText:  { color: Colors.white, fontWeight: '800' },
+  viewerZoom:     { color: Colors.white, fontWeight: '900' },
+  viewerScroll:   { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing.xl },
+  viewerImage:    { width: '100%', height: '100%' },
+});

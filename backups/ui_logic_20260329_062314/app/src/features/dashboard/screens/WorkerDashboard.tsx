@@ -1,0 +1,266 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  View, Text, FlatList, TouchableOpacity, ActivityIndicator,
+  Image, StyleSheet, RefreshControl, TextInput, Platform
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import { useAuthStore } from '../../../store/useAuthStore';
+import { APP_NAME } from '../../../constants/appConfig';
+import { apiClient } from '../../../api/client';
+import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
+import type { ManufacturingItem } from '../../../types';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
+
+// Which stages each role sees in their queue
+const ROLE_STAGES: Record<string, string[]> = {
+  cutting:  ['readyForCutting', 'inCutting'],
+  tailor:   ['readyForStitching', 'inStitching', 'rework'],
+  handwork: ['readyForHandwork', 'inHandwork'],
+  qc:       ['readyForQc'],
+  packing:  ['readyForPackaging'],
+};
+
+function StageBadge({ stage }: { stage: string }) {
+  const sc = (Colors.stages as any)[stage] || Colors.stages.default;
+  return (
+    <View style={[s.stageBadge, { backgroundColor: sc.bg, borderColor: sc.border }]}>
+      <Text style={[s.stageBadgeText, { color: sc.text }]}>{STAGE_LABELS[stage] || stage}</Text>
+    </View>
+  );
+}
+
+function PriorityBar({ priority }: { priority: string }) {
+  const color = (Colors.priority as any)[priority] || Colors.textMuted;
+  return <View style={[s.priorityBar, { backgroundColor: color }]} />;
+}
+
+export const WorkerDashboard = () => {
+  const { user, logout } = useAuthStore();
+  const navigation = useNavigation<any>();
+  const [allItems, setAllItems] = useState<ManufacturingItem[]>([]);
+  const [filtered, setFiltered]   = useState<ManufacturingItem[]>([]);
+  const [myEarnings, setMyEarnings] = useState(0);
+  const [search, setSearch]       = useState('');
+  const [loading, setLoading]     = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
+
+  const fetchQueue = useCallback(async () => {
+    try {
+      const results = await Promise.all(
+        stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
+      );
+      const workerRes = await apiClient.get<any[]>('/workers').catch(() => ({ data: [] }));
+      const merged = results.flatMap(r => r.data);
+      const unique = merged.filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
+      // Sort: assigned-to-me first, then by priority
+      const priorityOrder = ['urgent', 'high', 'medium', 'low'];
+      unique.sort((a, b) => {
+        const aMe = a.assignedWorkerId === user?.id ? -1 : 0;
+        const bMe = b.assignedWorkerId === user?.id ? -1 : 0;
+        if (aMe !== bMe) return aMe - bMe;
+        return priorityOrder.indexOf(a.priority) - priorityOrder.indexOf(b.priority);
+      });
+      setAllItems(unique);
+      setFiltered(unique);
+      const workerRow = (workerRes.data || []).find((entry: any) => entry.id === user?.id);
+      setMyEarnings(Number(workerRow?.earningsToday || 0));
+    } catch (e) {
+      console.log('Queue fetch error', e);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [user]);
+
+  useEffect(() => { fetchQueue(); }, []);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchQueue();
+  };
+
+  const handleSearch = (text: string) => {
+    setSearch(text);
+    if (!text.trim()) { setFiltered(allItems); return; }
+    const q = text.toLowerCase();
+    setFiltered(allItems.filter(i =>
+      i.productName.toLowerCase().includes(q) ||
+      i.orderId.toLowerCase().includes(q) ||
+      i.sku.toLowerCase().includes(q) ||
+      i.customer.toLowerCase().includes(q)
+    ));
+  };
+
+  const renderItem = ({ item }: { item: ManufacturingItem }) => {
+    const isAssigned = item.assignedWorkerId === user?.id;
+    return (
+      <TouchableOpacity
+        style={[s.card, isAssigned && s.cardAssigned]}
+        onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}
+        activeOpacity={0.75}
+      >
+        <PriorityBar priority={item.priority} />
+        <View style={s.cardInner}>
+          {item.productImage ? (
+            <Image source={{ uri: item.productImage }} style={s.thumb} resizeMode="cover" />
+          ) : (
+            <View style={[s.thumb, s.thumbEmpty]}>
+              <Text style={s.thumbEmptyText}>No image</Text>
+            </View>
+          )}
+          <View style={s.info}>
+            <View style={s.infoTop}>
+              <View style={{ flex: 1, marginRight: 8 }}>
+                <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
+                <Text style={s.orderId}>{item.orderNumber} · {item.sku} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+              </View>
+              <StageBadge stage={item.currentStage} />
+            </View>
+            <Text style={s.customer}>{item.customer}  ·  Due {item.dueDate}</Text>
+            {isAssigned && (
+              <View style={s.assignedTag}>
+                <Text style={s.assignedTagText}>Assigned to me</Text>
+              </View>
+            )}
+            {item.rejectionReason && (
+              <Text style={s.reworkReason} numberOfLines={1}>Rework: {item.rejectionReason}</Text>
+            )}
+          </View>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
+  return (
+    <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
+      {/* Header */}
+      <View style={s.header}>
+        <View style={s.headerLeft}>
+          <Text style={s.brandTitle}>{APP_NAME.toUpperCase()}</Text>
+          <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']}</Text>
+        </View>
+        <View style={s.headerRight}>
+          <TouchableOpacity style={s.scanBtn} onPress={() => navigation.navigate('ScannerScreen')}>
+            <Text style={s.scanBtnText}>Scan Code</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={s.logoutBtn} onPress={logout}>
+            <Text style={s.logoutText}>Sign Out</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Queue info */}
+      <View style={s.queueBar}>
+        <Text style={s.queueTitle}>My Queue</Text>
+        <View style={s.countChip}>
+          <Text style={s.countChipText}>{filtered.length} item{filtered.length !== 1 ? 's' : ''}</Text>
+        </View>
+      </View>
+
+      <View style={s.earningsCard}>
+        <Text style={s.earningsLabel}>Today&apos;s Earnings</Text>
+        <Text style={s.earningsValue}>₹{myEarnings.toFixed(0)}</Text>
+      </View>
+
+      {/* Search */}
+      <View style={s.searchBar}>
+        <TextInput
+          style={s.searchInput}
+          value={search}
+          onChangeText={handleSearch}
+          placeholder="Search by name, order ID, SKU..."
+          placeholderTextColor={Colors.textMuted}
+        />
+      </View>
+
+      {loading && !refreshing ? (
+        <View style={s.centered}>
+          <ActivityIndicator size="large" color={Colors.brand} />
+          <Text style={s.loadingText}>Loading queue</Text>
+        </View>
+      ) : filtered.length === 0 ? (
+        <View style={s.empty}>
+          <Text style={s.emptyTitle}>Queue is clear</Text>
+          <Text style={s.emptyText}>
+            {search ? 'No items match your search.' : 'No items assigned to your stage right now.'}
+          </Text>
+          <TouchableOpacity style={s.scanBtn2} onPress={() => navigation.navigate('ScannerScreen')}>
+            <Text style={s.scanBtn2Text}>Scan a barcode</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <FlatList
+          data={filtered}
+          keyExtractor={i => i.id}
+          renderItem={renderItem}
+          contentContainerStyle={s.list}
+          showsVerticalScrollIndicator={false}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+        />
+      )}
+    </SafeAreaView>
+  );
+};
+
+const shadow = Platform.select({
+  ios: { shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 8 },
+  android: { elevation: 3 },
+});
+
+const s = StyleSheet.create({
+  safe:          { flex: 1, backgroundColor: Colors.bg0 },
+  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
+  headerLeft:    { flex: 1 },
+  brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
+  userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
+  headerRight:   { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  scanBtn:       { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.brand },
+  scanBtnText:   { ...Typography.sm, color: Colors.white, fontWeight: '800' },
+  logoutBtn:     { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
+  logoutText:    { ...Typography.sm, color: Colors.textMuted, fontWeight: '700' },
+
+  queueBar:      { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: Spacing.xl, paddingTop: Spacing.lg, paddingBottom: Spacing.sm },
+  queueTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '800' },
+  countChip:     { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.full, backgroundColor: Colors.brandDim },
+  countChipText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
+
+  searchBar:     { marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
+  searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },
+
+  earningsCard:  { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.brandDim, borderWidth: 1, borderColor: Colors.brandBorder },
+  earningsLabel: { ...Typography.xs, color: Colors.brand, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1 },
+  earningsValue: { ...Typography.h1, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
+
+  centered:      { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
+  loadingText:   { ...Typography.sm, color: Colors.textMuted },
+
+  empty:         { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingHorizontal: 40 },
+  emptyTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '800' },
+  emptyText:     { ...Typography.sm, color: Colors.textMuted, textAlign: 'center', lineHeight: 22 },
+  scanBtn2:      { marginTop: 16, paddingHorizontal: 24, paddingVertical: 14, borderRadius: Radius.md, backgroundColor: Colors.brand },
+  scanBtn2Text:  { ...Typography.base, color: Colors.white, fontWeight: '800' },
+
+  list:          { paddingHorizontal: Spacing.xl, paddingBottom: 40 },
+  card:          { backgroundColor: Colors.bg1, borderRadius: Radius.lg, marginBottom: Spacing.md, overflow: 'hidden', flexDirection: 'row', ...shadow },
+  cardAssigned:  { borderWidth: 2, borderColor: Colors.brand + '50' },
+  priorityBar:   { width: 4 },
+  cardInner:     { flex: 1, flexDirection: 'row', padding: Spacing.md },
+  thumb:         { width: 85, height: 85, borderRadius: Radius.md, marginRight: Spacing.md, backgroundColor: Colors.bg0 },
+  thumbEmpty:    { backgroundColor: Colors.bg2, justifyContent: 'center', alignItems: 'center' },
+  thumbEmptyText:{ ...Typography.xs, color: Colors.textDisabled, fontWeight: '600' },
+  info:          { flex: 1, justifyContent: 'center' },
+  infoTop:       { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 },
+  productName:   { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
+  orderId:       { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
+  customer:      { ...Typography.xs, color: Colors.textSecondary, marginTop: 6, fontWeight: '500' },
+  assignedTag:   { alignSelf: 'flex-start', backgroundColor: Colors.brandDim, paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm, marginTop: 8 },
+  assignedTagText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
+  reworkReason:  { ...Typography.xs, color: Colors.danger, marginTop: 6, fontWeight: '600' },
+
+  stageBadge:    { paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm, borderWidth: 1 },
+  stageBadgeText:{ ...Typography.xs, fontWeight: '800' },
+});

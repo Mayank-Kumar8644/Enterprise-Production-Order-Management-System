@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>InduBindu Mock QRs</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    body { font-family: sans-serif; background: #FAEBDB; color: #2B1C1D; padding: 20px; }
+    .grid { display: flex; flex-wrap: wrap; gap: 20px; }
+    .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: flex; flex-direction: column; align-items: center; width: 220px; text-align: center; }
+    .qr { margin-top: 10px; }
+    h1 { color: #8B1C2B; }
+    .stage { font-size: 0.8rem; background: #E6D5C3; padding: 4px 8px; border-radius: 4px; margin-top: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Mock Barcodes / QR Codes</h1>
+  <p>Scan these from the app's ScannerScreen.</p>
+  <div class="grid" id="grid"></div>
+  <script>
+    fetch('/items').then(r => r.json()).then(items => {
+      const grid = document.getElementById('grid');
+      items.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <strong>${item.productName}</strong>
+          <small>${item.barcode}</small>
+          <div class="stage">${item.currentStage}</div>
+          <div class="qr" id="qr-${item.barcode}"></div>
+        `;
+        grid.appendChild(card);
+        setTimeout(() => {
+          new QRCode(document.getElementById(`qr-${item.barcode}`), {
+            text: item.barcode,
+            width: 128,
+            height: 128,
+            colorDark : "#000000",
+            colorLight : "#ffffff",
+            correctLevel : QRCode.CorrectLevel.H
+          });
+        }, 100);
+      });
+    });
+  </script>
+</body>
+</html>

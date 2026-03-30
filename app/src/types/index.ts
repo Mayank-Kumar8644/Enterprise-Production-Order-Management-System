@@ -87,17 +87,24 @@ export interface ManufacturingItem {
   sku: string;
   size: string;
   quantity: number;
+  bundleIndex?: number;
+  bundleCount?: number;
+  bundleLabel?: string;
+  fabricConsumptionMeters?: number;
   barcode: string;
+  legacyBarcodes?: string[];
   currentStage: ManufacturingStage;
   nextStage?: ManufacturingStage;
   handworkRequired: boolean;
   inventoryAvailable: boolean;
+  inventoryReviewed?: boolean;
   inventorySource?: string;
   assignedWorkerId?: number;
   assignedWorkerName?: string;
   priority: Priority;
   customer: string;
   customerPhone?: string;
+  sharedInstructions?: string;
   dueDate: string;
   createdAt: string;
   stageTimeline: StageTimestamp[];
@@ -125,6 +132,28 @@ export interface Order {
   sizeVerified?: boolean;
 }
 
+export interface FabricInventory {
+  id: string;
+  fabricName: string;
+  sku: string;
+  color: string;
+  stockMeters: number;
+  reservedMeters?: number;
+  lowStockThreshold: number;
+  unit?: 'meters';
+}
+
+export interface FactoryNotification {
+  id: string;
+  title: string;
+  message: string;
+  level: 'info' | 'warning' | 'critical';
+  createdAt: string;
+  read?: boolean;
+  relatedItemId?: string;
+  relatedOrderId?: string;
+}
+
 export interface WorkerPerformance {
   workerId: number;
   workerName: string;
@@ -139,6 +168,9 @@ export interface WorkerPerformance {
 export interface FactoryStats {
   totalOrders: number;
   totalItems: number;
+  dailyOrders: number;
+  ordersInProduction: number;
+  dailyEarnings: number;
   urgent: number;
   bottlenecks: number;
   inCutting: number;
@@ -158,6 +190,7 @@ export interface FactoryStats {
   handworkProductivity: number;
   packingProductivity: number;
   inventoryUsage: number;
+  fabricLowStockCount: number;
   completedOrders: number;
   completedItems: number;
   workerPerformance: WorkerPerformance[];
@@ -170,6 +203,7 @@ export interface Worker {
   phone: string;
   activeItems: number;
   completedToday: number;
+  earningsToday?: number;
 }
 
 export interface ApiError {

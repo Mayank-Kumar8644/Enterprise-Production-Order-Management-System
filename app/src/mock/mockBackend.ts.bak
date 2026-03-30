@@ -1,0 +1,1107 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AxiosError, type AxiosAdapter, type AxiosRequestConfig, type AxiosResponse } from 'axios';
+import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch, ManufacturingItem, Order, User, Worker } from '../types';
+import { DEFAULT_MEASUREMENT_IMAGE, seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
+import { getDataMode, type DataMode } from '../store/useDataModeStore';
+import { supabaseClient } from '../lib/supabase';
+
+export type MockDatabase = {
+  users: User[];
+  inventory: InventoryMatch[];
+  fabricInventory: FabricInventory[];
+  items: ManufacturingItem[];
+  orders: Order[];
+  notifications: FactoryNotification[];
+  otps: Record<string, string>;
+};
+
+const FACTORY_STORAGE_KEY = 'indubindu.mock-db.v1';
+const SHOPIFY_STORAGE_KEY = 'indubindu.shopify-db.v1';
+const SUPABASE_STATE_TABLE = 'indubindu_app_state';
+const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
+const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
+const ACTIVE_STAGES = new Set([
+  'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
+  'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
+  'readyForPackaging', 'readyForShipping',
+]);
+
+const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
+const DAILY_EARNING_RATE: Record<string, number> = {
+  cutting: 140,
+  tailor: 180,
+  handwork: 160,
+  qc: 110,
+  packing: 90,
+};
+const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
+  admin: [],
+  manager: [],
+  cutting: ['readyForCutting', 'inCutting'],
+  tailor: ['readyForStitching', 'inStitching', 'rework'],
+  handwork: ['readyForHandwork', 'inHandwork'],
+  qc: ['readyForQc'],
+  packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
+};
+
+const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
+const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
+
+let memoryDb: MockDatabase | null = null;
+let shopifyMemoryDb: MockDatabase | null = null;
+let loadPromise: Promise<MockDatabase> | null = null;
+let shopifyLoadPromise: Promise<MockDatabase> | null = null;
+
+const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+
+const generateOtp = () => String(Math.floor(100000 + Math.random() * 900000));
+
+const getShopifyPreviewUrl = () => {
+  if (SHOPIFY_PREVIEW_URL) return SHOPIFY_PREVIEW_URL;
+  if (API_URL) return `${API_URL.replace(/\/+$/, '')}/shopify/preview`;
+  return '';
+};
+
+const isSupabaseConfigured = () => !!supabaseClient;
+
+const getMemoryDbForMode = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDb : memoryDb);
+
+const setMemoryDbForMode = (mode: DataMode, db: MockDatabase | null) => {
+  if (mode === 'shopify') {
+    shopifyMemoryDb = db;
+    return;
+  }
+
+  memoryDb = db;
+};
+
+const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
+  if (!supabaseClient) return null;
+
+  const { data, error } = await supabaseClient
+    .from(SUPABASE_STATE_TABLE)
+    .select('payload')
+    .eq('id', mode)
+    .maybeSingle();
+
+  if (error) {
+    throw error;
+  }
+
+  return (data?.payload as MockDatabase | undefined) || null;
+};
+
+const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
+  if (!supabaseClient) return;
+
+  const { error } = await supabaseClient.from(SUPABASE_STATE_TABLE).upsert({
+    id: mode,
+    payload: db,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'id' });
+
+  if (error) {
+    throw error;
+  }
+};
+
+const freshDb = (): MockDatabase => ({
+  users: clone(seedUsers),
+  inventory: clone(seedInventory),
+  fabricInventory: clone(seedFabricInventory),
+  items: clone(seedItems),
+  orders: clone(seedOrders),
+  notifications: [],
+  otps: {},
+});
+
+const freshShopifyDb = (): MockDatabase => ({
+  users: clone(seedUsers),
+  inventory: [],
+  fabricInventory: clone(seedFabricInventory),
+  items: [],
+  orders: [],
+  notifications: [],
+  otps: {},
+});
+
+const normalizeDb = (db: MockDatabase): MockDatabase => ({
+  users: db.users || [],
+  inventory: db.inventory || [],
+  fabricInventory: db.fabricInventory || clone(seedFabricInventory),
+  items: db.items || [],
+  orders: db.orders || [],
+  notifications: db.notifications || [],
+  otps: db.otps || {},
+});
+
+const FACTORY_SEED_ORDER_IDS = new Set(seedOrders.map(order => order.id));
+const FACTORY_SEED_ITEM_IDS = new Set(seedItems.map(item => item.id));
+
+const reconcileFactoryDb = (db: MockDatabase): MockDatabase => {
+  const seedOrdersById = new Map(seedOrders.map(order => [order.id, clone(order)]));
+  const seedItemsById = new Map(seedItems.map(item => [item.id, clone(item)]));
+
+  const mergedOrders = db.orders
+    .filter(order => FACTORY_SEED_ORDER_IDS.has(order.id))
+    .map(order => ({ ...(seedOrdersById.get(order.id) as Order), ...order }));
+
+  seedOrders.forEach(order => {
+    if (!mergedOrders.some(existing => existing.id === order.id)) {
+      mergedOrders.push(clone(order));
+    }
+  });
+
+  const validOrderIds = new Set(mergedOrders.map(order => order.id));
+
+  const mergedItems = db.items
+    .filter(item => FACTORY_SEED_ITEM_IDS.has(item.id) && validOrderIds.has(item.orderId))
+    .map(item => ({ ...(seedItemsById.get(item.id) as ManufacturingItem), ...item }));
+
+  seedItems.forEach(item => {
+    if (!mergedItems.some(existing => existing.id === item.id) && validOrderIds.has(item.orderId)) {
+      mergedItems.push(clone(item));
+    }
+  });
+
+  const ordersWithTotals = mergedOrders.map(order => ({
+    ...order,
+    totalItems: mergedItems.filter(item => item.orderId === order.id).length,
+  }));
+
+  return {
+    ...db,
+    orders: ordersWithTotals,
+    items: mergedItems,
+  };
+};
+
+const todayStamp = () => new Date().toISOString().slice(0, 10);
+
+const isSameDay = (timestamp: string | undefined, day = todayStamp()) => String(timestamp || '').slice(0, 10) === day;
+
+const isTerminalStage = (stage?: string) => TERMINAL_STAGES.has(String(stage || ''));
+
+const isWorkerBusyWithItem = (worker: User, item: ManufacturingItem) =>
+  item.assignedWorkerId === worker.id && (WORKER_QUEUE_STAGES[worker.role] || []).includes(item.currentStage);
+
+const getWorkerRoleEarningRate = (role: User['role']) => DAILY_EARNING_RATE[role] || 0;
+
+const getWorkerWorkEvents = (db: MockDatabase, workerId: number) => db.items.flatMap(item => {
+  const order = db.orders.find(entry => entry.id === item.orderId);
+  if (order?.status === 'cancelled') return [];
+  return (item.stageTimeline || [])
+    .filter(stage => stage.workerId === workerId && !!stage.completedAt)
+    .map(stage => ({ item, stage }));
+});
+
+const getWorkerEarningsToday = (db: MockDatabase, worker: User) => {
+  const events = getWorkerWorkEvents(db, worker.id).filter(({ stage }) => isSameDay(stage.completedAt));
+  return events.reduce((total) => total + getWorkerRoleEarningRate(worker.role), 0);
+};
+
+const getFabricLowStockCount = (db: MockDatabase) => db.fabricInventory.filter(entry => entry.stockMeters <= entry.lowStockThreshold).length;
+
+const pushNotification = (db: MockDatabase, notification: Omit<FactoryNotification, 'id' | 'createdAt'>) => {
+  db.notifications.unshift({
+    id: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: new Date().toISOString(),
+    ...notification,
+  });
+  db.notifications = db.notifications.slice(0, 50);
+};
+
+const getFabricForItem = (item: ManufacturingItem) => Number(item.fabricConsumptionMeters || 1.5) || 1.5;
+
+const deductFabricForCutting = (db: MockDatabase, item: ManufacturingItem) => {
+  const fabric = db.fabricInventory[0];
+  if (!fabric || isTerminalStage(item.currentStage)) return;
+
+  const usage = getFabricForItem(item) * Math.max(Number(item.quantity || 1), 1);
+  fabric.stockMeters = Math.max(0, Math.round((fabric.stockMeters - usage) * 100) / 100);
+  fabric.reservedMeters = Math.max(0, Math.round(((fabric.reservedMeters || 0) - usage) * 100) / 100);
+
+  if (fabric.stockMeters <= fabric.lowStockThreshold) {
+    pushNotification(db, {
+      title: 'Low fabric inventory',
+      message: `${fabric.fabricName} is at ${fabric.stockMeters.toFixed(2)} meters, below the ${fabric.lowStockThreshold} meter threshold.`,
+      level: 'warning',
+      relatedItemId: item.id,
+      relatedOrderId: item.orderId,
+    });
+  }
+};
+
+const syncOrderStatusFromItems = (db: MockDatabase, orderId: string) => {
+  const order = db.orders.find(entry => entry.id === orderId);
+  if (!order || order.status === 'cancelled') return;
+
+  const orderItems = db.items.filter(entry => entry.orderId === orderId);
+  if (!orderItems.length) return;
+
+  const stages = orderItems.map(entry => entry.currentStage);
+  const allIn = (allowed: Set<string>) => stages.every(stage => allowed.has(stage));
+
+  if (allIn(new Set(['delivered']))) {
+    order.status = 'delivered';
+    return;
+  }
+  if (allIn(new Set(['shipped', 'delivered']))) {
+    order.status = 'shipped';
+    return;
+  }
+  if (allIn(new Set(['readyForShipping', 'shipped', 'delivered']))) {
+    order.status = 'readyForShipping';
+    return;
+  }
+  if (allIn(new Set(['pendingConfirmation']))) {
+    order.status = 'pendingConfirmation';
+    return;
+  }
+  if (allIn(new Set(['confirmed']))) {
+    order.status = 'confirmed';
+    return;
+  }
+
+  order.status = 'inManufacturing';
+};
+
+const persist = async (mode: DataMode = 'factory') => {
+  const db = mode === 'shopify' ? shopifyMemoryDb : memoryDb;
+  if (!db) return;
+
+  if (isSupabaseConfigured()) {
+    try {
+      await persistRemoteDb(mode, db);
+      return;
+    } catch {
+      // fall back to local persistence if the remote store is unavailable
+    }
+  }
+
+  await AsyncStorage.setItem(mode === 'shopify' ? SHOPIFY_STORAGE_KEY : FACTORY_STORAGE_KEY, JSON.stringify(db));
+};
+
+const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => {
+  const cachedDb = getMemoryDbForMode(mode);
+  if (cachedDb) return cachedDb;
+
+  const cachePromise = mode === 'shopify' ? shopifyLoadPromise : loadPromise;
+  if (cachePromise) return cachePromise;
+
+  const nextLoadPromise = (async () => {
+    if (isSupabaseConfigured()) {
+      try {
+        const remote = await loadRemoteDb(mode);
+        if (remote) {
+          const base = normalizeDb(remote);
+          const normalized = mode === 'factory' ? reconcileFactoryDb(base) : base;
+          setMemoryDbForMode(mode, normalized);
+          if (mode === 'factory') {
+            await persistRemoteDb(mode, normalized);
+          }
+          return normalized;
+        }
+
+        const seeded = mode === 'shopify' ? freshShopifyDb() : freshDb();
+        setMemoryDbForMode(mode, seeded);
+        await persistRemoteDb(mode, seeded);
+        return seeded;
+      } catch {
+        // fall through to local storage if remote store isn't reachable
+      }
+    }
+
+    const storageKey = mode === 'shopify' ? SHOPIFY_STORAGE_KEY : FACTORY_STORAGE_KEY;
+    const raw = await AsyncStorage.getItem(storageKey);
+    if (raw) {
+      try {
+        const base = normalizeDb(JSON.parse(raw) as MockDatabase);
+        const parsed = mode === 'factory' ? reconcileFactoryDb(base) : base;
+        setMemoryDbForMode(mode, parsed);
+        await persist(mode);
+        return parsed;
+      } catch {
+        // ignore parse issues and rebuild from seed data
+      }
+    }
+
+    const seeded = mode === 'shopify' ? freshShopifyDb() : freshDb();
+    setMemoryDbForMode(mode, seeded);
+    await persist(mode);
+    return seeded;
+  })();
+
+  if (mode === 'shopify') {
+    shopifyLoadPromise = nextLoadPromise;
+    return shopifyLoadPromise;
+  }
+
+  loadPromise = nextLoadPromise;
+  return loadPromise;
+};
+
+export const resetMockDatabase = async () => {
+  memoryDb = freshDb();
+  await persist('factory');
+};
+
+const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): Order['paymentType'] => {
+  const normalized = String(financialStatus || '').toLowerCase();
+  if (normalized.includes('paid') || normalized.includes('partially')) return 'prepaid';
+  return 'cod';
+};
+
+const mapShopifyFulfillmentStatusToOrderStatus = (fulfillmentStatus: string | null | undefined): Order['status'] => {
+  const normalized = String(fulfillmentStatus || '').toLowerCase();
+  if (normalized.includes('fulfilled')) return 'shipped';
+  if (normalized.includes('partial')) return 'inManufacturing';
+  return 'confirmed';
+};
+
+const toDatePlusDays = (value: string, days: number) => {
+  const date = new Date(value || todayKey());
+  date.setDate(date.getDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
+const isHttpUrl = (value: unknown) => /^https?:\/\//i.test(String(value || '').trim());
+
+const buildShopifySnapshotDb = (payload: any): MockDatabase => {
+  const products = Array.isArray(payload?.products) ? payload.products : [];
+  const orders = Array.isArray(payload?.orders) ? payload.orders : [];
+  const productImagesBySku = new Map<string, string[]>();
+  const productImagesByTitle = new Map<string, string[]>();
+
+  products.forEach((product: any) => {
+    const images = Array.isArray(product.images)
+      ? product.images
+        .map((image: any) => image?.url)
+        .filter((url: unknown): url is string => isHttpUrl(url))
+      : [];
+    const uniqueImages = Array.from(new Set<string>(images));
+    if (product.title && uniqueImages.length) {
+      productImagesByTitle.set(String(product.title), uniqueImages);
+    }
+    (Array.isArray(product.variants) ? product.variants : []).forEach((variant: any) => {
+      const variantSku = String(variant?.sku || '').trim();
+      if (variantSku && uniqueImages.length) {
+        productImagesBySku.set(variantSku, uniqueImages);
+      }
+    });
+  });
+
+  const resolveItemImages = (item: any) => {
+    const directImages = [item.imageUrl, item.productImageUrl, item.variantImageUrl].filter((url) => isHttpUrl(url));
+    if (directImages.length) return [...new Set(directImages)];
+    const skuImages = productImagesBySku.get(String(item.sku || '').trim());
+    if (skuImages?.length) return skuImages;
+    const titleImages = productImagesByTitle.get(String(item.title || '').trim());
+    if (titleImages?.length) return titleImages;
+    return [DEFAULT_MEASUREMENT_IMAGE];
+  };
+
+  const expandLineItems = (orderId: string, orderName: string, lineItems: any[], createdAt: string, status: Order['status']) => {
+    const expanded: ManufacturingItem[] = [];
+
+    lineItems.forEach((item: any, itemIndex: number) => {
+      const quantity = Math.max(1, Number(item.quantity || 1));
+      const itemImages = resolveItemImages(item);
+      for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
+        expanded.push({
+          id: `${orderId}-item-${itemIndex + 1}-${bundleIndex + 1}`,
+          orderId,
+          orderNumber: String(orderName || orderId),
+          productName: String(item.title || 'Shopify Item'),
+          productImage: itemImages[0],
+          productImages: itemImages,
+          measurementImage: DEFAULT_MEASUREMENT_IMAGE,
+          sku: String(item.sku || item.variantSku || `${orderId}-${itemIndex + 1}`),
+          size: String(item.variantTitle || item.size || 'N/A'),
+          quantity: 1,
+          bundleIndex: bundleIndex + 1,
+          bundleCount: quantity,
+          bundleLabel: quantity > 1 ? `${bundleIndex + 1}/${quantity}` : undefined,
+          fabricConsumptionMeters: 1.5,
+          barcode: String(item.sku || item.barcode || `${orderId}-${itemIndex + 1}-${bundleIndex + 1}`),
+          currentStage: status === 'shipped' ? 'shipped' : 'confirmed',
+          handworkRequired: false,
+          inventoryAvailable: false,
+          assignedWorkerId: undefined,
+          assignedWorkerName: undefined,
+          priority: 'medium',
+          customer: String(orderName || 'Shopify Customer'),
+          customerPhone: String(item.customerPhone || ''),
+          dueDate: toDatePlusDays(createdAt, 7),
+          createdAt,
+          stageTimeline: [],
+          qcDecision: undefined,
+          rejectionReason: undefined,
+        } as ManufacturingItem);
+      }
+    });
+
+    return expanded;
+  };
+
+  const shopifyOrders: Order[] = orders.map((order: any, index: number) => {
+    const lineItems = Array.isArray(order.lineItems) ? order.lineItems : [];
+    const orderId = String(order.id || `shopify-order-${index + 1}`);
+    const createdAt = String(order.createdAt || todayKey()).slice(0, 10);
+    const paymentType = mapShopifyFinancialStatusToPaymentType(order.financialStatus || order.displayFinancialStatus);
+    const status = mapShopifyFulfillmentStatusToOrderStatus(order.fulfillmentStatus || order.displayFulfillmentStatus);
+    const items = expandLineItems(orderId, String(order.name || orderId), lineItems, createdAt, status).map(item => ({
+      ...item,
+      customer: String(order.customer?.displayName || order.customer?.name || order.shippingAddress?.name || order.customer?.email || item.customer),
+      customerPhone: String(order.customer?.phone || order.shippingAddress?.phone || item.customerPhone || ''),
+    }));
+
+    return {
+      id: orderId,
+      orderNumber: String(order.name || orderId),
+      customer: String(order.customer?.displayName || order.customer?.name || order.shippingAddress?.name || 'Shopify Customer'),
+      phone: String(order.customer?.phone || order.shippingAddress?.phone || ''),
+      address: [order.shippingAddress?.address1, order.shippingAddress?.address2, order.shippingAddress?.city, order.shippingAddress?.province, order.shippingAddress?.zip, order.shippingAddress?.country].filter(Boolean).join(', '),
+      pincode: String(order.shippingAddress?.zip || ''),
+      orderValue: Number(order.totalPriceSet?.shopMoney?.amount || 0),
+      paymentType,
+      status,
+      totalItems: items.reduce((sum: number, item: ManufacturingItem) => sum + Number(item.quantity || 0), 0) || items.length,
+      createdAt,
+      dueDate: toDatePlusDays(createdAt, 7),
+      shippingMethod: 'Shopify',
+      sizeVerified: false,
+      items,
+    } as Order;
+  });
+
+  const shopifyItems = shopifyOrders.flatMap(order => order.items || []);
+  const shopifyInventory: InventoryMatch[] = products.flatMap((product: any, index: number) => {
+    const variants = Array.isArray(product.variants) ? product.variants : [];
+    return variants.map((variant: any, variantIndex: number) => ({
+      id: String(variant.id || `${product.id || 'shopify-product'}-${variantIndex + 1}`),
+      sku: String(variant.sku || `${product.handle || 'shopify'}-${variantIndex + 1}`),
+      size: String(variant.title || product.productType || 'N/A'),
+      quantity: Number(variant.inventoryQuantity || 0),
+      source: 'shopify',
+      warehouseLocation: 'shopify-sync',
+    })) as InventoryMatch[];
+  });
+
+  return {
+    users: clone(seedUsers),
+    inventory: shopifyInventory,
+    fabricInventory: clone(seedFabricInventory),
+    items: shopifyItems,
+    orders: shopifyOrders,
+    notifications: [],
+    otps: {},
+  };
+};
+
+export const syncShopifyDatabase = async () => {
+  const previewUrl = getShopifyPreviewUrl();
+  if (previewUrl) {
+    try {
+      const syncUrl = new URL(previewUrl);
+      if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '25');
+      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '25');
+
+      const response = await fetch(syncUrl.toString());
+      if (!response.ok) {
+        throw new Error(`Failed to load Shopify preview data (${response.status})`);
+      }
+      const preview = await response.json();
+      if (!preview?.ok) {
+        throw new Error(preview?.message || 'Shopify preview endpoint returned an error');
+      }
+
+      shopifyMemoryDb = buildShopifySnapshotDb(preview);
+      await persist('shopify');
+      return shopifyMemoryDb;
+    } catch {
+      // fall back to a local snapshot if the preview bridge is not available
+    }
+  }
+
+  const factory = await loadDb('factory');
+  shopifyMemoryDb = normalizeDb({
+    users: clone(factory.users),
+    inventory: clone(factory.inventory),
+    fabricInventory: clone(factory.fabricInventory),
+    items: clone(factory.items),
+    orders: clone(factory.orders),
+    notifications: clone(factory.notifications),
+    otps: {},
+  });
+  await persist('shopify');
+  return shopifyMemoryDb;
+};
+
+export const refreshActiveDatabase = async () => {
+  const mode = getDataMode();
+  if (mode === 'shopify') {
+    await syncShopifyDatabase().catch(() => undefined);
+  }
+
+  return loadDb(mode);
+};
+
+const todayKey = () => new Date().toISOString().slice(0, 10);
+
+const getOrderForItem = (db: MockDatabase, item: ManufacturingItem) => db.orders.find(order => order.id === item.orderId);
+const getItemByIdOrBarcode = (db: MockDatabase, idOrBarcode: string) => db.items.find(item => item.id === idOrBarcode || item.barcode === idOrBarcode);
+
+const normalizeItem = (db: MockDatabase, item: ManufacturingItem): ManufacturingItem => {
+  const order = getOrderForItem(db, item);
+  return {
+    ...item,
+    productImages: item.productImages || (item.productImage ? [item.productImage] : []),
+    measurementImage: item.measurementImage || DEFAULT_MEASUREMENT_IMAGE,
+    orderStatus: order?.status,
+    orderPaymentType: order?.paymentType,
+    orderPriority: order ? getOrderPriority(db, order) : item.orderPriority,
+  };
+};
+
+const getOrderPriority = (db: MockDatabase, order: Order) => {
+  const orderItems = db.items.filter(item => item.orderId === order.id);
+  const priorities = orderItems.map(item => item.priority || 'low');
+  return priorities.sort((a, b) => PRIORITY_SCORE[a] - PRIORITY_SCORE[b])[0] || 'low';
+};
+
+const normalizeOrder = (db: MockDatabase, order: Order): Order => ({
+  ...order,
+  priority: getOrderPriority(db, order),
+  items: db.items.filter(item => item.orderId === order.id).map(item => normalizeItem(db, item)).sort(sortItemsByPriority),
+});
+
+const sortOrdersByPriority = (a: Order, b: Order) => {
+  const ap = PRIORITY_SCORE[a.priority || 'low'];
+  const bp = PRIORITY_SCORE[b.priority || 'low'];
+  if (ap !== bp) return ap - bp;
+  const apm = PAYMENT_SCORE[a.paymentType || 'prepaid'];
+  const bpm = PAYMENT_SCORE[b.paymentType || 'prepaid'];
+  if (apm !== bpm) return apm - bpm;
+  return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+};
+
+const sortItemsByPriority = (a: ManufacturingItem, b: ManufacturingItem) => {
+  const ap = PRIORITY_SCORE[a.priority || 'low'];
+  const bp = PRIORITY_SCORE[b.priority || 'low'];
+  if (ap !== bp) return ap - bp;
+  const apm = PAYMENT_SCORE[a.orderPaymentType || 'prepaid'];
+  const bpm = PAYMENT_SCORE[b.orderPaymentType || 'prepaid'];
+  if (apm !== bpm) return apm - bpm;
+  return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+};
+
+const getAssignableRoles = (item: ManufacturingItem) => {
+  const map: Record<string, Array<User['role']>> = {
+    readyForCutting: ['cutting'],
+    inCutting: ['cutting'],
+    readyForStitching: ['tailor'],
+    inStitching: ['tailor'],
+    readyForHandwork: ['handwork'],
+    inHandwork: ['handwork'],
+    readyForQc: ['qc'],
+    readyForPackaging: ['packing'],
+    inPackaging: ['packing'],
+    readyForShipping: ['packing'],
+    rework: ['tailor'],
+  };
+  return map[item.currentStage] || [];
+};
+
+const isWorkerRoleAllowed = (item: ManufacturingItem, role: string) => getAssignableRoles(item).includes(role as User['role']);
+
+const hasValidScan = (config: AxiosRequestConfig, item: ManufacturingItem) => {
+  const data = parseBody(config.data);
+  const headers = config.headers as Record<string, string | undefined> | undefined;
+  const actorRole = String(data.actorRole || headers?.['x-actor-role'] || '').trim();
+  if (actorRole === 'admin' || actorRole === 'manager') return true;
+  const barcode = String(data.scanBarcode || headers?.['x-scan-barcode'] || '').trim();
+  return barcode && barcode === item.barcode;
+};
+
+const parseBody = (value: unknown) => {
+  if (!value) return {};
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  return value as Record<string, any>;
+};
+
+const createResponse = <T,>(config: AxiosRequestConfig, status: number, data: T): AxiosResponse<T> => ({
+  data,
+  status,
+  statusText: status >= 200 && status < 300 ? 'OK' : 'ERROR',
+  headers: {},
+  config: config as any,
+});
+
+const createError = (config: AxiosRequestConfig, status: number, message: string) => {
+  const response = createResponse(config, status, { message } as any);
+  return new AxiosError(message, String(status), config as any, undefined, response as any);
+};
+
+const getWorkerRows = (db: MockDatabase): Worker[] => db.users.filter(user => user.role !== 'admin').map(user => ({
+  ...user,
+  activeItems: db.items.filter(item => isWorkerBusyWithItem(user, item)).length,
+  completedToday: db.items.filter(item => item.stageTimeline.some(stage => stage.workerId === user.id && stage.completedAt && isSameDay(stage.completedAt))).length,
+  earningsToday: getWorkerEarningsToday(db, user),
+}));
+
+const countDelayedItems = (db: MockDatabase) => db.items.filter(item => {
+  const overdue = new Date(item.dueDate) < new Date(todayKey());
+  return overdue && ACTIVE_STAGES.has(item.currentStage) && item.currentStage !== 'shipped' && item.currentStage !== 'delivered';
+}).length;
+
+const calcWorkerPerformance = (db: MockDatabase, worker: User) => {
+  const workerItems = db.items.filter(item => item.assignedWorkerId === worker.id || item.stageTimeline.some(stage => stage.workerId === worker.id));
+  const completedItems = workerItems.filter(item => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage)).length;
+  const delayedItems = workerItems.filter(item => new Date(item.dueDate) < new Date(todayKey()) && !['shipped', 'delivered'].includes(item.currentStage)).length;
+  const leadHours = workerItems
+    .map(item => {
+      const first = item.stageTimeline.find(stage => stage.workerId === worker.id && stage.startedAt);
+      const last = [...item.stageTimeline].reverse().find(stage => stage.workerId === worker.id && (stage.completedAt || stage.startedAt));
+      if (!first || !last) return 0;
+      const startStamp = first.startedAt ?? first.completedAt ?? todayKey();
+      const endStamp = last.completedAt ?? last.startedAt ?? startStamp;
+      return (new Date(endStamp).getTime() - new Date(startStamp).getTime()) / (1000 * 60 * 60);
+    })
+    .filter(Boolean);
+  const avgLead = leadHours.length ? Math.round((leadHours.reduce((a, b) => a + b, 0) / leadHours.length) * 10) / 10 : 0;
+  return {
+    workerId: worker.id,
+    workerName: worker.name,
+    role: worker.role,
+    activeItems: db.items.filter(item => item.assignedWorkerId === worker.id).length,
+    completedItems,
+    delayedItems,
+    onTimeItems: Math.max(completedItems - delayedItems, 0),
+    averageLeadHours: avgLead,
+  };
+};
+
+const buildStats = (db: MockDatabase): FactoryStats => {
+  const completedItems = db.items.filter(item => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage)).length;
+  const delayedOrders = db.orders.filter(order => order.status !== 'cancelled' && new Date(order.dueDate) < new Date(todayKey())).length;
+  const delayedItems = countDelayedItems(db);
+  const qcDecisions = db.items.filter(item => item.qcDecision);
+  const workerPerformance = db.users.filter(user => user.role !== 'admin').map(user => calcWorkerPerformance(db, user));
+  const productivityFor = (role: User['role']) => {
+    const rows = workerPerformance.filter(row => row.role === role);
+    if (!rows.length) return 0;
+    const completed = rows.reduce((total, row) => total + row.completedItems, 0);
+    const delayed = rows.reduce((total, row) => total + row.delayedItems, 0);
+    const base = completed + delayed;
+    return base ? Math.max(0, Math.min(100, Math.round((completed / base) * 100))) : 0;
+  };
+  return {
+    totalOrders: db.orders.filter(order => order.status !== 'cancelled').length,
+    totalItems: db.items.length,
+    dailyOrders: db.orders.filter(order => isSameDay(order.createdAt) && order.status !== 'cancelled').length,
+    ordersInProduction: db.orders.filter(order => !['cancelled', 'delivered', 'shipped'].includes(order.status)).length,
+    dailyEarnings: db.users.filter(user => user.role !== 'admin').reduce((total, worker) => total + getWorkerEarningsToday(db, worker), 0),
+    urgent: db.items.filter(item => item.priority === 'urgent').length,
+    bottlenecks: db.items.filter(item => item.currentStage === 'rework').length,
+    inCutting: db.items.filter(item => item.currentStage === 'inCutting').length,
+    readyForCutting: db.items.filter(item => item.currentStage === 'readyForCutting').length,
+    inStitching: db.items.filter(item => item.currentStage === 'inStitching').length,
+    readyForStitching: db.items.filter(item => item.currentStage === 'readyForStitching').length,
+    readyForHandwork: db.items.filter(item => item.currentStage === 'readyForHandwork').length,
+    readyForQc: db.items.filter(item => item.currentStage === 'readyForQc').length,
+    rework: db.items.filter(item => item.currentStage === 'rework').length,
+    readyForPackaging: db.items.filter(item => item.currentStage === 'readyForPackaging').length,
+    readyForShipping: db.items.filter(item => item.currentStage === 'readyForShipping').length,
+    workers: db.users.filter(user => user.role !== 'admin').length,
+    delayedOrders,
+    delayedItems,
+    qcRejectionRate: qcDecisions.length ? Math.round((qcDecisions.filter(item => !item.qcDecision?.approved).length / qcDecisions.length) * 100) : 0,
+    tailorProductivity: productivityFor('tailor'),
+    handworkProductivity: productivityFor('handwork'),
+    packingProductivity: productivityFor('packing'),
+    inventoryUsage: db.inventory.length ? Math.round((db.inventory.filter(item => item.quantity > 0).length / db.inventory.length) * 100) : 0,
+    fabricLowStockCount: getFabricLowStockCount(db),
+    completedOrders: db.orders.filter(order => ['shipped', 'delivered'].includes(order.status)).length,
+    completedItems,
+    workerPerformance,
+  };
+};
+
+const applyOrderConfirm = (db: MockDatabase, orderId: string) => {
+  const order = db.orders.find(entry => entry.id === orderId);
+  if (!order) throw new Error('Order not found');
+  order.status = 'confirmed';
+  db.items.filter(item => item.orderId === order.id).forEach(item => {
+    item.currentStage = 'confirmed';
+    item.inventoryReviewed = false;
+  });
+  syncOrderStatusFromItems(db, order.id);
+  return order;
+};
+
+const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw new Error('Item not found');
+  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
+  const order = getOrderForItem(db, item);
+  if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before workflow actions.');
+  if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before starting work.');
+
+  const headers = config.headers as Record<string, string | undefined> | undefined;
+  const actorRole = String(body.actorRole || headers?.['x-actor-role'] || '').trim();
+  const isPrivilegedActor = actorRole === 'admin' || actorRole === 'manager';
+  const nextStage = String(body.nextStage || '').trim();
+  const actorWorkerId = Number(body.workerId || 0);
+
+  if (!nextStage) throw createError(config, 400, 'nextStage is required.');
+
+  if (body.workerId && actorRole && !isPrivilegedActor && !isWorkerRoleAllowed(item, actorRole)) {
+    throw createError(config, 409, 'Your role cannot take this item at the current stage.');
+  }
+
+  if (!isPrivilegedActor && item.assignedWorkerId && item.assignedWorkerId !== actorWorkerId) {
+    throw createError(config, 409, 'This item is assigned to another worker.');
+  }
+
+  if (item.handworkRequired && item.currentStage === 'inStitching' && nextStage === 'readyForQc') {
+    throw createError(config, 409, 'This item requires handwork before QC. Route it to handwork first.');
+  }
+
+  if (item.assignedWorkerId && body.workerId && item.assignedWorkerId !== body.workerId && item.currentStage !== 'readyForQc') {
+    throw createError(config, 409, 'Item is already assigned to another worker. Unassign it first.');
+  }
+
+  if (body.workerId) {
+    const workerId = Number(body.workerId);
+    const workerRecord = db.users.find(entry => entry.id === workerId);
+    const activeAssignment = workerRecord ? db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(workerRecord, entry)) : undefined;
+    if (activeAssignment) {
+      throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
+    }
+  }
+
+  const now = new Date().toISOString();
+  if (nextStage.startsWith('in')) {
+    item.stageTimeline.push({ stage: nextStage as any, startedAt: now, workerId: body.workerId, workerName: body.workerName });
+  } else if (item.currentStage.startsWith('in') && nextStage.startsWith('ready')) {
+    const currentTimeline = item.stageTimeline.find(stage => stage.stage === item.currentStage);
+    if (currentTimeline) currentTimeline.completedAt = now;
+  }
+
+  if (nextStage === 'inCutting') {
+    const alreadyDeductedForCutting = item.stageTimeline.some(stage => stage.stage === 'inCutting' && !!stage.completedAt);
+    if (!alreadyDeductedForCutting) {
+      deductFabricForCutting(db, item);
+    }
+  }
+
+  item.currentStage = nextStage as ManufacturingItem['currentStage'];
+  if (body.workerId) {
+    item.assignedWorkerId = body.workerId;
+    item.assignedWorkerName = body.workerName;
+  }
+
+  if (order) syncOrderStatusFromItems(db, order.id);
+  return item;
+};
+
+const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw new Error('Item not found');
+  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be QC processed.');
+  if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before QC.');
+  if (!body.approved && !(body.rejectionReason || '').trim()) throw createError(config, 400, 'Rejection reason is required when rejecting during QC.');
+  item.qcDecision = {
+    approved: !!body.approved,
+    rejectionReason: body.approved ? undefined : (body.rejectionReason || undefined),
+    inspectedAt: new Date().toISOString(),
+    inspectorId: body.inspectorId || undefined,
+  };
+  item.rejectionReason = body.approved ? undefined : (body.rejectionReason || undefined);
+  item.currentStage = body.approved ? 'readyForPackaging' : 'rework';
+  item.stageTimeline.push({
+    stage: 'readyForQc',
+    completedAt: item.qcDecision.inspectedAt,
+    workerId: body.inspectorId,
+    workerName: db.users.find(user => user.id === Number(body.inspectorId))?.name,
+  });
+  const order = getOrderForItem(db, item);
+  if (order) syncOrderStatusFromItems(db, order.id);
+  return item;
+};
+
+const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw new Error('Item not found');
+  const order = getOrderForItem(db, item);
+  const headers = config.headers as Record<string, string | undefined> | undefined;
+  const actorRole = String(body.actorRole || headers?.['x-actor-role'] || '').trim();
+  if (!['admin', 'manager'].includes(actorRole) && !hasValidScan(config, item)) {
+    throw createError(config, 403, 'Scan the item QR before making an inventory decision.');
+  }
+  item.inventoryAvailable = !!body.useInventory;
+  item.inventoryReviewed = true;
+  item.inventorySource = body.useInventory ? 'readyStock' : undefined;
+  if (order?.status !== 'pendingConfirmation') {
+    item.currentStage = body.useInventory ? 'readyForQc' : 'readyForCutting';
+    if (body.useInventory && body.inventoryId) {
+      const invItem = db.inventory.find(entry => entry.id === body.inventoryId);
+      if (invItem && invItem.quantity > 0) invItem.quantity -= 1;
+    }
+  }
+
+  if (order) {
+    const orderItems = db.items.filter(entry => entry.orderId === order.id);
+    const allReviewed = orderItems.length > 0 && orderItems.every(entry => !!entry.inventoryReviewed);
+    if (allReviewed) {
+      order.status = 'inManufacturing';
+    }
+    syncOrderStatusFromItems(db, order.id);
+  }
+
+  return item;
+};
+
+const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw new Error('Item not found');
+  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
+  const order = getOrderForItem(db, item);
+  if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment.');
+  if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before assignment.');
+  const headers = config.headers as Record<string, string | undefined> | undefined;
+  const actorRole = String(body.actorRole || headers?.['x-actor-role'] || '').trim();
+  const worker = db.users.find(entry => entry.id === Number(body.workerId));
+  if (!worker) throw createError(config, 404, 'Worker not found');
+  if (worker.role === 'admin' || worker.role === 'manager') throw createError(config, 409, 'Only production workers can be assigned to items.');
+  if (!['admin', 'manager'].includes(actorRole) && !isWorkerRoleAllowed(item, worker.role)) throw createError(config, 409, 'That worker cannot be assigned at the current stage.');
+  if (item.assignedWorkerId && item.assignedWorkerId !== body.workerId) throw createError(config, 409, 'Item is assigned to another worker. Unassign first.');
+  const activeAssignment = db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(worker, entry));
+  if (activeAssignment) throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
+  item.assignedWorkerId = body.workerId || undefined;
+  item.assignedWorkerName = body.workerName || undefined;
+  return item;
+};
+
+const applyUnassign = (db: MockDatabase, config: AxiosRequestConfig, itemId: string) => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw new Error('Item not found');
+  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be unassigned.');
+  const order = getOrderForItem(db, item);
+  if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment changes.');
+  if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before unassigning.');
+  item.assignedWorkerId = undefined;
+  item.assignedWorkerName = undefined;
+  return item;
+};
+
+const applyItemUpdate = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw createError(config, 404, 'Item not found');
+
+  if (body.size !== undefined) {
+    const nextSize = String(body.size || '').trim();
+    if (nextSize) item.size = nextSize;
+  }
+  if (body.productName !== undefined) {
+    const nextName = String(body.productName || '').trim();
+    if (nextName) item.productName = nextName;
+  }
+  if (body.customerPhone !== undefined) {
+    item.customerPhone = String(body.customerPhone || '').trim() || undefined;
+  }
+  if (body.sharedInstructions !== undefined) {
+    item.sharedInstructions = String(body.sharedInstructions || '').trim() || undefined;
+  }
+  if (body.priority !== undefined && ['urgent', 'high', 'medium', 'low'].includes(String(body.priority))) {
+    item.priority = String(body.priority) as ManufacturingItem['priority'];
+  }
+
+  return item;
+};
+
+const parseUrl = (config: AxiosRequestConfig) => {
+  const raw = String(config.url || '');
+  return new URL(raw, 'http://mock.local');
+};
+
+const getPathParts = (pathname: string) => pathname.split('/').filter(Boolean);
+
+const handleGet = (db: MockDatabase, pathname: string, url: URL, config: AxiosRequestConfig) => {
+  const parts = getPathParts(pathname);
+  if (pathname === '/stats') return createResponse(config, 200, buildStats(db));
+  if (pathname === '/orders') return createResponse(config, 200, db.orders.map(order => normalizeOrder(db, order)).sort(sortOrdersByPriority));
+  if (pathname === '/inventory/all') return createResponse(config, 200, db.inventory);
+  if (pathname === '/fabric') return createResponse(config, 200, db.fabricInventory);
+  if (pathname === '/notifications') return createResponse(config, 200, db.notifications);
+  if (pathname === '/workers') return createResponse(config, 200, getWorkerRows(db));
+  if (pathname === '/inventory') {
+    const sku = url.searchParams.get('sku');
+    const size = url.searchParams.get('size');
+    let result = db.inventory;
+    if (sku) result = result.filter(entry => entry.sku === sku);
+    if (size) result = result.filter(entry => entry.size === size);
+    return createResponse(config, 200, result);
+  }
+  if (pathname === '/items') {
+    const stage = url.searchParams.get('stage');
+    const assignedTo = url.searchParams.get('assignedTo');
+    const orderId = url.searchParams.get('orderId');
+    const barcode = url.searchParams.get('barcode');
+    let result = db.items;
+    if (stage) result = result.filter(item => item.currentStage === stage);
+    if (assignedTo) result = result.filter(item => String(item.assignedWorkerId) === assignedTo);
+    if (orderId) result = result.filter(item => item.orderId === orderId);
+    if (barcode) result = result.filter(item => item.barcode === barcode);
+    return createResponse(config, 200, result.map(item => normalizeItem(db, item)).sort(sortItemsByPriority));
+  }
+  if (parts[0] === 'items' && parts[1]) {
+    const item = getItemByIdOrBarcode(db, parts[1]);
+    if (!item) throw createError(config, 404, 'Item not found');
+    return createResponse(config, 200, normalizeItem(db, item));
+  }
+  if (parts[0] === 'orders' && parts[1]) {
+    const order = db.orders.find(entry => entry.id === parts[1]);
+    if (!order) throw createError(config, 404, 'Order not found');
+    return createResponse(config, 200, normalizeOrder(db, order));
+  }
+  if (parts[0] === 'admin' && parts[1] === 'users') return createResponse(config, 200, db.users);
+  throw createError(config, 404, `Route not found: ${pathname}`);
+};
+
+const handlePost = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
+  const body = parseBody(config.data);
+  const parts = getPathParts(pathname);
+  if (pathname === '/auth/request-otp') {
+    const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const user = db.users.find(entry => entry.phone.slice(-10) === clean);
+    if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
+    const otp = generateOtp();
+    db.otps[clean] = otp;
+    return createResponse(config, 200, { message: 'OTP sent', otp });
+  }
+  if (pathname === '/auth/verify-otp') {
+    const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const otp = String(body.otp || '');
+    const user = db.users.find(entry => entry.phone.slice(-10) === clean);
+    if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
+    if (db.otps[clean] !== otp) throw createError(config, 401, 'Invalid OTP.');
+    delete db.otps[clean];
+    return createResponse(config, 200, { token: `token-${user.id}`, user });
+  }
+  if (pathname === '/auth/firebase-login') {
+    const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const user = db.users.find(entry => entry.phone.slice(-10) === clean);
+    if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
+    return createResponse(config, 200, { token: `token-${user.id}`, user });
+  }
+  if (parts[0] === 'orders' && parts[2] === 'confirm') {
+    const order = applyOrderConfirm(db, parts[1]);
+    return createResponse(config, 200, order);
+  }
+  if (parts[0] === 'orders' && parts[2] === 'verify-size') {
+    const order = db.orders.find(entry => entry.id === parts[1]);
+    if (!order) throw createError(config, 404, 'Order not found');
+    (order as any).sizeVerified = true;
+    if (order.status === 'pendingConfirmation') {
+      order.status = 'confirmed';
+    }
+    return createResponse(config, 200, order);
+  }
+  if (parts[0] === 'orders' && parts[2] === 'cancel') {
+    const order = db.orders.find(entry => entry.id === parts[1]);
+    if (!order) throw createError(config, 404, 'Order not found');
+    order.status = 'cancelled';
+    db.items.filter(entry => entry.orderId === order.id).forEach(entry => {
+      entry.currentStage = 'cancelled';
+      entry.assignedWorkerId = undefined;
+      entry.assignedWorkerName = undefined;
+    });
+    return createResponse(config, 200, order);
+  }
+  if (parts[0] === 'items' && parts[2] === 'transition') {
+    return createResponse(config, 200, normalizeItem(db, applyTransition(db, config, parts[1], body)));
+  }
+  if (parts[0] === 'items' && parts[2] === 'qc') {
+    return createResponse(config, 200, normalizeItem(db, applyQc(db, config, parts[1], body)));
+  }
+  if (parts[0] === 'items' && parts[2] === 'inventory-decision') {
+    return createResponse(config, 200, normalizeItem(db, applyInventoryDecision(db, config, parts[1], body)));
+  }
+  if (parts[0] === 'items' && parts[2] === 'assign') {
+    return createResponse(config, 200, normalizeItem(db, applyAssignment(db, config, parts[1], body)));
+  }
+  if (parts[0] === 'items' && parts[2] === 'unassign') {
+    return createResponse(config, 200, normalizeItem(db, applyUnassign(db, config, parts[1])));
+  }
+  if (parts[0] === 'items' && parts[2] === 'update') {
+    return createResponse(config, 200, normalizeItem(db, applyItemUpdate(db, config, parts[1], body)));
+  }
+  if (parts[0] === 'admin' && parts[1] === 'users' && !parts[2]) {
+    const nextId = db.users.reduce((max, user) => Math.max(max, user.id), 0) + 1;
+    const newUser = { id: nextId, ...body } as User;
+    db.users.push(newUser);
+    return createResponse(config, 200, newUser);
+  }
+  throw createError(config, 404, `Route not found: ${pathname}`);
+};
+
+const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
+  const parts = getPathParts(pathname);
+  if (getDataMode() === 'shopify') {
+    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
+  }
+  if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
+    db.users = db.users.filter(user => String(user.id) !== parts[2]);
+    return createResponse(config, 200, { success: true });
+  }
+  throw createError(config, 404, `Route not found: ${pathname}`);
+};
+
+const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
+  const body = parseBody(config.data);
+  const parts = getPathParts(pathname);
+  if (getDataMode() === 'shopify') {
+    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
+  }
+  if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
+    const user = db.users.find(entry => String(entry.id) === parts[2]);
+    if (!user) throw createError(config, 404, 'User not found');
+    if (body.name !== undefined) user.name = String(body.name || '').trim() || user.name;
+    if (body.phone !== undefined) user.phone = String(body.phone || '').trim() || user.phone;
+    if (body.role !== undefined) user.role = String(body.role) as User['role'];
+    if (body.employeeId !== undefined) user.employeeId = String(body.employeeId || '').trim() || undefined;
+    return createResponse(config, 200, user);
+  }
+  throw createError(config, 404, `Route not found: ${pathname}`);
+};
+
+export const mockAxiosAdapter: AxiosAdapter = async (config) => {
+  const mode = getDataMode();
+  const db = await loadDb(mode);
+  const url = parseUrl(config);
+  const pathname = url.pathname.replace(/\/$/, '') || '/';
+  const method = String(config.method || 'get').toLowerCase();
+
+  try {
+    let response: AxiosResponse<any>;
+    if (method === 'get') response = handleGet(db, pathname, url, config);
+    else if (method === 'post') response = handlePost(db, pathname, config);
+    else if (method === 'delete') response = handleDelete(db, pathname, config);
+    else if (method === 'put') response = handlePut(db, pathname, config);
+    else throw createError(config, 405, `Unsupported method: ${method}`);
+
+    await persist(mode);
+    return response;
+  } catch (error) {
+    if (error instanceof AxiosError) throw error;
+    throw createError(config, 500, error instanceof Error ? error.message : 'Unknown mock backend error');
+  }
+};

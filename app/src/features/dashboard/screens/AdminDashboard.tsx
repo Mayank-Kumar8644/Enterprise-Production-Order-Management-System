@@ -20,7 +20,7 @@ type ManagementTab = 'overview' | 'orders' | 'items' | 'review' | 'cod' | 'prepa
 
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
-const ADD_USER_ROLE_OPTIONS: UserRole[] = ['cutting', 'tailor', 'handwork', 'qc'];
+const ADD_USER_ROLE_OPTIONS: UserRole[] = ['manager', 'cutting', 'tailor', 'handwork', 'qc'];
 
 const getOrderPriority = (order: Order) => {
   if (order.priority) return order.priority;
@@ -242,17 +242,28 @@ export const AdminDashboard = () => {
   };
 
   const handleSaveUser = async () => {
-    if (!newUserName || !newUserPhone) {
+    const normalizedName = String(newUserName || '').trim();
+    const normalizedPhone = String(newUserPhone || '').replace(/\D/g, '').slice(-10);
+
+    if (!normalizedName || !normalizedPhone) {
       Alert.alert('Error', 'Please fill in all fields.');
       return;
     }
+
+    if (normalizedPhone.length !== 10) {
+      Alert.alert('Invalid phone', 'Enter a valid 10-digit phone number.');
+      return;
+    }
+
     setActionLoading(true);
     try {
       const payload = {
-        name: newUserName,
-        phone: newUserPhone,
+        name: normalizedName,
+        phone: normalizedPhone,
         role: newUserRole,
-        employeeId: `${newUserRole.substring(0, 3).toUpperCase()}-${Math.floor(Math.random() * 1000)}`
+        ...(editingUserId ? {} : {
+          employeeId: `${newUserRole.substring(0, 3).toUpperCase()}-${Math.floor(Math.random() * 1000)}`,
+        }),
       };
       if (editingUserId) {
         await apiClient.put(`/admin/users/${editingUserId}`, payload);
@@ -265,8 +276,9 @@ export const AdminDashboard = () => {
       setNewUserPhone('');
       setNewUserRole('tailor');
       fetchData();
-    } catch (e) {
-      Alert.alert('Error', 'Could not add user.');
+    } catch (e: any) {
+      const message = e?.response?.data?.message || e?.message || (editingUserId ? 'Could not update user.' : 'Could not add user.');
+      Alert.alert('Error', message);
     } finally {
       setActionLoading(false);
     }

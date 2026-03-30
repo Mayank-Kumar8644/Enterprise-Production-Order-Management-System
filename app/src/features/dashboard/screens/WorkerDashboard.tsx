@@ -10,6 +10,7 @@ import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem } from '../../../types';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -39,6 +40,7 @@ export const WorkerDashboard = () => {
   const navigation = useNavigation<any>();
   const [allItems, setAllItems] = useState<ManufacturingItem[]>([]);
   const [filtered, setFiltered]   = useState<ManufacturingItem[]>([]);
+  const [myEarnings, setMyEarnings] = useState(0);
   const [search, setSearch]       = useState('');
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -50,6 +52,7 @@ export const WorkerDashboard = () => {
       const results = await Promise.all(
         stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
       );
+      const workerRes = await apiClient.get<any[]>('/workers').catch(() => ({ data: [] }));
       const merged = results.flatMap(r => r.data);
       const unique = merged.filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
       // Sort: assigned-to-me first, then by priority
@@ -62,6 +65,8 @@ export const WorkerDashboard = () => {
       });
       setAllItems(unique);
       setFiltered(unique);
+      const workerRow = (workerRes.data || []).find((entry: any) => entry.id === user?.id);
+      setMyEarnings(Number(workerRow?.earningsToday || 0));
     } catch (e) {
       console.log('Queue fetch error', e);
     } finally {
@@ -72,7 +77,11 @@ export const WorkerDashboard = () => {
 
   useEffect(() => { fetchQueue(); }, []);
 
-  const onRefresh = () => { setRefreshing(true); fetchQueue(); };
+  const onRefresh = async () => {
+    setRefreshing(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchQueue();
+  };
 
   const handleSearch = (text: string) => {
     setSearch(text);
@@ -107,7 +116,7 @@ export const WorkerDashboard = () => {
             <View style={s.infoTop}>
               <View style={{ flex: 1, marginRight: 8 }}>
                 <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
-                <Text style={s.orderId}>{item.orderNumber} · {item.sku} · {item.size}</Text>
+                <Text style={s.orderId}>{item.orderNumber} · {item.sku} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
               </View>
               <StageBadge stage={item.currentStage} />
             </View>
@@ -150,6 +159,11 @@ export const WorkerDashboard = () => {
         <View style={s.countChip}>
           <Text style={s.countChipText}>{filtered.length} item{filtered.length !== 1 ? 's' : ''}</Text>
         </View>
+      </View>
+
+      <View style={s.earningsCard}>
+        <Text style={s.earningsLabel}>Today&apos;s Earnings</Text>
+        <Text style={s.earningsValue}>₹{myEarnings.toFixed(0)}</Text>
       </View>
 
       {/* Search */}
@@ -199,11 +213,11 @@ const shadow = Platform.select({
 
 const s = StyleSheet.create({
   safe:          { flex: 1, backgroundColor: Colors.bg0 },
-  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
+  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
   headerLeft:    { flex: 1 },
   brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
   userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
-  headerRight:   { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  headerRight:   { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', alignItems: 'center' },
   scanBtn:       { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.brand },
   scanBtnText:   { ...Typography.sm, color: Colors.white, fontWeight: '800' },
   logoutBtn:     { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
@@ -216,6 +230,10 @@ const s = StyleSheet.create({
 
   searchBar:     { marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },
+
+  earningsCard:  { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.brandDim, borderWidth: 1, borderColor: Colors.brandBorder },
+  earningsLabel: { ...Typography.xs, color: Colors.brand, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1 },
+  earningsValue: { ...Typography.h1, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
 
   centered:      { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingText:   { ...Typography.sm, color: Colors.textMuted },

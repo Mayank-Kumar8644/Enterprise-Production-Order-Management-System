@@ -8,6 +8,8 @@ flow1.png
 flow2.png
 indu_bindu_react_native_plan.md
 new_plan_client.txt
+app/.env.supabase.example
+app/.env.cloudflare.example
 
 # Generated / local files
 **/node_modules/

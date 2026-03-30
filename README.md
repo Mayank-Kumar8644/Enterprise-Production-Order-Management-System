@@ -36,15 +36,21 @@ For a physical Android phone:
 
 ## Mock data storage
 
-The app uses a local persisted mock backend inside the app itself.
+The app now persists factory data to Supabase when `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` are set.
 
-It keeps users, inventory, items, and orders in `AsyncStorage`, so the seeded data stays after you close and reopen the app.
+If Supabase is unavailable, it falls back to `AsyncStorage` on the device.
+
+Factory users, inventory, items, and orders are stored as a JSON snapshot, so the seeded data survives app restarts without a continuously running backend.
+
+Before first launch, create the `public.indubindu_app_state` table by running [app/supabase/schema.sql](app/supabase/schema.sql) in your Supabase SQL editor.
 
 To reset the local mock database, uninstall the app or clear app storage on the device.
 
 ## Legacy mock server
 
 The old visual test board still exists in `mock-server/`, but the app no longer depends on it.
+
+The server is now optional and only needed if you want to generate Shopify preview snapshots from the backend bridge.
 
 If you want to inspect it locally:
 
@@ -54,28 +60,38 @@ If you want to inspect it locally:
 
 ## Shopify integration
 
-The mock server now includes a Shopify preview bridge and webhook verifier.
+The app loads Shopify data from a Supabase Edge Function instead of the local mock server.
 
-Set these environment variables in `mock-server/` before running the server:
+The function lives in [app/supabase/functions/shopify-preview/index.ts](app/supabase/functions/shopify-preview/index.ts) and returns the preview JSON the app already expects.
+
+When Shopify mode is enabled, the app refreshes the snapshot when it starts and again every 10 minutes while it stays active.
+
+Set these Supabase CLI secrets before deploying the function:
 
 - `SHOPIFY_SHOP_DOMAIN`
 - `SHOPIFY_ADMIN_ACCESS_TOKEN`
-- `SHOPIFY_WEBHOOK_SECRET`
+- `SHOPIFY_API_VERSION` if you want to override the default
 
-Preview data is available from `GET /shopify/preview` and returns JSON in this shape:
+Deploy with the Supabase CLI, then point `EXPO_PUBLIC_SHOPIFY_PREVIEW_URL` at `https://<project-ref>.supabase.co/functions/v1/shopify-preview`.
 
-- `shop` - basic shop metadata such as `id`, `name`, `email`, `myshopifyDomain`, `currencyCode`, and `primaryDomain`
-- `products` - GraphQL `nodes` mapped to plain JSON objects with `variants`, `images`, `tags`, and timestamps
-- `orders` - GraphQL `nodes` mapped to plain JSON objects with `customer`, `shippingAddress`, `lineItems`, status fields, and totals
+Recommended CLI flow:
 
-Webhook callbacks can be sent to `POST /shopify/webhooks/:topic`. The server verifies the `X-Shopify-Hmac-Sha256` signature with `SHOPIFY_WEBHOOK_SECRET`.
+1. `cd app`
+2. `npx supabase login`
+3. `npx supabase link --project-ref ovlujsaqjzzvygwzogyw`
+4. `npx supabase secrets set SHOPIFY_SHOP_DOMAIN=... SHOPIFY_ADMIN_ACCESS_TOKEN=... SHOPIFY_API_VERSION=2026-01`
+5. `npx supabase functions deploy shopify-preview`
+6. Rebuild the app so it picks up the new preview URL
+
+To generate random test data in the Shopify store, run `npm run shopify:seed -- --products 4 --orders 3` from `app/` after setting `SHOPIFY_ADMIN_ACCESS_TOKEN` in the shell.
 
 ## App data modes
 
 Inside the app login screen, there is now a data-source switch:
 
 - `Factory` keeps using the current local mock database that supports edits and workflow actions.
-- `Shopify` loads a separate snapshot database synced from the Shopify preview endpoint and is read-only for editing actions.
+- `Shopify` loads a separate snapshot database. If a preview URL is configured, it syncs from that endpoint; otherwise it falls back to a local snapshot copy.
+- `Shopify` refreshes automatically on startup, on resume, and every 10 minutes while the app is active.
 
 The Shopify snapshot stays stored separately from the factory data so you can switch back and forth without losing the current mock state.
 
@@ -93,17 +109,16 @@ The mock backend includes these roles:
 
 ## Sample QR/barcodes
 
-Use these sample barcodes from the mock data:
+Use this canonical scan format from the mock data: `ORDERID-ITEMID`.
 
-- BC001
-- BC002
-- BC003
-- BC004
-- BC005
-- BC012
-- BC017
-- BC021
-- BC022
+Examples:
+
+- O-2401-MI-001
+- O-2401-MI-002
+- O-2402-MI-003
+- O-2402-MI-004
+- O-2403-MI-005
+- O-2499-MI-031-1
 
 ## Notes
 
@@ -156,7 +171,7 @@ For Android builds, the remote host still needs the Android toolchain, Java, Nod
 
 ## Cloudflare setup
 
-Use Cloudflare Tunnel to give the backend a stable public HTTPS URL without exposing the server IP.
+Use Cloudflare Tunnel only if you still want a public backend bridge. The app does not require it for normal factory data use anymore.
 
 Recommended flow:
 
