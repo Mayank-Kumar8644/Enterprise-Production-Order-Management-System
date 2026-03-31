@@ -7,19 +7,19 @@ import { StyleSheet } from 'react-native';
 
 export const Colors = {
   // Background hierarchy
-  bg0: '#FAEBDB',      // deepest background (cream)
-  bg1: '#FFFFFF',      // card background (white)
-  bg2: '#F3E0CC',      // elevated card
-  bg3: '#EBE0D6',      // input / chip background
+  bg0: '#F7E6E6',      // brand background
+  bg1: '#FFF6F6',      // card background
+  bg2: '#F2D8DC',      // elevated card
+  bg3: '#EFD1D6',      // input / chip background
 
   // Surface / borders
-  border: '#E6D5C3',
-  borderLight: '#F0E4D4',
+  border: '#D7A9B0',
+  borderLight: '#EAC8CD',
 
   // Brand
-  brand: '#8B1C2B',    // deep maroon / red
-  brandDim: '#8B1C2B15',
-  brandBorder: '#8B1C2B40',
+  brand: '#8C2131',
+  brandDim: '#8C213118',
+  brandBorder: '#8C213144',
 
   // Status colours — elegant variants
   success: '#2E7D32',
@@ -55,10 +55,10 @@ export const Colors = {
   },
 
   // Text
-  textPrimary:   '#2B1C1D',
-  textSecondary: '#665A5B',
-  textMuted:     '#8D8081',
-  textDisabled:  '#BCAAA4',
+  textPrimary:   '#3A151D',
+  textSecondary: '#6E3C45',
+  textMuted:     '#8D626A',
+  textDisabled:  '#B69298',
 
   // White / Black
   white: '#FFFFFF',

@@ -95,6 +95,11 @@ function mapShopifyProduct(product: any) {
 function mapShopifyOrder(order: any) {
   const customerName = order.customer?.displayName || [order.customer?.firstName, order.customer?.lastName].filter(Boolean).join(' ') || null;
   const shippingAddress = order.shippingAddress || null;
+  const billingAddress = order.billingAddress || null;
+  const customerEmail = order.customer?.email || order.email || billingAddress?.email || shippingAddress?.email || null;
+  const customerPhone = order.customer?.phone || shippingAddress?.phone || billingAddress?.phone || order.phone || null;
+  const customerDisplayName = customerName || shippingAddress?.name || billingAddress?.name || customerEmail || null;
+  const hasCustomerDetails = !!(customerDisplayName || customerEmail || customerPhone);
   return {
     id: order.id,
     name: order.name,
@@ -103,21 +108,33 @@ function mapShopifyOrder(order: any) {
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     totalPrice: order.totalPriceSet?.shopMoney || null,
-    customer: order.customer ? {
-      displayName: customerName,
-      name: customerName,
-      email: order.customer.email || null,
-      phone: order.customer.phone || null,
+    email: order.email || null,
+    phone: order.phone || customerPhone || null,
+    customer: hasCustomerDetails ? {
+      displayName: customerDisplayName,
+      name: customerDisplayName,
+      email: customerEmail,
+      phone: customerPhone,
     } : null,
     shippingAddress: shippingAddress ? {
       name: shippingAddress.name || customerName,
-      phone: shippingAddress.phone || order.customer?.phone || null,
+      phone: shippingAddress.phone || order.customer?.phone || order.phone || null,
       address1: shippingAddress.address1 || null,
       address2: shippingAddress.address2 || null,
       city: shippingAddress.city || null,
       province: shippingAddress.province || null,
       zip: shippingAddress.zip || null,
       country: shippingAddress.country || null,
+    } : null,
+    billingAddress: billingAddress ? {
+      name: billingAddress.name || customerName,
+      phone: billingAddress.phone || order.customer?.phone || order.phone || null,
+      address1: billingAddress.address1 || null,
+      address2: billingAddress.address2 || null,
+      city: billingAddress.city || null,
+      province: billingAddress.province || null,
+      zip: billingAddress.zip || null,
+      country: billingAddress.country || null,
     } : null,
     lineItems: (order.lineItems?.nodes || []).map((item: any) => ({
       title: item.title,
@@ -198,6 +215,8 @@ const ORDERS_QUERY = `#graphql
       nodes {
         id
         name
+        email
+        phone
         displayFinancialStatus
         displayFulfillmentStatus
         createdAt
@@ -216,6 +235,16 @@ const ORDERS_QUERY = `#graphql
           phone
         }
         shippingAddress {
+          name
+          phone
+          address1
+          address2
+          city
+          province
+          zip
+          country
+        }
+        billingAddress {
           name
           phone
           address1

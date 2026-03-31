@@ -1,0 +1,29 @@
+# InduBindu App Chat Context
+
+Date: 2026-03-28
+
+## Current State
+- Android release APK builds successfully from the app workspace.
+- The login screen was cleaned up to remove the local fallback OTP UI and the visible test code hint.
+- Firebase phone auth remains in the app path.
+- The app uses the local mock server for data-mode handling and the Shopify preview snapshot flow.
+- The Shopify preview server expects `SHOPIFY_SHOP_DOMAIN` and `SHOPIFY_ADMIN_ACCESS_TOKEN` in `mock-server/.env`.
+
+## Key Files
+- `app/src/features/auth/screens/LoginScreen.tsx`
+- `app/src/mock/mockBackend.ts`
+- `mock-server/index.js`
+- `mock-server/.env`
+- `app/.env`
+
+## Build Status
+- `app-release.apk` was built successfully.
+- Release output path: `app/android/app/build/outputs/apk/release/app-release.apk`
+
+## Shopify Status
+- Live Shopify fetch from this environment timed out with `ETIMEDOUT`.
+- The server-side preview route is set up, but live network access to Shopify is still required for a real sync.
+
+## Notes
+- Keep secrets out of committed logs or summary files.
+- If moving this workspace to another machine, the remote host will need the same env setup and dependencies installed.

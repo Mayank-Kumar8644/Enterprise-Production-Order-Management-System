@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>InduBindu Mock QRs</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    body { font-family: sans-serif; background: #FAEBDB; color: #2B1C1D; padding: 20px; }
+    .grid { display: flex; flex-wrap: wrap; gap: 20px; }
+    .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: flex; flex-direction: column; align-items: center; width: 220px; text-align: center; }
+    .qr { margin-top: 10px; }
+    h1 { color: #8B1C2B; }
+    .stage { font-size: 0.8rem; background: #E6D5C3; padding: 4px 8px; border-radius: 4px; margin-top: 4px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
+    select, button { padding: 8px 10px; border-radius: 8px; border: 1px solid #d4b8b9; background: #fff; }
+    button { cursor: pointer; font-weight: 600; }
+    .meta { margin-bottom: 12px; font-size: 0.9rem; }
+    .code { margin-top: 6px; font-size: 0.78rem; word-break: break-all; }
+    .legacy { margin-top: 6px; font-size: 0.72rem; color: #6c4b4c; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>Barcodes / QR Codes</h1>
+  <p>Scan these from ScannerScreen. Canonical format is ORDERID-ITEMID.</p>
+  <div class="controls">
+    <label>
+      Mode:
+      <select id="modeSelect">
+        <option value="factory">Factory</option>
+        <option value="shopify">Shopify</option>
+      </select>
+    </label>
+    <label>
+      Source:
+      <select id="sourceSelect">
+        <option value="supabase">Supabase first</option>
+        <option value="local">Local only</option>
+      </select>
+    </label>
+    <button id="reloadBtn">Reload</button>
+  </div>
+  <div class="meta" id="meta"></div>
+  <div class="grid" id="grid"></div>
+  <script>
+    const modeSelect = document.getElementById('modeSelect');
+    const sourceSelect = document.getElementById('sourceSelect');
+    const reloadBtn = document.getElementById('reloadBtn');
+    const meta = document.getElementById('meta');
+
+    const renderItems = (items, source, mode) => {
+      const grid = document.getElementById('grid');
+      grid.innerHTML = '';
+
+      meta.textContent = `Source: ${source} | Mode: ${mode} | Count: ${items.length}`;
+
+      items.forEach(item => {
+        const qrId = `qr-${item.id}`;
+        const legacy = Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : [];
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.innerHTML = `
+          <strong>${item.productName}</strong>
+          <small class="code">${item.barcode}</small>
+          ${legacy.length ? `<div class="legacy">Legacy: ${legacy.join(', ')}</div>` : ''}
+          <div class="stage">${item.currentStage}</div>
+          <div class="qr" id="${qrId}"></div>
+        `;
+        grid.appendChild(card);
+        setTimeout(() => {
+          new QRCode(document.getElementById(qrId), {
+            text: item.barcode,
+            width: 128,
+            height: 128,
+            colorDark : "#000000",
+            colorLight : "#ffffff",
+            correctLevel : QRCode.CorrectLevel.H
+          });
+        }, 20);
+      });
+    };
+
+    const loadData = () => {
+      const mode = modeSelect.value;
+      const source = sourceSelect.value;
+      const url = `/qrs/data?mode=${encodeURIComponent(mode)}&source=${encodeURIComponent(source)}`;
+
+      fetch(url)
+        .then(r => r.json())
+        .then(payload => {
+          const items = Array.isArray(payload.items) ? payload.items : [];
+          renderItems(items, payload.source || source, payload.mode || mode);
+        })
+        .catch(() => {
+          meta.textContent = 'Could not load QR data.';
+        });
+    };
+
+    reloadBtn.addEventListener('click', loadData);
+    modeSelect.addEventListener('change', loadData);
+    sourceSelect.addEventListener('change', loadData);
+    loadData();
+  </script>
+</body>
+</html>

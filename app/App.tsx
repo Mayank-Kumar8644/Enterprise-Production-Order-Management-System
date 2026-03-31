@@ -1,6 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef } from 'react';
-import { View, Text, ActivityIndicator, StyleSheet, Animated, Easing, Platform } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { View, StyleSheet, Animated, Easing, Platform, Image } from 'react-native';
+// import { ResizeMode, Video } from 'expo-av';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Device from 'expo-device';
@@ -8,7 +9,7 @@ import * as Notifications from 'expo-notifications';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { useAuthStore } from './src/store/useAuthStore';
 import { useShopifyAutoSync } from './src/hooks/useShopifyAutoSync';
-import { Colors, Typography } from './src/theme';
+import { Colors } from './src/theme';
 
 const queryClient = new QueryClient();
 
@@ -39,99 +40,100 @@ const requestNotificationPermission = async () => {
   }
 };
 
-const LoadingScreen = () => {
-  const ballX = useRef(new Animated.Value(230)).current;
-  const ballY = useRef(new Animated.Value(-20)).current;
-  const ballScale = useRef(new Animated.Value(1)).current;
+type LoadingScreenProps = {
+  done: boolean;
+  onFadeOutEnd: () => void;
+};
+
+const LOADING_MOTION_MS = 4300;
+const LOADING_BG = '#F7E6E6';
+const ENABLE_ANDROID_LOADING_VIDEO = true;
+
+const LoadingScreen = ({ done, onFadeOutEnd }: LoadingScreenProps) => {
+  const stageOpacity = useRef(new Animated.Value(1)).current;
+  const startTsRef = useRef<number>(Date.now());
+  const fadeStartedRef = useRef(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  const shouldUseVideo = Platform.OS !== 'android' || ENABLE_ANDROID_LOADING_VIDEO;
+
+  const beginFadeOut = useCallback(() => {
+    if (fadeStartedRef.current) return;
+    fadeStartedRef.current = true;
+    Animated.timing(stageOpacity, {
+      toValue: 0,
+      duration: 420,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(() => {
+      onFadeOutEnd();
+    });
+  }, [onFadeOutEnd, stageOpacity]);
 
   useEffect(() => {
-    ballX.setValue(230);
-    ballY.setValue(-20);
-    ballScale.setValue(1);
+    startTsRef.current = Date.now();
+    fadeStartedRef.current = false;
+    stageOpacity.setValue(1);
+    setVideoFailed(false);
+  }, [stageOpacity]);
 
-    Animated.parallel([
-      Animated.timing(ballX, {
-        toValue: 0,
-        duration: 1800,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.sequence([
-        Animated.timing(ballY, {
-          toValue: -96,
-          duration: 430,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(ballY, {
-          toValue: 0,
-          duration: 330,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(ballY, {
-          toValue: -40,
-          duration: 230,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(ballY, {
-          toValue: 0,
-          duration: 280,
-          easing: Easing.out(Easing.bounce),
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.sequence([
-        Animated.delay(760),
-        Animated.timing(ballScale, { toValue: 1.14, duration: 120, useNativeDriver: true }),
-        Animated.timing(ballScale, { toValue: 1.0, duration: 160, useNativeDriver: true }),
-        Animated.delay(220),
-        Animated.timing(ballScale, { toValue: 1.08, duration: 110, useNativeDriver: true }),
-        Animated.timing(ballScale, { toValue: 1.0, duration: 130, useNativeDriver: true }),
-      ]),
-    ]).start();
-  }, [ballScale, ballX, ballY]);
+  useEffect(() => {
+    if (!done) return;
+
+    const elapsed = Date.now() - startTsRef.current;
+    const remainingMotion = Math.max(0, LOADING_MOTION_MS - elapsed);
+
+    const timer = setTimeout(() => {
+      beginFadeOut();
+    }, remainingMotion);
+
+    return () => clearTimeout(timer);
+  }, [beginFadeOut, done]);
+
+  useEffect(() => {
+    // If the video pipeline fails on a device, continue with a color-only loader.
+    if (videoFailed && done) {
+      beginFadeOut();
+    }
+  }, [beginFadeOut, done, videoFailed]);
 
   return (
     <View style={styles.loadingRoot}>
-      <View style={styles.loadingCard}>
-        <View style={styles.wordRow}>
-          <Text style={styles.loadingBrand}>Indub</Text>
-          <View style={styles.dotlessIWrap}>
-            <View style={styles.dotlessIStem} />
-            <Animated.View
-              style={[
-                styles.dotBall,
-                {
-                  transform: [{ translateX: ballX }, { translateY: ballY }, { scale: ballScale }],
-                },
-              ]}
-            />
-          </View>
-          <Text style={styles.loadingBrand}>ndu</Text>
-        </View>
-        <Text style={styles.loadingSubtitle}>Production & Workflow Manager</Text>
-        <ActivityIndicator size="large" color={Colors.brand} style={{ marginTop: 28 }} />
-        <Text style={styles.loadingText}>Restoring session...</Text>
-      </View>
+      <Animated.View style={[styles.loadingStage, { opacity: stageOpacity }]}>
+        {shouldUseVideo && !videoFailed ? (
+          <Image
+            source={require('./assets/Indubindu.gif')}
+            style={styles.loadingVideo}
+            resizeMode="contain"
+            onError={() => setVideoFailed(true)}
+          />
+        ) : null}
+      </Animated.View>
     </View>
   );
 };
 
 export default function App() {
   const { hasHydrated } = useAuthStore();
+  const [showLoading, setShowLoading] = useState(true);
+  const handleLoadingEnd = useCallback(() => setShowLoading(false), []);
   useShopifyAutoSync(hasHydrated);
 
   useEffect(() => {
     requestNotificationPermission().catch(() => undefined);
   }, []);
 
-  if (!hasHydrated) {
+  useEffect(() => {
+    if (!hasHydrated) {
+      setShowLoading(true);
+    }
+  }, [hasHydrated]);
+
+  if (showLoading) {
     return (
       <SafeAreaProvider>
         <StatusBar style="dark" />
-        <LoadingScreen />
+        <LoadingScreen done={hasHydrated} onFadeOutEnd={handleLoadingEnd} />
       </SafeAreaProvider>
     );
   }
@@ -139,7 +141,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
-        <StatusBar style="light" />
+        <StatusBar style="dark" />
         <RootNavigator />
       </QueryClientProvider>
     </SafeAreaProvider>
@@ -147,13 +149,18 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  loadingRoot: { flex: 1, backgroundColor: Colors.bg0, alignItems: 'center', justifyContent: 'center', padding: 28 },
-  loadingCard: { width: '100%', maxWidth: 380, backgroundColor: Colors.bg1, borderRadius: 28, padding: 28, alignItems: 'center', borderWidth: 1, borderColor: Colors.border, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 20, shadowOffset: { width: 0, height: 12 }, elevation: 6 },
-  wordRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', position: 'relative' },
-  loadingBrand: { ...Typography.h1, color: Colors.brand, fontWeight: '900', letterSpacing: 0.8, fontSize: 44, lineHeight: 48 },
-  dotlessIWrap: { width: 18, height: 52, marginHorizontal: 1, alignItems: 'center', justifyContent: 'flex-end', position: 'relative' },
-  dotlessIStem: { width: 8, height: 28, borderRadius: 4, backgroundColor: Colors.brand, marginBottom: 4 },
-  dotBall: { width: 16, height: 16, borderRadius: 8, backgroundColor: Colors.brand, position: 'absolute', top: 2 },
-  loadingSubtitle: { ...Typography.sm, color: Colors.textMuted, marginTop: 8, textTransform: 'uppercase', letterSpacing: 1, textAlign: 'center' },
-  loadingText: { ...Typography.base, color: Colors.textSecondary, marginTop: 16, fontWeight: '700' },
+  loadingRoot: { flex: 1, backgroundColor: LOADING_BG, alignItems: 'center', justifyContent: 'center' },
+  loadingStage: {
+    width: '100%',
+    height: '100%',
+    backgroundColor: LOADING_BG,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadingVideo: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    maxHeight: '100%',
+    backgroundColor: LOADING_BG,
+  },
 });

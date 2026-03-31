@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { useDataModeStore } from '../store/useDataModeStore';
-import { syncShopifyDatabase } from '../mock/mockBackend';
+import { refreshActiveDatabase } from '../mock/mockBackend';
 
 const SHOPIFY_SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -20,10 +20,10 @@ export const useShopifyAutoSync = (enabled: boolean) => {
         return inFlightRef.current;
       }
 
-      const syncPromise = syncShopifyDatabase()
+      const syncPromise = refreshActiveDatabase()
         .then(() => undefined)
         .catch(() => {
-          // Keep the last good snapshot if the bridge is temporarily unavailable.
+          // Keep the last good snapshot if the store is temporarily unavailable.
         })
         .finally(() => {
           inFlightRef.current = null;

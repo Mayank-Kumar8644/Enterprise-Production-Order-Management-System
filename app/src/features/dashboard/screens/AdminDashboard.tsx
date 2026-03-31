@@ -12,7 +12,7 @@ import { Colors, Spacing, Radius, Typography, ROLE_LABELS } from '../../../theme
 import type { FactoryStats, Order, Worker, InventoryMatch, ManufacturingItem, UserRole } from '../../../types';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
-import * as FileSystem from 'expo-file-system/legacy';
+import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
 
@@ -74,6 +74,7 @@ export const AdminDashboard = () => {
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [newUserName, setNewUserName] = useState('');
   const [newUserPhone, setNewUserPhone] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserRole, setNewUserRole] = useState('tailor');
   const [search, setSearch] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -237,6 +238,7 @@ export const AdminDashboard = () => {
     setEditingUserId(worker.id);
     setNewUserName(worker.name);
     setNewUserPhone(worker.phone.slice(-10));
+    setNewUserEmail(worker.email || '');
     setNewUserRole(worker.role);
     setShowAddUser(true);
   };
@@ -244,6 +246,7 @@ export const AdminDashboard = () => {
   const handleSaveUser = async () => {
     const normalizedName = String(newUserName || '').trim();
     const normalizedPhone = String(newUserPhone || '').replace(/\D/g, '').slice(-10);
+    const normalizedEmail = String(newUserEmail || '').trim().toLowerCase();
 
     if (!normalizedName || !normalizedPhone) {
       Alert.alert('Error', 'Please fill in all fields.');
@@ -260,6 +263,7 @@ export const AdminDashboard = () => {
       const payload = {
         name: normalizedName,
         phone: normalizedPhone,
+        email: normalizedEmail,
         role: newUserRole,
         ...(editingUserId ? {} : {
           employeeId: `${newUserRole.substring(0, 3).toUpperCase()}-${Math.floor(Math.random() * 1000)}`,
@@ -274,6 +278,7 @@ export const AdminDashboard = () => {
       setEditingUserId(null);
       setNewUserName('');
       setNewUserPhone('');
+      setNewUserEmail('');
       setNewUserRole('tailor');
       fetchData();
     } catch (e: any) {
@@ -619,6 +624,7 @@ export const AdminDashboard = () => {
                     setEditingUserId(null);
                     setNewUserName('');
                     setNewUserPhone('');
+                    setNewUserEmail('');
                     setNewUserRole('tailor');
                     setShowAddUser(true);
                   }}
@@ -632,6 +638,7 @@ export const AdminDashboard = () => {
                     <Text style={s.wName}>{w.name}</Text>
                     <Text style={s.wRole}>{ROLE_LABELS[w.role] || w.role}</Text>
                     <Text style={s.wRole}>{w.phone}</Text>
+                    {w.email ? <Text style={s.wRole}>{w.email}</Text> : null}
                     <Text style={s.wRole}>Completed Today: {w.completedToday}</Text>
                     <Text style={s.wRole}>Earnings Today: ₹{w.earningsToday || 0}</Text>
                   </View>
@@ -669,6 +676,7 @@ export const AdminDashboard = () => {
             
             <TextInput style={s.input} placeholder="Full Name" placeholderTextColor={Colors.textMuted} value={newUserName} onChangeText={setNewUserName} />
             <TextInput style={s.input} placeholder="Phone Number (10 digits)" placeholderTextColor={Colors.textMuted} value={newUserPhone} onChangeText={setNewUserPhone} keyboardType="phone-pad" maxLength={10} />
+            <TextInput style={s.input} placeholder="Email Address (optional)" placeholderTextColor={Colors.textMuted} value={newUserEmail} onChangeText={setNewUserEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" />
             
             <Text style={s.label}>Select Role:</Text>
             <View style={s.roleGrid}>
@@ -684,7 +692,7 @@ export const AdminDashboard = () => {
             </View>
 
             <View style={s.modalActions}>
-              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); }}>
+              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); setNewUserName(''); setNewUserPhone(''); setNewUserEmail(''); setNewUserRole('tailor'); }}>
                 <Text style={s.mCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[s.mBtn, s.mSaveBtn]} onPress={handleSaveUser} disabled={actionLoading}>

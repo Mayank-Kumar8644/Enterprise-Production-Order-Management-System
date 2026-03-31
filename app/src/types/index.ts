@@ -14,6 +14,7 @@ export type UserRole =
 export interface User {
   id: number;
   phone: string;
+  email?: string;
   role: UserRole;
   name: string;
   employeeId?: string;
@@ -104,6 +105,7 @@ export interface ManufacturingItem {
   priority: Priority;
   customer: string;
   customerPhone?: string;
+  customerEmail?: string;
   sharedInstructions?: string;
   dueDate: string;
   createdAt: string;
@@ -116,9 +118,16 @@ export interface Order {
   id: string;
   orderNumber: string;
   customer: string;
+  customerEmail?: string;
   phone: string;
   address?: string;
   pincode?: string;
+  shippingAddress1?: string;
+  shippingAddress2?: string;
+  shippingCity?: string;
+  shippingProvince?: string;
+  shippingCountry?: string;
+  shippingPostalCode?: string;
   orderValue: number;
   paymentType: 'cod' | 'prepaid';
   status: OrderStatus;
@@ -201,6 +210,7 @@ export interface Worker {
   name: string;
   role: UserRole;
   phone: string;
+  email?: string;
   activeItems: number;
   completedToday: number;
   earningsToday?: number;

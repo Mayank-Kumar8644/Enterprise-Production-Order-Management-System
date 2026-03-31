@@ -14,7 +14,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, InventoryMatch, Worker, UserRole } from '../../../types';
 import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
 import * as Sharing from 'expo-sharing';
-import { File, Paths } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system'; // FIXED
 
 const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>> = {
   readyForCutting: ['cutting'],
@@ -187,8 +187,13 @@ export const ItemDetailScreen = () => {
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
   const canAct = !!item && (isPrivileged || hasValidScanFor(item.barcode)) && !assignedToAnother;
+  
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
-  const showPreConfirmInventory = isPrivileged && item?.orderStatus === 'pendingConfirmation';
+  
+  // FIX: Allows managers to make inventory decision even if order is 'confirmed' but item was never reviewed
+  const showPreConfirmInventory = isPrivileged && (!item?.inventoryReviewed) && (item?.orderStatus === 'pendingConfirmation' || item?.currentStage === 'confirmed');
+  const canDecideInventory = showPreConfirmInventory;
+
   const actions = useMemo(() => {
     if (!item) return [];
     if (!orderConfirmed) return [];
@@ -204,8 +209,8 @@ export const ItemDetailScreen = () => {
     }
     return WORKER_ACTIONS[user?.role || '']?.[item.currentStage] || [];
   }, [assignedToAnother, item, isPrivileged, orderConfirmed, user?.role]);
+
   const isQc = user?.role === 'qc' && item?.currentStage === 'readyForQc';
-  const canDecideInventory = showPreConfirmInventory;
   const canManageAssignment = isPrivileged && orderConfirmed;
   const canAssignWorkers = canManageAssignment && !assignedToAnother;
   const canUnassign =
@@ -238,8 +243,8 @@ export const ItemDetailScreen = () => {
   const downloadImage = async (uri: string) => {
     try {
       const ext = uri.split('.').pop()?.split('?')[0] || 'jpg';
-      const local = new File(Paths.cache, `indubindu-${Date.now()}.${ext}`);
-      const downloaded = await File.downloadFileAsync(uri, local);
+      const fileUri = `${FileSystem.cacheDirectory}indubindu-${Date.now()}.${ext}`;
+      const downloaded = await FileSystem.downloadAsync(uri, fileUri);
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(downloaded.uri, { mimeType: 'image/*' });
       } else {
@@ -431,7 +436,7 @@ export const ItemDetailScreen = () => {
               <Text style={s.prodName}>{item.productName}</Text>
               <Text style={s.skuSize}>{item.sku} · Size {item.size} · Qty {item.quantity}</Text>
             </View>
-            <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[item.currentStage]?.bg || Colors.bg2 }]}>
+            <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[item.currentStage]?.bg || Colors.bg2 }]}> 
               <Text style={[s.stageText, { color: (Colors.stages as any)[item.currentStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[item.currentStage] || item.currentStage}</Text>
             </View>
           </View>
@@ -450,8 +455,8 @@ export const ItemDetailScreen = () => {
 
           {showPreConfirmInventory && (
             <View style={s.scanHintBox}>
-              <Text style={s.scanWarningTitle}>Scan is optional for search</Text>
-              <Text style={s.scanWarningText}>Mark whether this item is already in inventory before confirming the order.</Text>
+              <Text style={s.scanWarningTitle}>Inventory Control</Text>
+              <Text style={s.scanWarningText}>Mark whether this item is already in inventory before sending to factory floor.</Text>
               <View style={{ flexDirection: 'row', gap: 12, marginTop: 12 }}>
                 <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => handleInventoryUse(true)}>
                   <Text style={s.mBtnText}>In Inventory</Text>
@@ -522,19 +527,6 @@ export const ItemDetailScreen = () => {
                 <Text style={s.unassignText}>Unassign Item</Text>
               </TouchableOpacity>
             )}
-          </View>
-        )}
-
-        {canDecideInventory && (
-          <View style={s.actionSection}>
-            <Text style={s.sectionTitle}>Inventory Check Before Confirmation</Text>
-            <Text style={s.helperText}>No assignment or workflow action is available until this order is confirmed.</Text>
-            <TouchableOpacity style={[s.actionBtn, s.actionBtnSuccess]} onPress={() => handleInventoryUse(true)} disabled={actionLoading}>
-              {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>In Inventory</Text>}
-            </TouchableOpacity>
-            <TouchableOpacity style={[s.actionBtn, s.actionBtnDanger]} onPress={() => handleInventoryUse(false)} disabled={actionLoading}>
-              {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>Not In Inventory</Text>}
-            </TouchableOpacity>
           </View>
         )}
 

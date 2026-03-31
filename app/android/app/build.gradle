@@ -195,6 +195,7 @@ afterEvaluate {
         ":app:generateAutolinkingPackageList",
         ":app:generateAutolinkingNewArchitectureFiles",
         ":react-native-async-storage_async-storage:generateCodegenArtifactsFromSchema",
+        ":react-native-google-signin_google-signin:generateCodegenArtifactsFromSchema",
         ":react-native-webview:generateCodegenArtifactsFromSchema",
         ":react-native-safe-area-context:generateCodegenArtifactsFromSchema",
         ":react-native-screens:generateCodegenArtifactsFromSchema",

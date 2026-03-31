@@ -1,0 +1,31 @@
+InduBindu bundle structure for AI upload
+
+This file is intentionally summarized so the upload stays small and easier to scan.
+
+Top-level kept content
+- app/ Expo React Native app source, native Android project, configs, assets, test data, and Supabase integration
+- mock-server/ Node-based test server, HTML templates, environment samples, and package files
+- supabase/ schema, functions, config, and CLI metadata
+- scripts/ deployment, tunnel, sync, and generator scripts
+- docs and notes: BUILD_SUMMARY.md, CHAT_CONTEXT.md, README.md, indu_bindu_react_native_plan.md, new_plan_client.txt
+
+Large subtrees summarized instead of listed file-by-file
+- app/src/ contains api, constants, features, hooks, lib, mock, navigation, store, theme, types, and utils
+- app/src/features/ is grouped by domain rather than every screen file individually
+- app/android/ includes source files, resources, Gradle config, wrapper files, and generated build output
+- app/android/.cxx/ was a large generated build subtree and is trimmed from the detailed upload
+- mock-server/ includes server source, templates, env samples, and supporting package metadata
+- supabase/ includes schema SQL, edge functions, config, and temporary CLI metadata
+- scripts/ includes APK delivery, build, tunnel, sync, and loading-video utilities
+
+Removed from the upload bundle because they are low-value for debugging
+- backups/
+- exports/
+- Indubindu_files/
+- Indubindu.mp4
+- Indubindu.pdf
+- Android CMake, Ninja, and other generated build intermediates
+- backup copies ending in -bak
+- log files and other generated noise
+
+If a folder looks dense in the remaining bundle, prefer the matching source files over generated outputs.

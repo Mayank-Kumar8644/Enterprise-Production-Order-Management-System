@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InduBindu Order Test Board</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <style>
+    :root {
+      --bg: #FAEBDB;
+      --card: #ffffff;
+      --brand: #8B1C2B;
+      --text: #2B1C1D;
+      --muted: #665A5B;
+      --border: #E6D5C3;
+      --chip: #F3E0CC;
+      --success: #2E7D32;
+      --warning: #E65100;
+      --danger: #C62828;
+      --info: #1565C0;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      background: linear-gradient(180deg, #fff7ef 0%, var(--bg) 100%);
+      color: var(--text);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .wrap { max-width: 1400px; margin: 0 auto; }
+    .hero {
+      display: flex; justify-content: space-between; align-items: end; gap: 16px;
+      margin-bottom: 24px; padding: 24px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.75); backdrop-filter: blur(8px);
+      border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.06);
+    }
+    h1 { margin: 0 0 8px; color: var(--brand); font-size: 2rem; }
+    .sub { margin: 0; color: var(--muted); max-width: 760px; line-height: 1.5; }
+    .stats { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+    .stat {
+      background: white; border: 1px solid var(--border); border-radius: 14px; padding: 12px 16px;
+      min-width: 120px; box-shadow: 0 6px 16px rgba(0,0,0,0.04);
+    }
+    .stat .label { display:block; color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; }
+    .stat .value { display:block; font-size: 1.35rem; font-weight: 800; margin-top: 4px; }
+
+    .toolbar {
+      display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+      margin-bottom: 18px; padding: 14px 16px; background: rgba(255,255,255,0.8);
+      border: 1px solid var(--border); border-radius: 16px;
+    }
+    input, select {
+      border: 1px solid var(--border); background: white; color: var(--text);
+      border-radius: 12px; padding: 12px 14px; font-size: 14px; outline: none;
+    }
+    input { flex: 1; min-width: 260px; }
+    .hint { color: var(--muted); font-size: 14px; }
+
+    .order-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 18px; }
+    .order-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 20px; overflow: hidden;
+      box-shadow: 0 10px 24px rgba(0,0,0,0.06);
+    }
+    .order-top {
+      padding: 18px 18px 14px; border-bottom: 1px solid var(--border);
+      background: linear-gradient(180deg, #fff 0%, #fff9f2 100%);
+    }
+    .order-head { display:flex; justify-content:space-between; gap:12px; align-items:flex-start; }
+    .order-title { font-size: 1.1rem; font-weight: 800; margin: 0; }
+    .order-number { color: var(--brand); font-weight: 800; margin-top: 4px; }
+    .chips { display:flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .chip {
+      padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid transparent;
+    }
+    .chip.cod { background: #FFF3E0; color: var(--warning); border-color: #FFD7B8; }
+    .chip.prepaid { background: #E8F5E9; color: var(--success); border-color: #C8E6C9; }
+    .chip.inManufacturing { background: #E3F2FD; color: var(--info); border-color: #BBDEFB; }
+    .chip.confirmed { background: #F3E5F5; color: #6A1B9A; border-color: #E1BEE7; }
+    .chip.pendingConfirmation { background: #FFF8E1; color: #E65100; border-color: #FFE082; }
+    .chip.shipped { background: #E0F2F1; color: #1B5E20; border-color: #B2DFDB; }
+    .chip.cancelled { background: #FFEBEE; color: var(--danger); border-color: #FFCDD2; }
+
+    .meta { display:grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+    .meta div { background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 10px 12px; }
+    .meta span { display:block; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+    .meta strong { display:block; margin-top: 4px; font-size: 14px; }
+
+    .items { padding: 16px 18px 18px; display: grid; gap: 14px; }
+    .item {
+      border: 1px solid var(--border); border-radius: 18px; background: #fff;
+      padding: 14px;
+    }
+    .item-top { display:flex; justify-content:space-between; gap: 12px; align-items:flex-start; }
+    .item-name { margin: 0; font-size: 15px; font-weight: 800; }
+    .item-sku { margin-top: 4px; color: var(--muted); font-size: 13px; }
+    .item-badges { display:flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .badge { padding: 4px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .stage { background: #F3E0CC; color: var(--text); }
+    .prio.urgent { background: #FFEBEE; color: var(--danger); }
+    .prio.high { background: #FFF3E0; color: var(--warning); }
+    .prio.medium { background: #E3F2FD; color: var(--info); }
+    .prio.low { background: #F5F5F5; color: #616161; }
+
+    .item-grid {
+      display: grid; grid-template-columns: 160px 1fr; gap: 14px; margin-top: 14px; align-items: start;
+    }
+    .qr {
+      width: 160px; min-height: 160px; display:flex; align-items:center; justify-content:center;
+      background: linear-gradient(180deg, #fff 0%, #faf7f2 100%); border: 1px solid var(--border);
+      border-radius: 16px; padding: 10px;
+    }
+    .details { display:grid; gap: 8px; }
+    .row { display:flex; justify-content:space-between; gap: 10px; font-size: 13px; }
+    .row span { color: var(--muted); }
+    .row strong { text-align:right; }
+    .barcode {
+      margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #FAEBDB; color: var(--brand);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 800; letter-spacing: .04em;
+      text-align: center;
+    }
+    .empty {
+      padding: 34px; text-align:center; color: var(--muted); border: 1px dashed var(--border);
+      border-radius: 18px; background: rgba(255,255,255,0.6);
+    }
+
+    @media (max-width: 720px) {
+      body { padding: 14px; }
+      .hero { flex-direction: column; align-items: start; }
+      .meta, .item-grid { grid-template-columns: 1fr; }
+      .qr { width: 100%; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <h1>Order Test Board</h1>
+        <p class="sub">
+          Internal-only simulation page. It lists every order, item details, stage, and QR code.
+          Scan the QR from Expo Go to open the item in the app.
+        </p>
+      </div>
+      <div class="stats" id="stats"></div>
+    </div>
+
+    <div class="toolbar">
+      <input id="search" placeholder="Search by order number, customer, SKU, barcode, or stage" />
+      <select id="statusFilter">
+        <option value="all">All statuses</option>
+        <option value="pendingConfirmation">Pending confirmation</option>
+        <option value="confirmed">Confirmed</option>
+        <option value="inManufacturing">In manufacturing</option>
+        <option value="readyForShipping">Ready for shipping</option>
+        <option value="shipped">Shipped</option>
+        <option value="cancelled">Cancelled</option>
+      </select>
+      <div class="hint">QR payload = item barcode</div>
+    </div>
+
+    <div id="orders" class="order-grid"></div>
+  </div>
+
+  <script>
+    const state = { orders: [], query: '', status: 'all' };
+
+    const seedOrders = [
+      {
+        id: 'O-2401', orderNumber: '#2401', customer: 'Arjun Mehta', phone: '9088070605',
+        address: '12 Shivaji Nagar, Pune', pincode: '411005', orderValue: 18500,
+        paymentType: 'prepaid', status: 'inManufacturing', totalItems: 2, createdAt: '2026-03-10',
+        dueDate: '2026-03-18', shippingMethod: 'BluDart', sizeVerified: true,
+        items: [
+          { id: 'MI-001', orderId: 'O-2401', productName: 'Navy Blue Blazer', sku: 'BLZ-NAV-M', size: 'M', quantity: 1, barcode: 'BC001', currentStage: 'readyForCutting', priority: 'high', handworkRequired: false, inventoryAvailable: true, assignedWorkerName: null, inventorySource: 'rto', rejectionReason: null },
+          { id: 'MI-002', orderId: 'O-2401', productName: 'Matching Trouser', sku: 'TRS-BLK-M', size: 'M', quantity: 1, barcode: 'BC002', currentStage: 'inCutting', priority: 'high', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: 'Anwar Sheikh', inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2402', orderNumber: '#2402', customer: 'Vikram Singh', phone: '9012345678',
+        address: '45 MG Road, Bengaluru', pincode: '560001', orderValue: 12000,
+        paymentType: 'prepaid', status: 'inManufacturing', totalItems: 2, createdAt: '2026-03-12',
+        dueDate: '2026-03-20', shippingMethod: 'Delhivery', sizeVerified: true,
+        items: [
+          { id: 'MI-003', orderId: 'O-2402', productName: 'White Formal Shirt', sku: 'SHRT-WHT-L', size: 'L', quantity: 1, barcode: 'BC003', currentStage: 'readyForStitching', priority: 'medium', handworkRequired: false, inventoryAvailable: true, assignedWorkerName: null, inventorySource: 'exchange', rejectionReason: null },
+          { id: 'MI-004', orderId: 'O-2402', productName: 'Charcoal Trouser', sku: 'TRS-CHR-L', size: 'L', quantity: 1, barcode: 'BC004', currentStage: 'inStitching', priority: 'medium', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: 'Rajan Kumar', inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2403', orderNumber: '#2403', customer: 'Rahul Sharma', phone: '9876501234',
+        address: '7 Bandra West, Mumbai', pincode: '400050', orderValue: 45000,
+        paymentType: 'prepaid', status: 'inManufacturing', totalItems: 1, createdAt: '2026-03-10',
+        dueDate: '2026-03-17', shippingMethod: 'BluDart', sizeVerified: true,
+        items: [
+          { id: 'MI-005', orderId: 'O-2403', productName: 'Embroidered Sherwani', sku: 'SHR-EMB-40', size: '40', quantity: 1, barcode: 'BC005', currentStage: 'readyForHandwork', priority: 'urgent', handworkRequired: true, inventoryAvailable: false, assignedWorkerName: null, inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2407', orderNumber: '#2407', customer: 'Karan Mehrotra', phone: '9112233445',
+        address: '6 Park Street, Kolkata', pincode: '700016', orderValue: 16000,
+        paymentType: 'cod', status: 'pendingConfirmation', totalItems: 1, createdAt: '2026-03-15',
+        dueDate: '2026-03-21', shippingMethod: 'BluDart', sizeVerified: false,
+        items: [
+          { id: 'MI-012', orderId: 'O-2407', productName: 'Velvet Bandhgala Jacket', sku: 'BDG-VLV-40', size: '40', quantity: 1, barcode: 'BC012', currentStage: 'pendingConfirmation', priority: 'medium', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: null, inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2411', orderNumber: '#2411', customer: 'Siddharth Rao', phone: '9011223344',
+        address: '5 Koramangala, Bengaluru', pincode: '560034', orderValue: 11000,
+        paymentType: 'prepaid', status: 'confirmed', totalItems: 1, createdAt: '2026-03-16',
+        dueDate: '2026-03-25', shippingMethod: 'Shiprocket', sizeVerified: false,
+        items: [
+          { id: 'MI-017', orderId: 'O-2411', productName: 'Pintuck Kurta', sku: 'KRT-PIN-L', size: 'L', quantity: 1, barcode: 'BC017', currentStage: 'confirmed', priority: 'medium', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: null, inventorySource: null, rejectionReason: null },
+        ],
+      },
+      {
+        id: 'O-2398', orderNumber: '#2398', customer: 'Neha Kapoor', phone: '9221100110',
+        address: '18 MG Road, Jaipur', pincode: '302001', orderValue: 24600,
+        paymentType: 'prepaid', status: 'delivered', totalItems: 2, createdAt: '2026-02-26',
+        dueDate: '2026-03-05', shippingMethod: 'Delhivery', sizeVerified: true, awbNumber: 'SR-55110',
+        items: [
+          { id: 'MI-021', orderId: 'O-2398', productName: 'Powder Pink Anarkali', sku: 'ANK-PPK-38', size: '38', quantity: 1, barcode: 'BC021', currentStage: 'delivered', priority: 'medium', handworkRequired: true, inventoryAvailable: false, assignedWorkerName: 'Fatima Shaikh', inventorySource: null, rejectionReason: null },
+          { id: 'MI-022', orderId: 'O-2398', productName: 'Embroidered Dupatta', sku: 'DUP-EMB-FS', size: 'Free', quantity: 1, barcode: 'BC022', currentStage: 'delivered', priority: 'low', handworkRequired: false, inventoryAvailable: false, assignedWorkerName: 'Rajan Kumar', inventorySource: null, rejectionReason: null },
+        ],
+      },
+    ];
+
+    const fmt = (v) => v == null || v === '' ? '—' : String(v);
+
+    function renderStats(orders) {
+      const itemCount = orders.reduce((n, o) => n + (o.items?.length || 0), 0);
+      const box = document.getElementById('stats');
+      const chips = [
+        ['Orders', orders.length],
+        ['Items', itemCount],
+        ['In Prod', orders.filter(o => o.status === 'inManufacturing').length],
+        ['Pending', orders.filter(o => o.status === 'pendingConfirmation').length],
+      ];
+      box.innerHTML = chips.map(([label, value]) => `
+        <div class="stat"><span class="label">${label}</span><span class="value">${value}</span></div>
+      `).join('');
+    }
+
+    function matchesOrder(order, query) {
+      if (!query) return true;
+      const q = query.toLowerCase();
+      return [
+        order.orderNumber,
+        order.customer,
+        order.phone,
+        order.address,
+        order.pincode,
+        order.status,
+        order.paymentType,
+        ...(order.items || []).flatMap(i => [i.productName, i.sku, i.barcode, i.currentStage, i.priority]),
+      ].filter(Boolean).some(v => String(v).toLowerCase().includes(q));
+    }
+
+    function render() {
+      const filtered = state.orders
+        .filter(o => state.status === 'all' ? true : o.status === state.status)
+        .filter(o => matchesOrder(o, state.query));
+
+      renderStats(filtered.length ? filtered : state.orders);
+
+      const root = document.getElementById('orders');
+      if (!filtered.length) {
+        root.innerHTML = `<div class="empty">No orders match the filter/search.</div>`;
+        return;
+      }
+
+      root.innerHTML = filtered.map(order => `
+        <section class="order-card">
+          <div class="order-top">
+            <div class="order-head">
+              <div>
+                <h2 class="order-title">${order.customer}</h2>
+                <div class="order-number">${order.orderNumber}</div>
+              </div>
+              <div class="chip ${order.status}">${order.status}</div>
+            </div>
+
+            <div class="chips">
+              <span class="chip ${order.paymentType}">${order.paymentType}</span>
+              <span class="chip ${order.shippingMethod || 'inManufacturing'}">${fmt(order.shippingMethod)}</span>
+            </div>
+
+            <div class="meta">
+              <div><span>Phone</span><strong>${fmt(order.phone)}</strong></div>
+              <div><span>Total Items</span><strong>${fmt(order.totalItems)}</strong></div>
+              <div><span>Address</span><strong>${fmt(order.address)}</strong></div>
+              <div><span>Due Date</span><strong>${fmt(order.dueDate)}</strong></div>
+            </div>
+          </div>
+
+          <div class="items">
+            ${(order.items || []).map(item => `
+              <article class="item">
+                <div class="item-top">
+                  <div>
+                    <h3 class="item-name">${item.productName}</h3>
+                    <div class="item-sku">${item.sku} · Size ${item.size} · Qty ${item.quantity}</div>
+                  </div>
+                  <div class="chip ${item.currentStage}">${item.currentStage}</div>
+                </div>
+
+                <div class="item-badges">
+                  <span class="badge stage">${item.currentStage}</span>
+                  <span class="badge prio ${item.priority}">${item.priority}</span>
+                  <span class="badge">Handwork: ${item.handworkRequired ? 'yes' : 'no'}</span>
+                  <span class="badge">Inventory: ${item.inventoryAvailable ? 'yes' : 'no'}</span>
+                </div>
+
+                <div class="item-grid">
+                  <div>
+                    <div class="qr" id="qr-${item.barcode}"></div>
+                    <div class="barcode">${item.barcode}</div>
+                  </div>
+                  <div class="details">
+                    <div class="row"><span>Item ID</span><strong>${fmt(item.id)}</strong></div>
+                    <div class="row"><span>Order ID</span><strong>${fmt(item.orderId)}</strong></div>
+                    <div class="row"><span>Assigned Worker</span><strong>${fmt(item.assignedWorkerName)}</strong></div>
+                    <div class="row"><span>Inventory Source</span><strong>${fmt(item.inventorySource)}</strong></div>
+                    <div class="row"><span>Rejection Reason</span><strong>${fmt(item.rejectionReason)}</strong></div>
+                    <div class="row"><span>Barcode Target</span><strong>Scan this in the app</strong></div>
+                  </div>
+                </div>
+              </article>
+            `).join('')}
+          </div>
+        </section>
+      `).join('');
+
+      setTimeout(() => {
+        filtered.forEach(order => {
+          (order.items || []).forEach(item => {
+            const mount = document.getElementById(`qr-${item.barcode}`);
+            if (mount && !mount.dataset.done) {
+              mount.dataset.done = '1';
+              new QRCode(mount, {
+                text: item.barcode,
+                width: 136,
+                height: 136,
+                colorDark: '#000000',
+                colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.H,
+              });
+            }
+          });
+        });
+      }, 50);
+    }
+
+    state.orders = seedOrders;
+    render();
+
+    document.getElementById('search').addEventListener('input', (e) => {
+      state.query = e.target.value;
+      render();
+    });
+    document.getElementById('statusFilter').addEventListener('change', (e) => {
+      state.status = e.target.value;
+      render();
+    });
+  </script>
+</body>
+</html>

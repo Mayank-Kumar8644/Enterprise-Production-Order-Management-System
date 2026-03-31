@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert } from 'react-native';
-import { CameraView, Camera } from 'expo-camera';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Radius, Typography } from '../../../theme';
@@ -8,18 +8,16 @@ import { useScanStore } from '../../../store/useScanStore';
 import { apiClient } from '../../../api/client';
 
 export const ScannerScreen = () => {
-  const [hasPermission, setHasPermission] = useState<boolean | null>(null);
+  const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
   const navigation = useNavigation<any>();
   const markScan = useScanStore(state => state.markScan);
 
   useEffect(() => {
-    const getCameraPermissions = async () => {
-      const { status } = await Camera.requestCameraPermissionsAsync();
-      setHasPermission(status === 'granted');
-    };
-    getCameraPermissions();
-  }, []);
+    if (!permission?.granted && permission?.canAskAgain) {
+       requestPermission();
+    }
+  }, [permission, requestPermission]);
 
   const toOrderId = (value: string) => {
     const token = String(value || '').trim().toUpperCase();
@@ -77,10 +75,10 @@ export const ScannerScreen = () => {
 
   const parseOrderItemScan = (value: string) => {
     const compact = String(value || '').trim().replace(/\s+/g, '').toUpperCase();
-    const match = compact.match(/^(O-\d+|#\d+|\d+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
+    const match = compact.match(/^([A-Z0-9#-]+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
     if (!match) return null;
 
-    const orderId = toOrderId(match[1]);
+    const orderId = toOrderId(match[1]) || match[1];
     const itemId = String(match[2] || '').toUpperCase();
     if (!orderId || !itemId) return null;
     return {
@@ -161,7 +159,7 @@ export const ScannerScreen = () => {
     setScanned(false);
   };
 
-  if (hasPermission === null) {
+  if (!permission) {
     return (
       <SafeAreaView style={s.safe}>
         <View style={s.centered}>
@@ -172,7 +170,7 @@ export const ScannerScreen = () => {
     );
   }
 
-  if (hasPermission === false) {
+  if (!permission.granted) {
     return (
       <SafeAreaView style={s.safe}>
         <View style={s.centered}>
@@ -196,7 +194,6 @@ export const ScannerScreen = () => {
         }}
       />
       
-      {/* HUD Overlay */}
       <View style={s.overlay}>
         <SafeAreaView style={s.topBar} edges={['top']}>
           <TouchableOpacity onPress={() => navigation.goBack()} style={s.closeBtn}>

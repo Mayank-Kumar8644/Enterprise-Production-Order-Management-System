@@ -1,0 +1,8 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "types": ["nativewind/types"]
+  },
+  "exclude": ["android", "node_modules", ".expo", "build", "dist"]
+}

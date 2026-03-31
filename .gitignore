@@ -10,6 +10,7 @@ indu_bindu_react_native_plan.md
 new_plan_client.txt
 app/.env.supabase.example
 app/.env.cloudflare.example
+google-services (1).json
 
 # Generated / local files
 **/node_modules/

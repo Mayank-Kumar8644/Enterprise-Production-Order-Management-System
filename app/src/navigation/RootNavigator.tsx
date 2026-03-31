@@ -9,6 +9,7 @@ import { WorkerDashboard } from '../features/dashboard/screens/WorkerDashboard';
 import { ScannerScreen } from '../features/manufacturing/screens/ScannerScreen';
 import { ItemDetailScreen } from '../features/manufacturing/screens/ItemDetailScreen';
 import { OrderDetailScreen } from '../features/manufacturing/screens/OrderDetailScreen';
+import { Colors } from '../theme';
 
 const Stack = createNativeStackNavigator();
 
@@ -17,9 +18,9 @@ export const RootNavigator = () => {
 
   if (!hasHydrated) {
     return (
-      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#FAEBDB' }}>
-        <ActivityIndicator size="large" color="#8B1C2B" />
-        <Text style={{ marginTop: 12, color: '#665A5B', fontWeight: '600' }}>Restoring session…</Text>
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: Colors.bg0 }}>
+        <ActivityIndicator size="large" color={Colors.brand} />
+        <Text style={{ marginTop: 12, color: Colors.textSecondary, fontWeight: '600' }}>Restoring session…</Text>
       </View>
     );
   }

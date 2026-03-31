@@ -1,26 +1,254 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>InduBindu Mock QRs</title>
+  <title>InduBindu Code Explorer</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
   <style>
-    body { font-family: sans-serif; background: #FAEBDB; color: #2B1C1D; padding: 20px; }
-    .grid { display: flex; flex-wrap: wrap; gap: 20px; }
-    .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); display: flex; flex-direction: column; align-items: center; width: 220px; text-align: center; }
-    .qr { margin-top: 10px; }
-    h1 { color: #8B1C2B; }
-    .stage { font-size: 0.8rem; background: #E6D5C3; padding: 4px 8px; border-radius: 4px; margin-top: 4px; }
-    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
-    select, button { padding: 8px 10px; border-radius: 8px; border: 1px solid #d4b8b9; background: #fff; }
-    button { cursor: pointer; font-weight: 600; }
-    .meta { margin-bottom: 12px; font-size: 0.9rem; }
-    .code { margin-top: 6px; font-size: 0.78rem; word-break: break-all; }
-    .legacy { margin-top: 6px; font-size: 0.72rem; color: #6c4b4c; word-break: break-all; }
+    :root {
+      --bg: #f7e8db;
+      --surface: #fffdf8;
+      --surface-strong: #ffffff;
+      --text: #2f1d1f;
+      --muted: #74575a;
+      --brand: #8b1c2b;
+      --brand-soft: #f2d6db;
+      --line: #dfc4c7;
+      --ok: #0b6a44;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      background: radial-gradient(1200px 600px at 0% 0%, #f8dfc8 0%, var(--bg) 60%);
+      color: var(--text);
+      padding: 20px;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      color: var(--brand);
+    }
+
+    .subtitle {
+      margin: 0 0 16px;
+      color: var(--muted);
+      max-width: 900px;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px;
+    }
+
+    .controls label {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.82rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .controls input,
+    .controls select,
+    .controls button {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 9px 10px;
+      background: var(--surface-strong);
+      color: var(--text);
+      font-size: 0.9rem;
+    }
+
+    .controls button {
+      cursor: pointer;
+      font-weight: 700;
+    }
+
+    .actions {
+      display: flex;
+      align-items: end;
+      gap: 8px;
+    }
+
+    .actions button {
+      width: 100%;
+    }
+
+    .meta {
+      margin: 0 0 14px;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      align-items: start;
+    }
+
+    .card {
+      background: var(--surface-strong);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+      box-shadow: 0 8px 24px rgba(43, 28, 29, 0.08);
+    }
+
+    .image {
+      width: 100%;
+      height: 170px;
+      object-fit: cover;
+      border-radius: 10px;
+      margin-bottom: 10px;
+      border: 1px solid #ead7d8;
+      background: #f4ebe5;
+    }
+
+    .title {
+      margin: 0;
+      font-size: 1.02rem;
+      color: #46272a;
+    }
+
+    .idRow {
+      margin-top: 4px;
+      font-size: 0.76rem;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    .badgeRow {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 10px 0;
+    }
+
+    .badge {
+      display: inline-block;
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      border: 1px solid transparent;
+    }
+
+    .badge.stage {
+      background: #e7efe9;
+      color: var(--ok);
+      border-color: #b8d1c4;
+    }
+
+    .badge.priority {
+      background: var(--brand-soft);
+      color: var(--brand);
+      border-color: #db9ca7;
+    }
+
+    .code {
+      margin: 0 0 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      color: #442d2f;
+      word-break: break-all;
+      background: #f8efef;
+      border: 1px solid #ecd7d9;
+      border-radius: 8px;
+      padding: 8px;
+    }
+
+    .codeCanvas {
+      min-height: 150px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #fff;
+      border: 1px dashed #d7b8bc;
+      border-radius: 10px;
+      padding: 10px;
+    }
+
+    .legacy {
+      margin-top: 8px;
+      color: var(--muted);
+      font-size: 0.75rem;
+      word-break: break-all;
+    }
+
+    .details {
+      margin-top: 10px;
+      border-top: 1px solid #f0dfe1;
+      padding-top: 10px;
+    }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 0.81rem;
+    }
+
+    .key {
+      color: var(--muted);
+    }
+
+    .value {
+      color: #3f2628;
+      text-align: right;
+      word-break: break-word;
+    }
+
+    details {
+      margin-top: 8px;
+    }
+
+    details summary {
+      cursor: pointer;
+      color: var(--brand);
+      font-weight: 700;
+      font-size: 0.82rem;
+    }
+
+    pre {
+      margin: 8px 0 0;
+      max-height: 220px;
+      overflow: auto;
+      background: #fff8f8;
+      border: 1px solid #ecd7d9;
+      border-radius: 8px;
+      padding: 8px;
+      font-size: 0.72rem;
+    }
+
+    .empty {
+      background: var(--surface);
+      border: 1px dashed #d4b8b9;
+      border-radius: 10px;
+      padding: 24px;
+      color: var(--muted);
+      text-align: center;
+      grid-column: 1 / -1;
+    }
   </style>
 </head>
 <body>
-  <h1>Barcodes / QR Codes</h1>
-  <p>Scan these from ScannerScreen. Canonical format is ORDERID-ITEMID.</p>
+  <h1>Code Explorer</h1>
+  <p class="subtitle">Scan these codes from ScannerScreen. You can switch data mode, search records, and toggle between QR and Code128 barcode rendering.</p>
+
   <div class="controls">
     <label>
       Mode:
@@ -36,67 +264,278 @@
         <option value="local">Local only</option>
       </select>
     </label>
-    <button id="reloadBtn">Reload</button>
+
+    <label>
+      Code Type:
+      <select id="codeTypeSelect">
+        <option value="qr">QR</option>
+        <option value="barcode">Barcode (Code128)</option>
+      </select>
+    </label>
+
+    <label>
+      Search:
+      <input id="searchInput" placeholder="Product, order, SKU, barcode, stage..." />
+    </label>
+
+    <div class="actions">
+      <button id="clearSearchBtn" type="button">Clear</button>
+      <button id="reloadBtn" type="button">Reload</button>
+    </div>
   </div>
+
   <div class="meta" id="meta"></div>
   <div class="grid" id="grid"></div>
+
   <script>
     const modeSelect = document.getElementById('modeSelect');
     const sourceSelect = document.getElementById('sourceSelect');
+    const codeTypeSelect = document.getElementById('codeTypeSelect');
+    const searchInput = document.getElementById('searchInput');
+    const clearSearchBtn = document.getElementById('clearSearchBtn');
     const reloadBtn = document.getElementById('reloadBtn');
     const meta = document.getElementById('meta');
+    const grid = document.getElementById('grid');
 
-    const renderItems = (items, source, mode) => {
-      const grid = document.getElementById('grid');
+    let allItems = [];
+    let currentSource = 'unknown';
+    let currentMode = modeSelect.value;
+
+    const getDisplayValue = (value, fallback = '-') => {
+      if (value === null || value === undefined) return fallback;
+      const text = String(value).trim();
+      return text || fallback;
+    };
+
+    const buildSearchBlob = (item) => {
+      const legacy = Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes.join(' ') : '';
+      const fields = [
+        item.id,
+        item.orderId,
+        item.orderNumber,
+        item.productName,
+        item.currentStage,
+        item.barcode,
+        item.sku,
+        item.size,
+        item.priority,
+        item.customer,
+        item.customerPhone,
+        item.customerEmail,
+        item.orderStatus,
+        item.orderPaymentType,
+        item.shippingMethod,
+        legacy,
+      ];
+      return fields
+        .filter((entry) => entry !== null && entry !== undefined)
+        .map((entry) => String(entry).toLowerCase())
+        .join(' ');
+    };
+
+    const filteredItems = () => {
+      const query = String(searchInput.value || '').trim().toLowerCase();
+      if (!query) return allItems;
+      return allItems.filter((item) => buildSearchBlob(item).includes(query));
+    };
+
+    const appendRow = (container, key, value) => {
+      const text = getDisplayValue(value, '');
+      if (!text) return;
+
+      const row = document.createElement('div');
+      row.className = 'row';
+
+      const keySpan = document.createElement('span');
+      keySpan.className = 'key';
+      keySpan.textContent = key;
+
+      const valueSpan = document.createElement('span');
+      valueSpan.className = 'value';
+      valueSpan.textContent = text;
+
+      row.appendChild(keySpan);
+      row.appendChild(valueSpan);
+      container.appendChild(row);
+    };
+
+    const renderCode = (container, codeValue, codeType) => {
+      const barcodeValue = String(codeValue || '').trim();
+      container.innerHTML = '';
+
+      if (!barcodeValue) {
+        container.textContent = 'Missing barcode value';
+        return;
+      }
+
+      if (codeType === 'barcode') {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        container.appendChild(svg);
+        try {
+          JsBarcode(svg, barcodeValue, {
+            format: 'CODE128',
+            width: 1.8,
+            height: 64,
+            displayValue: true,
+            fontSize: 12,
+            margin: 6,
+          });
+        } catch {
+          container.textContent = `Could not render barcode for: ${barcodeValue}`;
+        }
+        return;
+      }
+
+      try {
+        new QRCode(container, {
+          text: barcodeValue,
+          width: 132,
+          height: 132,
+          colorDark: '#000000',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.H,
+        });
+      } catch {
+        container.textContent = `Could not render QR for: ${barcodeValue}`;
+      }
+    };
+
+    const renderCards = () => {
+      const items = filteredItems();
+      const codeType = codeTypeSelect.value;
+
+      meta.textContent = `Source: ${currentSource} | Mode: ${currentMode} | Showing: ${items.length} / ${allItems.length} | Code: ${codeType.toUpperCase()}`;
       grid.innerHTML = '';
 
-      meta.textContent = `Source: ${source} | Mode: ${mode} | Count: ${items.length}`;
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'empty';
+        empty.textContent = 'No items match your search.';
+        grid.appendChild(empty);
+        return;
+      }
 
-      items.forEach(item => {
-        const qrId = `qr-${item.id}`;
-        const legacy = Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : [];
-        const card = document.createElement('div');
+      items.forEach((item) => {
+        const card = document.createElement('article');
         card.className = 'card';
-        card.innerHTML = `
-          <strong>${item.productName}</strong>
-          <small class="code">${item.barcode}</small>
-          ${legacy.length ? `<div class="legacy">Legacy: ${legacy.join(', ')}</div>` : ''}
-          <div class="stage">${item.currentStage}</div>
-          <div class="qr" id="${qrId}"></div>
-        `;
+
+        const imageUrl = String(item.productImage || '').trim();
+        if (imageUrl) {
+          const img = document.createElement('img');
+          img.className = 'image';
+          img.src = imageUrl;
+          img.alt = getDisplayValue(item.productName, 'Item');
+          card.appendChild(img);
+        }
+
+        const title = document.createElement('h3');
+        title.className = 'title';
+        title.textContent = getDisplayValue(item.productName, 'Unnamed Item');
+        card.appendChild(title);
+
+        const idRow = document.createElement('div');
+        idRow.className = 'idRow';
+        idRow.textContent = `Item: ${getDisplayValue(item.id)} | Order: ${getDisplayValue(item.orderId)}`;
+        card.appendChild(idRow);
+
+        const badgeRow = document.createElement('div');
+        badgeRow.className = 'badgeRow';
+
+        const stageBadge = document.createElement('span');
+        stageBadge.className = 'badge stage';
+        stageBadge.textContent = getDisplayValue(item.currentStage, 'unknown');
+
+        const priorityBadge = document.createElement('span');
+        priorityBadge.className = 'badge priority';
+        priorityBadge.textContent = getDisplayValue(item.priority, 'medium');
+
+        badgeRow.appendChild(stageBadge);
+        badgeRow.appendChild(priorityBadge);
+        card.appendChild(badgeRow);
+
+        const codeLabel = document.createElement('div');
+        codeLabel.className = 'code';
+        codeLabel.textContent = getDisplayValue(item.barcode, 'No barcode');
+        card.appendChild(codeLabel);
+
+        const codeCanvas = document.createElement('div');
+        codeCanvas.className = 'codeCanvas';
+        card.appendChild(codeCanvas);
+        renderCode(codeCanvas, item.barcode, codeType);
+
+        if (Array.isArray(item.legacyBarcodes) && item.legacyBarcodes.length > 0) {
+          const legacy = document.createElement('div');
+          legacy.className = 'legacy';
+          legacy.textContent = `Legacy: ${item.legacyBarcodes.join(', ')}`;
+          card.appendChild(legacy);
+        }
+
+        const details = document.createElement('div');
+        details.className = 'details';
+        appendRow(details, 'SKU', item.sku);
+        appendRow(details, 'Size', item.size);
+        appendRow(details, 'Quantity', item.quantity);
+        appendRow(details, 'Customer', item.customer);
+        appendRow(details, 'Phone', item.customerPhone);
+        appendRow(details, 'Email', item.customerEmail);
+        appendRow(details, 'Order Status', item.orderStatus);
+        appendRow(details, 'Payment', item.orderPaymentType);
+        appendRow(details, 'Order Value', item.orderValue ? `INR ${item.orderValue}` : '');
+        appendRow(details, 'Shipping', item.shippingMethod);
+        appendRow(details, 'Address', item.address);
+        appendRow(details, 'Pincode', item.pincode);
+        appendRow(details, 'Due Date', item.dueDate);
+        appendRow(details, 'Created', item.createdAt);
+        appendRow(details, 'Assigned Worker', item.assignedWorkerName);
+        appendRow(details, 'Inventory', item.inventoryAvailable ? 'Yes' : 'No');
+        appendRow(details, 'Inventory Source', item.inventorySource);
+        appendRow(details, 'Handwork Required', item.handworkRequired ? 'Yes' : 'No');
+        appendRow(details, 'Bundle', item.bundleLabel);
+        card.appendChild(details);
+
+        const full = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Full details (JSON)';
+        const pre = document.createElement('pre');
+        pre.textContent = JSON.stringify(item, null, 2);
+        full.appendChild(summary);
+        full.appendChild(pre);
+        card.appendChild(full);
+
         grid.appendChild(card);
-        setTimeout(() => {
-          new QRCode(document.getElementById(qrId), {
-            text: item.barcode,
-            width: 128,
-            height: 128,
-            colorDark : "#000000",
-            colorLight : "#ffffff",
-            correctLevel : QRCode.CorrectLevel.H
-          });
-        }, 20);
       });
     };
 
     const loadData = () => {
-      const mode = modeSelect.value;
+      currentMode = modeSelect.value;
       const source = sourceSelect.value;
-      const url = `/qrs/data?mode=${encodeURIComponent(mode)}&source=${encodeURIComponent(source)}`;
+      const url = `/qrs/data?mode=${encodeURIComponent(currentMode)}&source=${encodeURIComponent(source)}`;
 
       fetch(url)
         .then(r => r.json())
         .then(payload => {
-          const items = Array.isArray(payload.items) ? payload.items : [];
-          renderItems(items, payload.source || source, payload.mode || mode);
+          allItems = Array.isArray(payload.items) ? payload.items : [];
+          currentSource = payload.source || source;
+          currentMode = payload.mode || currentMode;
+          renderCards();
         })
         .catch(() => {
+          allItems = [];
           meta.textContent = 'Could not load QR data.';
+          grid.innerHTML = '';
         });
     };
 
+    searchInput.addEventListener('input', renderCards);
+    codeTypeSelect.addEventListener('change', renderCards);
+    clearSearchBtn.addEventListener('click', () => {
+      searchInput.value = '';
+      renderCards();
+    });
     reloadBtn.addEventListener('click', loadData);
     modeSelect.addEventListener('change', loadData);
     sourceSelect.addEventListener('change', loadData);
+
     loadData();
   </script>
 </body>

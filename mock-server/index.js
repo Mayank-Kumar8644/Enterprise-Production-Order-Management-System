@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
+require('dotenv').config({ path: path.join(__dirname, '..', 'app', '.env') });
 
 const app = express();
 app.use(cors());
@@ -285,6 +286,8 @@ const getSupabaseClient = () => {
   return supabaseClient;
 };
 
+const getSupabaseStateIdForMode = (mode) => (mode === 'shopify' ? SUPABASE_SHOPIFY_CACHE_ID : SUPABASE_FACTORY_STATE_ID);
+
 const snapshotFactoryState = () => ({
   users: cloneDeep(users),
   inventory: cloneDeep(inventory),
@@ -546,7 +549,7 @@ const normalizeShopifyOrder = (order) => ({
   name: order.name,
   email: order.email,
   financialStatus: order.displayFinancialStatus,
-  fulfillmentStatus: order.displayFulfillmentStatus,
+    billingAddress: order.billingAddress || null,
   createdAt: order.createdAt,
   updatedAt: order.updatedAt,
   totalPrice: order.totalPriceSet?.shopMoney || null,
@@ -658,17 +661,16 @@ const ORDERS_QUERY = `#graphql
           country
           phone
         }
-        lineItems(first: 5) {
-          nodes {
-            title
-            quantity
-            sku
-            variantTitle
+          billingAddress {
+            name
+            phone
+            address1
+            address2
+            city
+            province
+            zip
+            country
           }
-        }
-      }
-      pageInfo {
-        hasNextPage
         hasPreviousPage
       }
     }
@@ -764,23 +766,60 @@ const persistShopifyModeStateIfNeeded = async (modeState) => {
 
 const normalizeForResponse = (entity) => entity ? normalizeItem(entity) : entity;
 
+const toQrDisplayItem = (normalizedItem, order) => {
+  const productImages = Array.isArray(normalizedItem.productImages)
+    ? normalizedItem.productImages.filter((entry) => typeof entry === 'string' && String(entry).trim())
+    : [];
+  const productImage = typeof normalizedItem.productImage === 'string' && normalizedItem.productImage.trim()
+    ? normalizedItem.productImage.trim()
+    : (productImages[0] || null);
+
+  return {
+    id: normalizedItem.id,
+    orderId: normalizedItem.orderId,
+    orderNumber: normalizedItem.orderNumber,
+    productName: normalizedItem.productName,
+    currentStage: normalizedItem.currentStage,
+    barcode: normalizedItem.barcode,
+    legacyBarcodes: normalizedItem.legacyBarcodes || [],
+    sku: normalizedItem.sku || '',
+    size: normalizedItem.size || '',
+    quantity: Number(normalizedItem.quantity || 1) || 1,
+    priority: normalizedItem.priority || 'medium',
+    handworkRequired: !!normalizedItem.handworkRequired,
+    inventoryAvailable: !!normalizedItem.inventoryAvailable,
+    inventorySource: normalizedItem.inventorySource || null,
+    assignedWorkerId: normalizedItem.assignedWorkerId || null,
+    assignedWorkerName: normalizedItem.assignedWorkerName || null,
+    customer: normalizedItem.customer || order?.customer || '',
+    customerPhone: normalizedItem.customerPhone || order?.phone || '',
+    customerEmail: normalizedItem.customerEmail || order?.customerEmail || '',
+    dueDate: normalizedItem.dueDate || order?.dueDate || '',
+    createdAt: normalizedItem.createdAt || order?.createdAt || '',
+    bundleIndex: normalizedItem.bundleIndex || null,
+    bundleCount: normalizedItem.bundleCount || null,
+    bundleLabel: normalizedItem.bundleLabel || null,
+    orderStatus: normalizedItem.orderStatus || order?.status || '',
+    orderPaymentType: normalizedItem.orderPaymentType || order?.paymentType || '',
+    orderValue: Number(order?.orderValue || 0) || 0,
+    shippingMethod: order?.shippingMethod || '',
+    address: order?.address || '',
+    pincode: order?.pincode || '',
+    productImage,
+    productImages,
+  };
+};
+
 const toQrItem = (item) => {
   const normalized = normalizeItem(item);
-  return {
-    id: normalized.id,
-    orderId: normalized.orderId,
-    orderNumber: normalized.orderNumber,
-    productName: normalized.productName,
-    currentStage: normalized.currentStage,
-    barcode: normalized.barcode,
-    legacyBarcodes: normalized.legacyBarcodes || [],
-  };
+  const order = getOrderForItem(item);
+  return toQrDisplayItem(normalized, order);
 };
 
 const loadSupabaseQrItems = async (mode = 'factory') => {
   const client = getSupabaseClient();
   if (!client) return null;
-  const stateId = mode === 'factory' ? SUPABASE_FACTORY_STATE_ID : mode;
+  const stateId = getSupabaseStateIdForMode(mode);
 
   const { data, error } = await client
     .from(SUPABASE_STATE_TABLE)
@@ -793,11 +832,17 @@ const loadSupabaseQrItems = async (mode = 'factory') => {
   }
 
   const payload = data?.payload || null;
-  if (!payload || !Array.isArray(payload.items)) {
+  const statePayload = isValidStatePayload(payload)
+    ? payload
+    : (isValidStatePayload(payload?.payload) ? payload.payload : null);
+
+  if (!statePayload) {
     return [];
   }
 
-  return payload.items.map((item) => toQrItem(item));
+  return statePayload.items.map((item) =>
+    toQrItemForState(item, statePayload.orders, statePayload.items)
+  );
 };
 
 const resolveDataMode = (req) => {
@@ -819,7 +864,7 @@ const loadModeStateFromSupabase = async (mode) => {
   const client = getSupabaseClient();
   if (!client) return null;
 
-  const stateId = mode === 'factory' ? SUPABASE_FACTORY_STATE_ID : mode;
+  const stateId = getSupabaseStateIdForMode(mode);
   const { data, error } = await client
     .from(SUPABASE_STATE_TABLE)
     .select('payload')
@@ -838,7 +883,7 @@ const persistModeStateToSupabase = async (mode, payload) => {
   if (!client) return false;
   if (!isValidStatePayload(payload)) return false;
 
-  const stateId = mode === 'factory' ? SUPABASE_FACTORY_STATE_ID : mode;
+  const stateId = getSupabaseStateIdForMode(mode);
   const { error } = await client
     .from(SUPABASE_STATE_TABLE)
     .upsert(
@@ -974,15 +1019,8 @@ const normalizeOrderForState = (order, orderCollection, itemCollection) => ({
 
 const toQrItemForState = (item, orderCollection, itemCollection) => {
   const normalized = normalizeItemForState(item, orderCollection, itemCollection);
-  return {
-    id: normalized.id,
-    orderId: normalized.orderId,
-    orderNumber: normalized.orderNumber,
-    productName: normalized.productName,
-    currentStage: normalized.currentStage,
-    barcode: normalized.barcode,
-    legacyBarcodes: normalized.legacyBarcodes || [],
-  };
+  const order = getOrderForItemInCollection(item, orderCollection);
+  return toQrDisplayItem(normalized, order);
 };
 
 // ============================================================

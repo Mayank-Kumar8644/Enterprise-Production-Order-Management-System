@@ -1,13 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-
-interface User {
-  id: number;
-  phone: string;
-  role: 'admin' | 'manager' | 'tailor' | 'cutting' | 'handwork' | 'qc' | 'packing';
-  name: string;
-}
+import type { User } from '../types';
 
 interface AuthState {
   user: User | null;
@@ -33,7 +27,9 @@ export const useAuthStore = create<AuthState>()(
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({ user: state.user, token: state.token }),
       onRehydrateStorage: () => (state) => {
-        state?.setHasHydrated(true);
+        setTimeout(() => {
+          state?.setHasHydrated(true);
+        }, 0);
       },
     }
   )

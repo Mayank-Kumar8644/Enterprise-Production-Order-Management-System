@@ -1,0 +1,28 @@
+{
+  "users": [
+    { "id": 1, "phone": "8791998458", "role": "manager", "name": "Yash Verma", "employeeId": "MGR-001" },
+    { "id": 2, "phone": "9876543210", "role": "tailor", "name": "Rajan Kumar", "employeeId": "TLR-001" },
+    { "id": 3, "phone": "1112223333", "role": "admin", "name": "Priya Sharma", "employeeId": "ADM-001" },
+    { "id": 4, "phone": "4445556666", "role": "cutting", "name": "Anwar Sheikh", "employeeId": "CUT-001" },
+    { "id": 5, "phone": "7778889999", "role": "qc", "name": "Deepa Nair", "employeeId": "QC-001" },
+    { "id": 6, "phone": "1231231234", "role": "packing", "name": "Suresh Yadav", "employeeId": "PCK-001" },
+    { "id": 7, "phone": "9990001111", "role": "handwork", "name": "Fatima Shaikh", "employeeId": "HND-001" }
+  ],
+  "inventory": [
+    { "id": "INV-001", "sku": "BLZ-NAV-M", "size": "M", "quantity": 2, "source": "rto", "warehouseLocation": "A-12" },
+    { "id": "INV-002", "sku": "SHRT-WHT-L", "size": "L", "quantity": 1, "source": "exchange", "warehouseLocation": "B-04" },
+    { "id": "INV-003", "sku": "KRT-EMB-XL", "size": "XL", "quantity": 3, "source": "readyStock", "warehouseLocation": "C-07" }
+  ],
+  "sampleBarcodes": ["BC001", "BC002", "BC003", "BC004", "BC005", "BC012", "BC017", "BC021", "BC022"],
+  "sampleOrders": [
+    { "orderNumber": "#2401", "status": "inManufacturing", "paymentType": "prepaid", "priority": "high" },
+    { "orderNumber": "#2407", "status": "pendingConfirmation", "paymentType": "cod", "priority": "medium" },
+    { "orderNumber": "#2398", "status": "delivered", "paymentType": "prepaid", "priority": "medium" }
+  ],
+  "workflowNotes": [
+    "Scan item barcode before stage actions for workers.",
+    "Admins and managers can inspect and override where the UI allows it.",
+    "QC rejection requires a rejection reason.",
+    "Inventory decision is available before confirmation for managers/admins."
+  ]
+}

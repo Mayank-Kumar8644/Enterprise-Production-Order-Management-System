@@ -3,15 +3,15 @@ import type { FabricInventory, InventoryMatch, ManufacturingItem, Order, User } 
 export const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80';
 
 export const seedUsers: User[] = [
-  { id: 1, phone: '8791998458', role: 'manager', name: 'Yash Verma', employeeId: 'MGR-001' },
-  { id: 2, phone: '9876543210', role: 'tailor', name: 'Rajan Kumar', employeeId: 'TLR-001' },
-  { id: 3, phone: '7088431165', role: 'admin', name: 'Priya Sharma', employeeId: 'ADM-001' },
-  { id: 4, phone: '4445556666', role: 'cutting', name: 'Anwar Sheikh', employeeId: 'CUT-001' },
-  { id: 5, phone: '7778889999', role: 'qc', name: 'Deepa Nair', employeeId: 'QC-001' },
-  { id: 6, phone: '1231231234', role: 'packing', name: 'Suresh Yadav', employeeId: 'PCK-001' },
-  { id: 7, phone: '9990001111', role: 'handwork', name: 'Fatima Shaikh', employeeId: 'HND-001' },
-  { id: 8, phone: '8881112222', role: 'tailor', name: 'Mohan Das', employeeId: 'TLR-002' },
-  { id: 9, phone: '7772223333', role: 'cutting', name: 'Ramesh Gupta', employeeId: 'CUT-002' },
+  { id: 1, phone: '8791998458', email: 'yash@indubindu.app', role: 'manager', name: 'Yash Verma', employeeId: 'MGR-001' },
+  { id: 2, phone: '9876543210', email: 'rajan@indubindu.app', role: 'tailor', name: 'Rajan Kumar', employeeId: 'TLR-001' },
+  { id: 3, phone: '7088431165', email: 'priya@indubindu.app', role: 'admin', name: 'Priya Sharma', employeeId: 'ADM-001' },
+  { id: 4, phone: '4445556666', email: 'anwar@indubindu.app', role: 'cutting', name: 'Anwar Sheikh', employeeId: 'CUT-001' },
+  { id: 5, phone: '7778889999', email: 'deepa@indubindu.app', role: 'qc', name: 'Deepa Nair', employeeId: 'QC-001' },
+  { id: 6, phone: '1231231234', email: 'suresh@indubindu.app', role: 'packing', name: 'Suresh Yadav', employeeId: 'PCK-001' },
+  { id: 7, phone: '9990001111', email: 'fatima@indubindu.app', role: 'handwork', name: 'Fatima Shaikh', employeeId: 'HND-001' },
+  { id: 8, phone: '8881112222', email: 'mohan@indubindu.app', role: 'tailor', name: 'Mohan Das', employeeId: 'TLR-002' },
+  { id: 9, phone: '7772223333', email: 'ramesh@indubindu.app', role: 'cutting', name: 'Ramesh Gupta', employeeId: 'CUT-002' },
 ];
 
 export const seedInventory: InventoryMatch[] = [

@@ -1,0 +1,793 @@
+# React Native Android App Execution Plan
+
+## 1. Basis of This Plan
+
+This plan is derived from `/home/yash/Downloads/Indochino.pdf`.
+
+The PDF defines the full system:
+- Admin web portal
+- Inventory management
+- Shopify integration
+- Shipping integration
+- Factory workflow interface
+- Barcode-based manufacturing tracking
+
+This document narrows that into the **React Native Android app scope** only.
+
+## 2. Mobile Scope to Build
+
+The Android app should cover the factory-side operational flow from the PDF:
+- Role-based login and access
+- Manufacturing item queues
+- Barcode/QR scanning
+- Item-level production flow tracking
+- Cutting stage actions
+- Tailoring stage actions
+- Handwork stage actions
+- QC stage actions
+- Packing/ready-for-shipping handoff visibility
+- Inventory availability decision at production start
+- **Admin Interface:** High-level oversight and bottleneck management within the app.
+- Basic profile/logout/session handling
+
+The Android app should **not** own:
+- Shopify webhook ingestion
+- Full master inventory administration UI (web-first)
+- Full order management web workflows
+- Database design and backend hosting
+
+Those belong to the backend/web system being handled separately.
+
+## 3. Important PDF Constraints
+
+These are the requirements that the app architecture must not violate:
+
+1. Every approved order item becomes a separate manufacturing task.
+2. Barcode/QR must identify and move each item through stages.
+3. Workflow stages are:
+   - Cutting
+   - Tailoring
+   - Handwork (optional)
+   - QC
+   - Press/Packing
+   - Ready for Shipping
+4. Inventory check happens before production.
+5. If inventory is used:
+   - deduct quantity
+   - mark item ready
+   - send directly to QC
+   - skip cutting and stitching
+6. QC can approve or reject.
+7. Rejected items go to tailor rework queue.
+8. Order becomes ready to ship only when all items are ready.
+9. Access must be role-based.
+
+## 4. Naming Note
+
+The PDF title and internal brand naming are inconsistent:
+- File title mentions `Indochino`
+- System overview mentions `InduBindu`
+
+Implementation decision:
+- Do **not** hardcode the company name in app logic.
+- Keep branding configurable through app constants or remote config later.
+- Use neutral naming in code such as `brand`, `company`, `appName`.
+
+## 5. Recommended Delivery Strategy
+
+Your instinct about starting from generated UI is valid, but only if done in a controlled way.
+
+Recommended rule:
+- Use **Google Stitch** or any UI generator only for **visual exploration and static screen shells**.
+- Do **not** let generated code become the final architecture.
+- Build the real app as a clean React Native project, then port the approved UI screen-by-screen into reusable components.
+
+Why:
+- If generated code becomes the base app, later business logic integration becomes messy.
+- If the UI is first finalized as a static shell, you avoid redesign churn.
+- This gives you a stable visual reference while keeping code maintainable.
+
+**Google Stitch Export Note:**
+Stitch exports to HTML/React (Web) by default. For React Native, use the "Export to Google AI Studio" workflow to convert the generated HTML to React Native components using standard primitives (`View`, `Text`, `TouchableOpacity`). Consider using **NativeWind** to maintain styling consistency if the Stitch design uses Tailwind.
+
+Best workflow:
+1. Design all screens in one pass.
+2. Freeze visual direction.
+3. Export or copy generated UI only as a reference layer.
+4. Rebuild each screen inside the real project using your own folder structure and state flow.
+
+## 6. Suggested Build Stages
+
+![[flow1.png]]
+
+## 7. Product Breakdown for the Android App
+
+### 7.1 Roles to Support in Mobile
+
+From the PDF:
+- **Admin (High-level monitoring and bottleneck overrides)**
+- Manufacturing Manager
+- Cutting Master
+- Tailor
+- Handwork Team
+- QC Team
+- Packing Team
+
+Recommendation:
+- Build mobile primarily for factory roles.
+- **Admin** interface is now required in-app for real-time monitoring of floor activity and stage overrides.
+- Customer support should remain web-first.
+
+### 7.2 Core Mobile Modules
+
+1. Authentication and role routing
+2. Manufacturing queue module
+3. Item details module
+4. Barcode scan module
+5. Inventory decision module
+6. Cutting module
+7. Tailoring module
+8. Handwork module
+9. QC module
+10. Packing module
+11. **Admin/Oversight Dashboard**
+12. Notifications or alerts module
+13. Settings/session module
+
+## 8. Technical Architecture for React Native
+
+## 8.1 React Native Stack
+
+Recommended stack:
+- **React Native** (CLI for full native control or Expo for speed)
+- **TypeScript**
+- **React Navigation** for app navigation
+- **Zustand** for global UI state
+- **TanStack Query (React Query)** for server state/API caching
+- **Axios** for API client
+- **React Native Vision Camera** for performance barcode/QR scanning
+- **React Native Keychain** or **MMKV** for secure storage
+- **NativeWind** (optional) for Tailwind styling compatible with Google Stitch exports
+
+Why this stack:
+- Standard React ecosystem for mobile
+- Strong TypeScript integration
+- Excellent server state management via React Query
+- Scalable and maintainable for AI-assisted development
+
+## 8.2 Project Structure
+
+Recommended structure:
+
+```text
+src/
+  api/
+    hooks/ (React Query hooks)
+    services/ (Axios instances/calls)
+  components/ (Shared UI components)
+    common/
+    forms/
+    layout/
+  constants/
+  features/
+    auth/
+      components/
+      hooks/
+      screens/
+    admin/
+    dashboard/
+    manufacturing/
+    inventory/
+    cutting/
+    tailoring/
+    handwork/
+    qc/
+    packing/
+  navigation/
+  store/ (Zustand stores)
+  theme/
+  types/ (Shared TS interfaces)
+  utils/
+```
+
+This structure is important because AI tools can work cleanly module-by-module without damaging unrelated files.
+
+## 8.3 State Strategy
+
+Use one pattern consistently:
+- **React Query** for server-side data (fetching, caching, mutations)
+- **Zustand** for global UI state (auth token, user role, theme)
+- **Local State (useState)** for simple UI toggles
+- UI components only render state and trigger actions
+
+Do not mix:
+- business logic inside components
+- raw API calls inside button handlers
+- random shared mutable globals
+
+## 9. Backend Contracts You Need From Seniors
+
+Before heavy coding starts, get these fixed.
+
+## 9.1 Authentication
+
+Need:
+- login endpoint
+- token refresh strategy
+- role in response
+- user profile response
+
+## 9.2 Manufacturing Item APIs
+
+Need:
+- list items by role/stage
+- filter by status
+- search by order ID, SKU, barcode
+- get item details
+- scan barcode and fetch item
+- transition item to next stage
+- assign item to self or worker
+- record stage start time
+- record stage completion time
+
+## 9.3 Inventory Decision APIs
+
+Need:
+- check if SKU + size inventory exists
+- list matching inventory pieces
+- choose `use_inventory`
+- choose `produce_new`
+
+## 9.4 QC APIs
+
+Need:
+- approve item
+- reject item
+- attach rejection reason
+- send item back to rework queue
+
+## 9.5 Packing APIs
+
+Need:
+- list orders/items ready for packing
+- confirm packing completed
+- show shipping readiness state
+- show AWB/label info if backend generates it
+
+## 9.6 Required Data Fields Per Manufacturing Item
+
+The app should expect these fields from backend:
+- manufacturing item id
+- order id
+- order number
+- item id
+- product name
+- product image
+- SKU
+- size
+- quantity
+- barcode value
+- current stage
+- next stage
+- stage flags
+- handwork required flag
+- inventory available flag
+- inventory source
+- assigned worker
+- timestamps for each stage
+- QC status
+- rejection reason
+- order readiness summary
+
+## 10. Data Model Design
+
+Create these shared TypeScript interfaces early:
+- `User`
+- `UserRole`
+- `OrderSummary`
+- `ManufacturingItem`
+- `ManufacturingStage`
+- `InventoryMatch`
+- `StageTimeline`
+- `QcDecision`
+- `PackingSummary`
+- `ApiFailure`
+
+Key enums:
+- `pendingConfirmation`
+- `confirmed`
+- `inManufacturing`
+- `readyForCutting`
+- `readyForStitching`
+- `readyForHandwork`
+- `readyForQc`
+- `readyForPackaging`
+- `readyForShipping`
+- `shipped`
+- `delivered`
+- `cancelled`
+- `rework`
+
+## 11. Core Flow Model
+
+![[flow2.png]]
+
+## 12. Screen-by-Screen Plan
+
+## 12.1 Splash and Session Restore
+
+Purpose:
+- Check token
+- Load user
+- Route by role
+
+Tasks:
+- branded splash
+- token read from storage
+- `/me` call
+- role-based navigation
+- expired session fallback to login
+
+## 12.2 Login Screen
+
+Fields:
+- phone/email/employee ID depending on backend
+- password or OTP
+
+Tasks:
+- validation (Zod/React Hook Form)
+- loading state
+- error state
+- secure token storage
+
+## 12.3 Role Home Dashboard
+
+Each role sees:
+- active task counts
+- pending queue count
+- in-progress items
+- shortcuts to scan and queue
+
+Role-specific home cards:
+- **Admin**: Overall factory floor metrics, bottleneck alerts, active operator counts.
+- Manufacturing Manager: inventory review, unassigned items, queue status.
+- Cutting Master: waiting for cutting, in-progress, completed today.
+- Tailor: assigned items, rework items, completed today.
+- Handwork: waiting items, completed today.
+- QC: pending approval, rejected today, approved today.
+- Packing: ready for packaging, packed today.
+
+## 12.4 Scan Screen
+
+Purpose:
+- scan barcode/QR
+- fetch manufacturing item
+- show current stage and next actions
+
+Tasks:
+- camera permission handling
+- scan overlay UI
+- duplicate scan debounce
+- manual barcode input fallback
+- loading/error states
+
+## 12.5 Manufacturing Item Detail Screen
+
+Must show:
+- product image
+- product name
+- order id/order number
+- SKU
+- size
+- barcode
+- current stage
+- next stage
+- assigned worker
+- timeline/status chips
+
+Actions vary by role and state.
+
+## 12.6 Inventory Decision Screen
+
+Used by Manufacturing Manager before production.
+
+Must show:
+- whether matching SKU + size inventory exists
+- source of inventory
+- quantity available
+
+Actions:
+- use inventory piece
+- ignore inventory and produce new
+
+## 12.7 Cutting Queue and Detail
+
+Queue screen:
+- waiting items
+- search/filter
+- sort by urgency/date
+
+Detail actions:
+- assign cutter
+- mark started
+- mark completed
+
+## 12.8 Tailoring Queue and Detail
+
+Queue:
+- ready for stitching
+- rework queue
+- assigned to me
+
+Detail actions:
+- assign to self
+- start stitching
+- complete stitching
+
+Must record:
+- tailor name
+- start time
+- completion time
+
+## 12.9 Handwork Queue and Detail
+
+Only show items where `handworkRequired = true`.
+
+Actions:
+- start handwork
+- complete handwork
+
+## 12.10 QC Queue and Detail
+
+QC item view must show:
+- product image
+- order details
+- size
+- previous stage info
+
+Actions:
+- approve
+- reject
+- mandatory rejection reason
+
+Reject path:
+- send to tailor rework queue
+
+## 12.11 Packing Queue and Detail
+
+Show:
+- orders/items ready for packaging
+- readiness summary of all items
+
+Actions:
+- mark packed
+- confirm ready for shipping
+- view shipping metadata if provided by backend
+
+## 12.12 Admin Dashboard
+
+Dedicated interface for Admins to monitor the entire floor.
+
+Must show:
+- Total throughput metrics.
+- Bottleneck identification (e.g., items stuck in QC for > 24 hours).
+- Ability to reassign items from one worker to another in case of absenteeism.
+- Live floor activity feed.
+
+## 12.13 Profile and Session
+
+Show:
+- user name
+- role
+- logout
+- app version
+- optional environment switch for staging/prod
+
+## 13. Detailed Implementation Order
+
+This is the order you should actually build.
+
+## Phase 0. Requirement Freeze
+
+Output:
+- single scope note
+- confirmed mobile roles (including Admin)
+- confirmed API list
+- confirmed field naming
+
+Micro tasks:
+1. Read PDF fully once.
+2. Extract only mobile-relevant features.
+3. Write all unclear areas as dependency questions for seniors.
+4. Confirm auth method.
+5. Confirm barcode format: QR, Code128, or both.
+
+Definition of done:
+- no major ambiguity remains around mobile role scope
+
+## Phase 1. UI Exploration and Freeze
+
+Output:
+- approved screen inventory
+- basic design system
+- static navigation flow
+
+Micro tasks:
+1. List all screens before opening **Google Stitch**.
+2. Design entire app flow in low fidelity first.
+3. Move to higher fidelity only after screen list is stable.
+4. Export screenshots/code (via AI Studio for React Native conversion).
+5. Freeze:
+   - colors
+   - typography
+   - spacing
+   - icons
+   - status badge system
+
+## Phase 2. React Native App Bootstrap
+
+Output:
+- working app shell
+- navigation
+- theme
+- environment config
+
+Micro tasks:
+1. Create clean React Native project.
+2. Add dependencies (React Navigation, React Query, Zustand, etc.).
+3. Set up app theme and typography.
+4. Set up route tree.
+5. Set up environment config.
+6. Create folder structure.
+7. Create shared components:
+   - Scaffold
+   - AppBar
+   - LoadingState
+   - StatusChip
+
+Definition of done:
+- app runs with mocked role dashboards
+
+## Phase 3. Auth and Role Routing
+
+Output:
+- login works
+- session persists
+- role-based landing works
+
+Micro tasks:
+1. Build auth interfaces.
+2. Build auth service (Axios).
+3. Add secure storage for tokens.
+4. Add login form validation.
+5. Add role router logic.
+
+Definition of done:
+- user lands on correct dashboard after login and app restart
+
+## Phase 4. Shared Domain Layer
+
+Output:
+- stable TypeScript types
+- stage enums
+- API contracts
+
+Micro tasks:
+1. Build TS interfaces.
+2. Define stage transition map.
+3. Create service interfaces and hooks.
+
+Definition of done:
+- all feature modules use same shared types
+
+## Phase 5. Barcode Foundation
+
+Output:
+- scanner works
+- barcode fetch flow works
+
+Micro tasks:
+1. Add camera permission flow.
+2. Add scan screen with **Vision Camera**.
+3. Debounce scan results.
+4. Fetch item by barcode.
+5. Route to item detail screen.
+
+Definition of done:
+- scanning an item opens correct item details
+
+## Phase 6. Manufacturing Queue Core
+
+Output:
+- queue listing by role/stage
+- filters and search
+
+Micro tasks:
+1. Build queue components (FlatList).
+2. Implement filters and search.
+3. Build pull-to-refresh logic.
+
+Definition of done:
+- each role can see only relevant items
+
+## Phase 7. Inventory Decision Logic
+
+Output:
+- pre-production decision path works
+
+Micro tasks:
+1. Build inventory API integration.
+2. Show matched inventory pieces.
+3. Handle `use inventory` vs `produce new`.
+
+## Phase 8. Cutting Module
+## Phase 9. Tailoring Module
+## Phase 10. Handwork Module
+## Phase 11. QC Module
+## Phase 12. Packing Module
+## Phase 13. Admin Dashboard & Oversight
+
+Output:
+- real-time oversight screens for admins.
+
+Micro tasks:
+1. Build factory throughput metrics screen.
+2. Implement bottleneck alerts.
+3. Add reassignment tool for admins.
+
+## Phase 14. Hardening and Polish
+
+Output:
+- production-ready app behavior
+
+Micro tasks:
+1. Handle loading, empty, and retry states everywhere.
+2. Add toast/snackbar feedback for stage transitions.
+3. Verify Android permissions.
+4. Test on target devices.
+
+Definition of done:
+- app is stable under real operator usage
+
+## 14. Stage Transition Matrix
+
+Use this as a hard reference while coding.
+
+| Current State | Action | Next State |
+|---|---|---|
+| Approved item | Use inventory | Ready for QC |
+| Approved item | Produce new | Ready for Cutting |
+| Ready for Cutting | Cutting complete | Ready for Stitching |
+| Ready for Stitching | Stitching complete and handwork required | Ready for Handwork |
+| Ready for Stitching | Stitching complete and no handwork | Ready for QC |
+| Ready for Handwork | Handwork complete | Ready for QC |
+| Ready for QC | QC approve | Ready for Packaging |
+| Ready for QC | QC reject | Rework Queue |
+| Rework Queue | Stitching complete again | Ready for QC or Handwork |
+| Ready for Packaging | Packing complete | Ready for Shipping |
+
+## 15. Recommended API-First Mocking Workflow
+
+To keep AI coding fast and controlled:
+
+1. Create TypeScript interfaces first.
+2. Implement mock services before real backend is ready.
+3. Build screens against mock data.
+4. Lock UI and flows.
+5. Swap services to real API later.
+
+## 16. Vibe-Coding Workflow That Will Actually Work
+
+This is the practical workflow to avoid chaos.
+
+## 16.1 Rule for AI Tools
+
+One AI prompt = one narrow task.
+
+Good task examples:
+- "Create TypeScript interface for ManufacturingItem from this JSON."
+- "Build React Native queue tile component for manufacturing items."
+- "Add QC detail screen with approve/reject buttons using Zustand state."
+
+## 16.2 Branching Strategy
+
+Use short feature branches.
+
+## 16.3 Prompting Strategy
+
+For each feature, give AI:
+- the exact file path to edit
+- existing architecture pattern (React Query + Zustand)
+- expected input/output
+- acceptance criteria
+
+## 16.4 Merge Discipline
+
+After AI generates code:
+1. run ESLint/TypeScript check
+2. test screen manually
+3. check architecture consistency
+4. only then move to next prompt
+
+## 17. Daily Execution Workflow
+
+## 17.1 Start of Day
+
+1. Pick one module only.
+2. Define exact output.
+
+## 17.2 During Coding
+
+1. Create/update types first.
+2. Create mock data.
+3. Build hooks/store.
+4. Build screen UI.
+5. Connect actions.
+
+## 18. Testing Checklist
+
+### Auth
+### Scanner
+### Inventory
+### Cutting/Tailoring/Handwork
+### QC
+### Admin Dashboard
+- valid metrics
+- reassignment logic works
+### Packing
+
+## 19. Risks and Controls
+
+### Risk 1: Mixing order-level and item-level logic
+### Risk 2: UI generated code (Google Stitch) becomes unmaintainable
+Control:
+- Treat generated code as reference or "throwaway" shell; rebuild using native primitives.
+### Risk 3: Backend contracts keep changing
+### Risk 4: Barcode flow breaks
+### Risk 5: Rework loop becomes confusing
+
+## 20. What to Finish First
+
+1. Auth
+2. Role routing
+3. Scanner
+4. Manufacturing item detail
+5. Cutting
+6. Tailoring
+7. QC
+8. **Admin Dashboard**
+9. Packing
+10. Handwork
+
+## 21. What to Ask Seniors Immediately
+
+1. Final auth method?
+2. Exact barcode value to scan?
+3. Does rework go directly to tailor?
+4. Is packing done per item or per order?
+5. Final brand name to use?
+
+## 22. Definition of Done for the Android App
+
+The app is ready when all factory flows and **Admin oversight** are functional, tested, and stable on target devices.
+
+## 23. Suggested Milestone Sequence
+
+### Milestone 1: Scope & UI Freeze
+### Milestone 2: Project Bootstrap & Auth
+### Milestone 3: Scanner & Item Detail
+### Milestone 4: Production Flows
+### Milestone 5: QC & Admin Dashboard
+### Milestone 6: Packing & Final Polish
+
+## 24. Final Recommendation
+
+Build this app as a **workflow engine UI** for factory operators and admins.
+
+The most important engineering principle for this project is:
+- **everything revolves around the manufacturing item and its stage transitions**
+
+If you want, the next step after this plan should be:
+- creating the actual React Native project skeleton
+- creating the screen inventory
+- drafting the API contract document for the seniors
