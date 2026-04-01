@@ -207,8 +207,11 @@ function OverviewTab({ payload }: { payload: DashboardPayload }) {
   );
 }
 
+import React from "react";
+
 function OrdersTab({ payload, search, onRefresh, user }: { payload: DashboardPayload, search: string, onRefresh: () => void, user: SessionUser }) {
   const [tab, setTab] = useState<"cod" | "prepaid" | "all">("cod");
+  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
 
   const handleAction = async (orderId: string, action: string, updates: any = {}) => {
     if (!confirm(`Are you sure you want to ${action} this order?`)) return;
@@ -223,6 +226,18 @@ function OrdersTab({ payload, search, onRefresh, user }: { payload: DashboardPay
   const handleEditAddress = (order: OrderRow) => {
     const newAddress = prompt("Edit Address", order.address || "");
     if (newAddress && newAddress !== order.address) handleAction(order.id, "update", { address: newAddress });
+  };
+
+  const handleUpdateItemNote = async (itemId: string, currentNote: string) => {
+    const newNote = prompt("Update Item Note", currentNote || "");
+    if (newNote !== null && newNote !== currentNote) {
+      try {
+        await apiPatch(`/api/items/${itemId}`, { itemNotes: newNote });
+        onRefresh();
+      } catch (err: any) {
+        alert(err.message || "Failed to update item note");
+      }
+    }
   };
 
   const base = tab === "cod" ? payload.codPendingOrders : tab === "prepaid" ? payload.prepaidPendingOrders : payload.allOrders;
@@ -249,8 +264,11 @@ function OrdersTab({ payload, search, onRefresh, user }: { payload: DashboardPay
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {filtered.map(o => (
-              <tr key={o.id} className="hover:bg-slate-50 transition">
+            {filtered.map(o => {
+              const isExpanded = expandedOrderId === o.id;
+              return (
+              <React.Fragment key={o.id}>
+              <tr className="hover:bg-slate-50 transition">
                 <td className="px-6 py-4">
                   <span className="font-bold text-indigo-600 mb-1 block">#{o.orderNumber}</span>
                   <span className="font-medium text-slate-900 block">{o.customer}</span>
@@ -275,16 +293,42 @@ function OrdersTab({ payload, search, onRefresh, user }: { payload: DashboardPay
                   )}
                   {tab === "prepaid" && o.status === "pendingConfirmation" && (
                     <>
-                      <button onClick={() => handleAction(o.id, "verify-size")} className="bg-emerald-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-emerald-700">Verify Size & Approve</button>
+                      <button onClick={() => handleAction(o.id, "verify-size")} className="bg-emerald-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-emerald-700">Verify Size</button>
+                      <button onClick={() => handleAction(o.id, "confirm")} className="bg-indigo-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-indigo-700">Send to Manufacturing</button>
                       <button onClick={() => handleAction(o.id, "cancel")} className="bg-red-50 text-red-600 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-red-100">Cancel</button>
                     </>
                   )}
-                  {tab === "all" && (
-                    <button className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-slate-200">View Details</button>
-                  )}
+                  <button onClick={() => setExpandedOrderId(isExpanded ? null : o.id)} className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-slate-200">{isExpanded ? "Hide Details" : "View Details"}</button>
                 </td>
               </tr>
-            ))}
+              {isExpanded && (
+                <tr className="bg-slate-50 border-b border-slate-200">
+                  <td colSpan={4} className="px-8 py-6">
+                    <div className="text-sm text-slate-700 max-w-3xl">
+                      <div className="mb-4">
+                        <span className="font-semibold text-slate-900 block mb-1">Order Notes:</span>
+                        <p className="text-slate-600 italic">{o.orderNotes || "No notes for this order."}</p>
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-900 block mb-2">Items inside Order:</span>
+                        <ul className="space-y-3">
+                          {o.items.map(item => (
+                            <li key={item.id} className="bg-white p-4 rounded border border-slate-200 shadow-sm flex justify-between items-start">
+                              <div>
+                                <p className="font-medium text-slate-900">{item.productName} <span className="text-xs text-slate-500 ml-2">SKU: {item.sku} | Size: {item.size}</span></p>
+                                <p className="text-xs text-slate-600 mt-1"><span className="font-semibold">Current Note:</span> <span className="italic">{item.itemNotes || "None"}</span></p>
+                              </div>
+                              <button onClick={() => handleUpdateItemNote(item.id, item.itemNotes || "")} className="text-xs text-indigo-600 hover:text-indigo-800 font-medium">Add/Edit Note</button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              )}
+              </React.Fragment>
+            )})}
             {filtered.length === 0 && (
               <tr><td colSpan={4} className="px-6 py-8 text-center text-slate-500">No orders found.</td></tr>
             )}
