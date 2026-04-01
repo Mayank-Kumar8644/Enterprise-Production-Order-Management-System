@@ -22,6 +22,7 @@ const corsHeaders = {
 const shopifyApiVersion = Deno.env.get('SHOPIFY_API_VERSION')?.trim() || '2026-01';
 const shopDomain = normalizeDomain(Deno.env.get('SHOPIFY_SHOP_DOMAIN'));
 const accessToken = Deno.env.get('SHOPIFY_ADMIN_ACCESS_TOKEN')?.trim() || '';
+const includeCustomerDetailsByDefault = String(Deno.env.get('SHOPIFY_INCLUDE_CUSTOMER_DETAILS') || '').trim() === '1';
 
 function normalizeDomain(value: string | undefined) {
   return String(value || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -31,6 +32,15 @@ function parsePreviewLimit(value: string | null, fallback: number) {
   const nextValue = Number.parseInt(value || '', 10);
   if (!Number.isFinite(nextValue) || nextValue <= 0) return fallback;
   return Math.min(nextValue, 25);
+}
+
+function parseBoolean(value: string | null, fallback: boolean) {
+  if (value == null) return fallback;
+  const normalized = String(value).trim().toLowerCase();
+  if (!normalized) return fallback;
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
+  return fallback;
 }
 
 function normalizeImageUrl(value: unknown): string | null {
@@ -398,6 +408,7 @@ Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 5);
   const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5);
+  const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
 
   try {
     const [shopResult, productsResult] = await Promise.all([
@@ -407,16 +418,21 @@ Deno.serve(async (req: Request) => {
 
     let ordersResult;
     let restricted = false;
-    try {
-      ordersResult = await shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst });
-    } catch (error) {
-      const details = (error as any)?.details || [];
-      const accessDenied = Array.isArray(details)
-        && details.some((entry: any) => String(entry?.extensions?.code || '').toUpperCase() === 'ACCESS_DENIED');
-      if (!accessDenied) {
-        throw error;
-      }
+    if (includeCustomerDetails) {
+      try {
+        ordersResult = await shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst });
+      } catch (error) {
+        const details = (error as any)?.details || [];
+        const accessDenied = Array.isArray(details)
+          && details.some((entry: any) => String(entry?.extensions?.code || '').toUpperCase() === 'ACCESS_DENIED');
+        if (!accessDenied) {
+          throw error;
+        }
 
+        restricted = true;
+        ordersResult = await shopifyGraphQL(ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+      }
+    } else {
       restricted = true;
       ordersResult = await shopifyGraphQL(ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
     }
@@ -429,6 +445,7 @@ Deno.serve(async (req: Request) => {
       products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
       orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
       restricted,
+      includeCustomerDetails,
       pageInfo: {
         products: productsResult.data.products?.pageInfo || null,
         orders: ordersResult.data.orders?.pageInfo || null,

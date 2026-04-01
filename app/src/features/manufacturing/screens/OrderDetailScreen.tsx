@@ -10,6 +10,7 @@ import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS } from '../../../theme';
 import type { Order, ManufacturingItem, InventoryMatch } from '../../../types';
+import { prefetchItemsMedia } from '../../../utils/imageCache';
 
 export const OrderDetailScreen = () => {
   const navigation = useNavigation<any>();
@@ -40,6 +41,7 @@ export const OrderDetailScreen = () => {
     try {
       const res = await apiClient.get<Order>(`/orders/${orderId}`);
       setOrder(res.data);
+      void prefetchItemsMedia(res.data.items || []);
       const inventoryEntries = await Promise.all((res.data.items || []).map(async (item) => {
         const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
         return [item.id, invRes.data || []] as const;

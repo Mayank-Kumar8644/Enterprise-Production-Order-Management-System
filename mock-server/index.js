@@ -21,7 +21,7 @@ app.use(express.json({
 let users = [
   { id: 1,  phone: '8791998458', role: 'manager',  name: 'Yash Verma',       employeeId: 'MGR-001' },
   { id: 2,  phone: '9876543210', role: 'tailor',   name: 'Rajan Kumar',      employeeId: 'TLR-001' },
-  { id: 3,  phone: '1112223333', role: 'admin',    name: 'Priya Sharma',     employeeId: 'ADM-001' },
+  { id: 3,  phone: '9034775740', role: 'admin',    name: 'Diwanshu Yadav',   employeeId: 'ADM-001' },
   { id: 4,  phone: '4445556666', role: 'cutting',  name: 'Anwar Sheikh',     employeeId: 'CUT-001' },
   { id: 5,  phone: '7778889999', role: 'qc',       name: 'Deepa Nair',       employeeId: 'QC-001'  },
   { id: 6,  phone: '1231231234', role: 'packing',  name: 'Suresh Yadav',     employeeId: 'PCK-001' },

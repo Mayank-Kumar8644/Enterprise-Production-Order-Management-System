@@ -5,7 +5,7 @@ export const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523
 export const seedUsers: User[] = [
   { id: 1, phone: '8791998458', email: 'yash@indubindu.app', role: 'manager', name: 'Yash Verma', employeeId: 'MGR-001' },
   { id: 2, phone: '9876543210', email: 'rajan@indubindu.app', role: 'tailor', name: 'Rajan Kumar', employeeId: 'TLR-001' },
-  { id: 3, phone: '7088431165', email: 'priya@indubindu.app', role: 'admin', name: 'Priya Sharma', employeeId: 'ADM-001' },
+  { id: 3, phone: '9034775740', email: 'gemini4agi@gmail.com', role: 'admin', name: 'Diwanshu Yadav', employeeId: 'ADM-001' },
   { id: 4, phone: '4445556666', email: 'anwar@indubindu.app', role: 'cutting', name: 'Anwar Sheikh', employeeId: 'CUT-001' },
   { id: 5, phone: '7778889999', email: 'deepa@indubindu.app', role: 'qc', name: 'Deepa Nair', employeeId: 'QC-001' },
   { id: 6, phone: '1231231234', email: 'suresh@indubindu.app', role: 'packing', name: 'Suresh Yadav', employeeId: 'PCK-001' },

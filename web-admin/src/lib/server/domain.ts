@@ -1,0 +1,173 @@
+export type UserRole =
+  | 'admin'
+  | 'manager'
+  | 'manufacturing_manager'
+  | 'customer_support'
+  | 'cutting'
+  | 'tailor'
+  | 'handwork'
+  | 'qc'
+  | 'packing';
+
+export type PaymentType = 'cod' | 'prepaid';
+
+export type OrderStatus =
+  | 'pendingConfirmation'
+  | 'confirmed'
+  | 'inManufacturing'
+  | 'readyForShipping'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export type WorkflowStage =
+  | 'pendingConfirmation'
+  | 'confirmed'
+  | 'readyForCutting'
+  | 'inCutting'
+  | 'readyForStitching'
+  | 'inStitching'
+  | 'readyForHandwork'
+  | 'inHandwork'
+  | 'readyForQc'
+  | 'rework'
+  | 'readyForPackaging'
+  | 'inPackaging'
+  | 'readyForShipping'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
+
+export type Priority = 'urgent' | 'high' | 'medium' | 'low';
+
+export type StageTimelineEntry = {
+  stage: WorkflowStage;
+  startedAt?: string;
+  completedAt?: string;
+  workerId?: number;
+  workerName?: string;
+};
+
+export type User = {
+  id: number;
+  name: string;
+  role: UserRole;
+  phone?: string;
+  email?: string;
+  employeeId?: string;
+  isActive?: boolean;
+};
+
+export type InventorySource = 'rto' | 'exchange' | 'cancelled' | 'readyStock' | 'shopify';
+
+export type ReadyInventory = {
+  id: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  source: InventorySource;
+  warehouseLocation?: string;
+};
+
+export type FabricInventory = {
+  id: string;
+  fabricName: string;
+  sku: string;
+  color: string;
+  stockMeters: number;
+  reservedMeters: number;
+  lowStockThreshold: number;
+  unit: 'meters';
+};
+
+export type QcDecision = {
+  approved: boolean;
+  rejectionReason?: string;
+  inspectedAt: string;
+  inspectorId?: number;
+};
+
+export type OrderItem = {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  productName: string;
+  productType?: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  productImage?: string;
+  variantId?: string;
+  barcode: string;
+  workflowStatus: WorkflowStage;
+  assignedCuttingMaster?: number;
+  assignedTailor?: number;
+  assignedWorkerId?: number;
+  assignedWorkerName?: string;
+  inventoryUsed?: boolean;
+  inventorySource?: InventorySource;
+  itemNotes?: string;
+  customer?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  dueDate: string;
+  createdAt: string;
+  currentStage?: WorkflowStage;
+  handworkRequired?: boolean;
+  priority?: Priority;
+  stageTimeline: StageTimelineEntry[];
+  qcDecision?: QcDecision;
+};
+
+export type Order = {
+  id: string;
+  shopifyOrderId?: string;
+  orderNumber: string;
+  customer: string;
+  phone?: string;
+  customerEmail?: string;
+  address?: string;
+  pincode?: string;
+  paymentType: PaymentType;
+  orderValue: number;
+  status: OrderStatus;
+  orderNotes?: string;
+  totalItems?: number;
+  createdAt: string;
+  updatedAt: string;
+  dueDate: string;
+  sizeVerified?: boolean;
+  shippingMethod?: string;
+  awbNumber?: string;
+};
+
+export type Notification = {
+  id: string;
+  title: string;
+  message: string;
+  level: 'info' | 'warning' | 'critical';
+  createdAt: string;
+};
+
+export type AppState = {
+  users: User[];
+  inventory: ReadyInventory[];
+  fabricInventory: FabricInventory[];
+  items: OrderItem[];
+  orders: Order[];
+  notifications: Notification[];
+  otps: Record<string, string>;
+};
+
+export type DashboardStats = {
+  totalOrders: number;
+  codPending: number;
+  prepaidPending: number;
+  inManufacturing: number;
+  readyToShip: number;
+  shipped: number;
+  delivered: number;
+  cancelled: number;
+  delayedOrders: number;
+  lowFabricAlerts: number;
+};

@@ -13,6 +13,7 @@ import { useScanStore } from '../../../store/useScanStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem, InventoryMatch, Worker, UserRole } from '../../../types';
 import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
+import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system'; // FIXED
 
@@ -151,6 +152,7 @@ export const ItemDetailScreen = () => {
       const nextItem = itemRes.data;
       setItem(nextItem);
       setWorkers(workerRes.data || []);
+      void prefetchItemMedia(nextItem);
 
       if (nextItem.inventoryAvailable && (user?.role === 'manager' || user?.role === 'admin')) {
         const invRes = await apiClient.get<InventoryMatch[]>(`/inventory?sku=${nextItem.sku}&size=${nextItem.size}`).catch(() => ({ data: [] }));

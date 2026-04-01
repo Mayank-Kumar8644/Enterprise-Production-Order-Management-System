@@ -1,4 +1,3 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AxiosError, type AxiosAdapter, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch, ManufacturingItem, Order, User, Worker } from '../types';
 import { DEFAULT_MEASUREMENT_IMAGE, seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
@@ -15,13 +14,14 @@ export type MockDatabase = {
   otps: Record<string, string>;
 };
 
-const FACTORY_STORAGE_KEY = 'indubindu.mock-db.v1';
-const SHOPIFY_STORAGE_KEY = 'indubindu.shopify-db.v1';
 const SUPABASE_STATE_TABLE = 'indubindu_app_state';
 const SUPABASE_FACTORY_STATE_ID = String(process.env.EXPO_PUBLIC_SUPABASE_FACTORY_STATE_ID || 'factory').trim() || 'factory';
 const SUPABASE_SHOPIFY_CACHE_ID = String(process.env.EXPO_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID || 'shopify-cache').trim() || 'shopify-cache';
+const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SUPABASE_CACHE_TTL_MS || 120_000));
 const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
 const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
+const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
+const SHOPIFY_ALLOW_LOCAL_MUTATIONS = String(process.env.EXPO_PUBLIC_SHOPIFY_ALLOW_LOCAL_MUTATIONS || '').trim() === '1';
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
   'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
@@ -51,6 +51,8 @@ const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
 
 let memoryDb: MockDatabase | null = null;
 let shopifyMemoryDb: MockDatabase | null = null;
+let memoryDbLoadedAt = 0;
+let shopifyMemoryDbLoadedAt = 0;
 let loadPromise: Promise<MockDatabase> | null = null;
 let shopifyLoadPromise: Promise<MockDatabase> | null = null;
 
@@ -70,13 +72,32 @@ const getMemoryDbForMode = (mode: DataMode) => (mode === 'shopify' ? shopifyMemo
 
 const getSupabaseStateIdForMode = (mode: DataMode) => (mode === 'shopify' ? SUPABASE_SHOPIFY_CACHE_ID : SUPABASE_FACTORY_STATE_ID);
 
+const getMemoryDbLoadedAt = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDbLoadedAt : memoryDbLoadedAt);
+
+const setMemoryDbLoadedAt = (mode: DataMode, loadedAt: number) => {
+  if (mode === 'shopify') {
+    shopifyMemoryDbLoadedAt = loadedAt;
+    return;
+  }
+
+  memoryDbLoadedAt = loadedAt;
+};
+
+const isMemoryCacheFresh = (mode: DataMode) => {
+  const loadedAt = getMemoryDbLoadedAt(mode);
+  if (!loadedAt) return false;
+  return Date.now() - loadedAt <= SUPABASE_CACHE_TTL_MS;
+};
+
 const setMemoryDbForMode = (mode: DataMode, db: MockDatabase | null) => {
   if (mode === 'shopify') {
     shopifyMemoryDb = db;
+    shopifyMemoryDbLoadedAt = db ? Date.now() : 0;
     return;
   }
 
   memoryDb = db;
+  memoryDbLoadedAt = db ? Date.now() : 0;
 };
 
 const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
@@ -110,26 +131,6 @@ const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
     throw error;
   }
 };
-
-const freshDb = (): MockDatabase => ({
-  users: clone(seedUsers),
-  inventory: clone(seedInventory),
-  fabricInventory: clone(seedFabricInventory),
-  items: clone(seedItems),
-  orders: clone(seedOrders),
-  notifications: [],
-  otps: {},
-});
-
-const freshShopifyDb = (): MockDatabase => ({
-  users: clone(seedUsers),
-  inventory: [],
-  fabricInventory: clone(seedFabricInventory),
-  items: [],
-  orders: [],
-  notifications: [],
-  otps: {},
-});
 
 const normalizeDb = (db: MockDatabase): MockDatabase => ({
   users: db.users || [],
@@ -392,29 +393,25 @@ const persist = async (mode: DataMode = 'factory') => {
   const db = mode === 'shopify' ? shopifyMemoryDb : memoryDb;
   if (!db) return;
 
-  const storageKey = mode === 'shopify' ? SHOPIFY_STORAGE_KEY : FACTORY_STORAGE_KEY;
+  setMemoryDbLoadedAt(mode, Date.now());
 
   if (isSupabaseConfigured()) {
     try {
       await persistRemoteDb(mode, db);
     } catch {
-      // fall back to local persistence if the remote store is unavailable
+      // keep in-memory state when remote persistence is temporarily unavailable
     }
   }
-
-  await AsyncStorage.setItem(storageKey, JSON.stringify(db));
 };
 
 const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => {
   const cachedDb = getMemoryDbForMode(mode);
-  if (cachedDb) return cachedDb;
+  if (cachedDb && isMemoryCacheFresh(mode)) return cachedDb;
 
   const cachePromise = mode === 'shopify' ? shopifyLoadPromise : loadPromise;
   if (cachePromise) return cachePromise;
 
   const nextLoadPromise = (async () => {
-    const storageKey = mode === 'shopify' ? SHOPIFY_STORAGE_KEY : FACTORY_STORAGE_KEY;
-
     if (isSupabaseConfigured()) {
       try {
         const remote = await loadRemoteDb(mode);
@@ -424,51 +421,45 @@ const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => 
           const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalized));
           setMemoryDbForMode(mode, standardized);
           await persistRemoteDb(mode, standardized);
-          await AsyncStorage.setItem(storageKey, JSON.stringify(standardized));
           return standardized;
         }
 
-        const seeded = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(mode === 'shopify' ? freshShopifyDb() : freshDb()));
-        setMemoryDbForMode(mode, seeded);
-        await persistRemoteDb(mode, seeded);
-        await AsyncStorage.setItem(storageKey, JSON.stringify(seeded));
-        return seeded;
+        throw new Error(`No cached ${mode} data available from Supabase.`);
       } catch {
-        // fall through to local storage if remote store isn't reachable
+        if (cachedDb) {
+          setMemoryDbLoadedAt(mode, Date.now());
+          return cachedDb;
+        }
       }
     }
 
-    const raw = await AsyncStorage.getItem(storageKey);
-    if (raw) {
-      try {
-        const base = normalizeDb(JSON.parse(raw) as MockDatabase);
-        const parsed = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(mode === 'factory' ? reconcileFactoryDb(base) : base));
-        setMemoryDbForMode(mode, parsed);
-        await persist(mode);
-        return parsed;
-      } catch {
-        // ignore parse issues and rebuild from seed data
-      }
+    if (cachedDb) {
+      setMemoryDbLoadedAt(mode, Date.now());
+      return cachedDb;
     }
 
-    const seeded = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(mode === 'shopify' ? freshShopifyDb() : freshDb()));
-    setMemoryDbForMode(mode, seeded);
-    await persist(mode);
-    return seeded;
+    throw new Error(`Unable to load ${mode} data from Supabase.`);
   })();
 
   if (mode === 'shopify') {
-    shopifyLoadPromise = nextLoadPromise;
+    shopifyLoadPromise = nextLoadPromise.finally(() => {
+      shopifyLoadPromise = null;
+    });
     return shopifyLoadPromise;
   }
 
-  loadPromise = nextLoadPromise;
+  loadPromise = nextLoadPromise.finally(() => {
+    loadPromise = null;
+  });
   return loadPromise;
 };
 
 export const resetMockDatabase = async () => {
-  memoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(freshDb()));
-  await persist('factory');
+  const remote = await loadRemoteDb('factory');
+  if (!remote) throw new Error('Unable to reset factory database from Supabase.');
+  const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(reconcileFactoryDb(normalizeDb(remote))));
+  setMemoryDbForMode('factory', standardized);
+  await persistRemoteDb('factory', standardized);
 };
 
 const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): Order['paymentType'] => {
@@ -492,7 +483,72 @@ const toDatePlusDays = (value: string, days: number) => {
 
 const isHttpUrl = (value: unknown) => /^https?:\/\//i.test(String(value || '').trim());
 
+const normalizeOrderToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+
+const normalizeOrderIdCandidate = (value: unknown) => {
+  const token = normalizeOrderToken(value);
+  if (!token) return '';
+  if (/^O-\d+$/.test(token)) return token;
+  if (/^#\d+$/.test(token)) return `O-${token.slice(1)}`;
+  if (/^\d+$/.test(token)) return `O-${token}`;
+  return token;
+};
+
+const normalizeOrderNumberCandidate = (value: unknown) => {
+  const token = normalizeOrderToken(value);
+  if (!token) return '';
+  return token.replace(/^#/, '');
+};
+
+const findFactoryOrderMatch = (factoryDb: MockDatabase | null, orderId: string, orderNumber: string) => {
+  if (!factoryDb) return undefined;
+
+  const idCandidates = new Set<string>([
+    normalizeOrderIdCandidate(orderId),
+    normalizeOrderIdCandidate(orderNumber),
+  ].filter(Boolean));
+  const numberCandidates = new Set<string>([
+    normalizeOrderNumberCandidate(orderId),
+    normalizeOrderNumberCandidate(orderNumber),
+  ].filter(Boolean));
+
+  return factoryDb.orders.find((order) => {
+    const normalizedOrderId = normalizeOrderIdCandidate(order.id);
+    const normalizedOrderNumber = normalizeOrderNumberCandidate(order.orderNumber);
+    return idCandidates.has(normalizedOrderId) || numberCandidates.has(normalizedOrderNumber);
+  });
+};
+
+const getFactoryCustomerPatch = (factoryDb: MockDatabase | null, orderId: string, orderNumber: string) => {
+  const matchedOrder = findFactoryOrderMatch(factoryDb, orderId, orderNumber);
+  if (!matchedOrder || !factoryDb) return null;
+
+  const orderItems = factoryDb.items.filter((item) => item.orderId === matchedOrder.id);
+  const primaryItem = orderItems[0];
+
+  return {
+    customer: String(matchedOrder.customer || primaryItem?.customer || '').trim() || undefined,
+    customerEmail: normalizeEmail(matchedOrder.customerEmail || primaryItem?.customerEmail) || undefined,
+    phone: String(matchedOrder.phone || primaryItem?.customerPhone || '').trim() || undefined,
+    address: String(matchedOrder.address || '').trim() || undefined,
+    pincode: String(matchedOrder.pincode || '').trim() || undefined,
+    shippingAddress1: String(matchedOrder.shippingAddress1 || '').trim() || undefined,
+    shippingAddress2: String(matchedOrder.shippingAddress2 || '').trim() || undefined,
+    shippingCity: String(matchedOrder.shippingCity || '').trim() || undefined,
+    shippingProvince: String(matchedOrder.shippingProvince || '').trim() || undefined,
+    shippingCountry: String(matchedOrder.shippingCountry || '').trim() || undefined,
+    shippingPostalCode: String(matchedOrder.shippingPostalCode || '').trim() || undefined,
+    itemCustomer: String(primaryItem?.customer || matchedOrder.customer || '').trim() || undefined,
+    itemCustomerPhone: String(primaryItem?.customerPhone || matchedOrder.phone || '').trim() || undefined,
+    itemCustomerEmail: normalizeEmail(primaryItem?.customerEmail || matchedOrder.customerEmail) || undefined,
+  };
+};
+
 const getShopifyCustomerName = (order: any, fallbackIndex: number) => {
+  if (!SHOPIFY_INCLUDE_CUSTOMER_DETAILS) {
+    return `Shopify Order ${fallbackIndex + 1}`;
+  }
+
   const candidate = String(
     order?.customer?.displayName ||
     order?.customer?.name ||
@@ -518,6 +574,10 @@ const getShopifyCustomerName = (order: any, fallbackIndex: number) => {
 };
 
 const getShopifyCustomerEmail = (order: any) => {
+  if (!SHOPIFY_INCLUDE_CUSTOMER_DETAILS) {
+    return undefined;
+  }
+
   const email = String(
     order?.customer?.email ||
     order?.shippingAddress?.email ||
@@ -529,6 +589,17 @@ const getShopifyCustomerEmail = (order: any) => {
 };
 
 const getShopifyShippingAddress = (order: any) => {
+  if (!SHOPIFY_INCLUDE_CUSTOMER_DETAILS) {
+    return {
+      shippingAddress1: undefined,
+      shippingAddress2: undefined,
+      shippingCity: undefined,
+      shippingProvince: undefined,
+      shippingCountry: undefined,
+      shippingPostalCode: undefined,
+    };
+  }
+
   const shipping = order?.shippingAddress || {};
   const billing = order?.billingAddress || {};
   const source = shipping.address1 || shipping.address2 || shipping.city || shipping.province || shipping.country || shipping.zip
@@ -622,7 +693,7 @@ const buildShopifySnapshotSignature = (db: MockDatabase) => JSON.stringify({
   })).sort((a, b) => String(a.id).localeCompare(String(b.id))),
 });
 
-const buildShopifySnapshotDb = (payload: any): MockDatabase => {
+const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): MockDatabase => {
   const products = Array.isArray(payload?.products) ? payload.products : [];
   const orders = Array.isArray(payload?.orders) ? payload.orders : [];
   const productImagesBySku = new Map<string, string[]>();
@@ -716,25 +787,42 @@ const buildShopifySnapshotDb = (payload: any): MockDatabase => {
     const lineItems = Array.isArray(order.lineItems) ? order.lineItems : [];
     const rawOrderId = String(order.id || `shopify-order-${index + 1}`).replace(/^gid:\/\/shopify\/Order\//, '');
     const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
+    const orderNumber = String(order.name || orderId);
     const createdAt = String(order.createdAt || todayKey()).slice(0, 10);
     const paymentType = mapShopifyFinancialStatusToPaymentType(order.financialStatus || order.displayFinancialStatus);
     const status = mapShopifyFulfillmentStatusToOrderStatus(order.fulfillmentStatus || order.displayFulfillmentStatus);
-    const customerName = getShopifyCustomerName(order, index);
-    const customerEmail = getShopifyCustomerEmail(order);
-    const shippingAddress = getShopifyShippingAddress(order);
-    const items = expandLineItems(rawOrderId, String(order.name || orderId), customerName, lineItems, createdAt, status).map(item => ({
+    const factoryPatch = getFactoryCustomerPatch(factoryDb, orderId, orderNumber);
+    const customerName = factoryPatch?.customer || getShopifyCustomerName(order, index);
+    const customerEmail = factoryPatch?.customerEmail || getShopifyCustomerEmail(order);
+    const shippingAddress = {
+      ...getShopifyShippingAddress(order),
+      ...(factoryPatch
+        ? {
+          shippingAddress1: factoryPatch.shippingAddress1,
+          shippingAddress2: factoryPatch.shippingAddress2,
+          shippingCity: factoryPatch.shippingCity,
+          shippingProvince: factoryPatch.shippingProvince,
+          shippingCountry: factoryPatch.shippingCountry,
+          shippingPostalCode: factoryPatch.shippingPostalCode,
+        }
+        : {}),
+    };
+    const shopifyCustomerPhone = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+      ? String(order.customer?.phone || order.shippingAddress?.phone || order.billingAddress?.phone || order.phone || '').trim()
+      : '';
+    const items = expandLineItems(rawOrderId, orderNumber, customerName, lineItems, createdAt, status).map(item => ({
       ...item,
-      customer: customerName,
-      customerPhone: String(order.customer?.phone || order.shippingAddress?.phone || order.billingAddress?.phone || order.phone || item.customerPhone || ''),
-      customerEmail,
+      customer: factoryPatch?.itemCustomer || customerName,
+      customerPhone: factoryPatch?.itemCustomerPhone || shopifyCustomerPhone || String(item.customerPhone || ''),
+      customerEmail: factoryPatch?.itemCustomerEmail || customerEmail,
     }));
 
     return {
       id: orderId,
-      orderNumber: String(order.name || orderId),
+      orderNumber,
       customer: customerName,
       customerEmail,
-      phone: String(order.customer?.phone || order.shippingAddress?.phone || order.billingAddress?.phone || order.phone || ''),
+      phone: factoryPatch?.phone || shopifyCustomerPhone || '',
       address: formatAddress(
         shippingAddress.shippingAddress1,
         shippingAddress.shippingAddress2,
@@ -743,14 +831,17 @@ const buildShopifySnapshotDb = (payload: any): MockDatabase => {
         shippingAddress.shippingPostalCode,
         shippingAddress.shippingCountry,
       ) || formatAddress(
-        order.billingAddress?.address1,
-        order.billingAddress?.address2,
-        order.billingAddress?.city,
-        order.billingAddress?.province,
-        order.billingAddress?.zip,
-        order.billingAddress?.country,
+        factoryPatch?.address,
+        factoryPatch?.pincode,
+      ) || formatAddress(
+        SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.billingAddress?.address1 : undefined,
+        SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.billingAddress?.address2 : undefined,
+        SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.billingAddress?.city : undefined,
+        SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.billingAddress?.province : undefined,
+        SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.billingAddress?.zip : undefined,
+        SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.billingAddress?.country : undefined,
       ),
-      pincode: String(shippingAddress.shippingPostalCode || order.shippingAddress?.zip || ''),
+      pincode: String(factoryPatch?.pincode || shippingAddress.shippingPostalCode || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? order.shippingAddress?.zip : '') || ''),
       ...shippingAddress,
       orderValue: Number(order.totalPriceSet?.shopMoney?.amount || 0),
       paymentType,
@@ -792,6 +883,7 @@ export const syncShopifyDatabase = async () => {
   const previewUrl = getShopifyPreviewUrl();
   if (previewUrl) {
     try {
+      const factoryDb = await loadDb('factory').catch(() => null);
       const syncUrl = new URL(previewUrl);
       if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '25');
       if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '25');
@@ -809,16 +901,17 @@ export const syncShopifyDatabase = async () => {
         throw new Error(preview?.message || 'Shopify preview endpoint returned an error');
       }
 
-      const incomingSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview)));
+      const incomingSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
       const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
       if (existingSnapshot && buildShopifySnapshotSignature(existingSnapshot) === buildShopifySnapshotSignature(incomingSnapshot)) {
-        shopifyMemoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
-        return shopifyMemoryDb;
+        const unchangedSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
+        setMemoryDbForMode('shopify', unchangedSnapshot);
+        return unchangedSnapshot;
       }
 
-      shopifyMemoryDb = incomingSnapshot;
+      setMemoryDbForMode('shopify', incomingSnapshot);
       await persist('shopify');
-      return shopifyMemoryDb;
+      return incomingSnapshot;
     } catch {
       // fall back to a local snapshot if the preview bridge is not available
     }
@@ -826,15 +919,12 @@ export const syncShopifyDatabase = async () => {
 
   try {
     const existingSnapshot = shopifyMemoryDb || await loadDb('shopify');
-    shopifyMemoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
-    return shopifyMemoryDb;
+    const normalizedExistingSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
+    setMemoryDbForMode('shopify', normalizedExistingSnapshot);
+    return normalizedExistingSnapshot;
   } catch {
-    // if loading snapshot fails, continue to deterministic fallback below
+    throw new Error('Unable to load Shopify data from Supabase cache.');
   }
-
-  shopifyMemoryDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(freshShopifyDb()));
-  await persist('shopify');
-  return shopifyMemoryDb;
 };
 
 export const refreshActiveDatabase = async () => {
@@ -1358,29 +1448,34 @@ const handleGet = (db: MockDatabase, pathname: string, url: URL, config: AxiosRe
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
-const handlePost = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
+const handlePost = async (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
   if (pathname === '/auth/request-otp') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
-    const user = db.users.find(entry => entry.phone.slice(-10) === clean);
+    const authDb = await loadDb('factory');
+    const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
     const otp = generateOtp();
-    db.otps[clean] = otp;
+    authDb.otps[clean] = otp;
+    await persist('factory');
     return createResponse(config, 200, { message: 'OTP sent', otp });
   }
   if (pathname === '/auth/verify-otp') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
     const otp = String(body.otp || '');
-    const user = db.users.find(entry => entry.phone.slice(-10) === clean);
+    const authDb = await loadDb('factory');
+    const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
-    if (db.otps[clean] !== otp && otp !== '123456') throw createError(config, 401, 'Invalid OTP.');
-    delete db.otps[clean];
+    if (authDb.otps[clean] !== otp && otp !== '123456') throw createError(config, 401, 'Invalid OTP.');
+    delete authDb.otps[clean];
+    await persist('factory');
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
   if (pathname === '/auth/firebase-login') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
-    const user = db.users.find(entry => entry.phone.slice(-10) === clean);
+    const authDb = await loadDb('factory');
+    const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
@@ -1388,10 +1483,9 @@ const handlePost = (db: MockDatabase, pathname: string, config: AxiosRequestConf
     const email = normalizeEmail(body.email);
     if (!email) throw createError(config, 400, 'Google account email is required.');
 
-    const user = db.users.find(entry => normalizeEmail(entry.email) === email);
+    const authDb = await loadDb('factory');
+    const user = authDb.users.find(entry => normalizeEmail(entry.email) === email);
     if (!user) throw createError(config, 404, 'Google account not registered in the factory system.');
-
-    user.email = email;
 
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
@@ -1487,16 +1581,24 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
   const url = parseUrl(config);
   const pathname = url.pathname.replace(/\/$/, '') || '/';
   const method = String(config.method || 'get').toLowerCase();
+  const isAuthRoute = pathname.startsWith('/auth/');
+  const isMutationMethod = method === 'post' || method === 'put' || method === 'delete';
 
   try {
+    if (mode === 'shopify' && isMutationMethod && !isAuthRoute && !SHOPIFY_ALLOW_LOCAL_MUTATIONS) {
+      throw createError(config, 409, 'Shopify mode is sync-only. Update orders in Shopify, then refresh to sync Supabase cache.');
+    }
+
     let response: AxiosResponse<any>;
     if (method === 'get') response = handleGet(db, pathname, url, config);
-    else if (method === 'post') response = handlePost(db, pathname, config);
+    else if (method === 'post') response = await handlePost(db, pathname, config);
     else if (method === 'delete') response = handleDelete(db, pathname, config);
     else if (method === 'put') response = handlePut(db, pathname, config);
     else throw createError(config, 405, `Unsupported method: ${method}`);
 
-    await persist(mode);
+    if (mode === 'factory') {
+      await persist(mode);
+    }
     return response;
   } catch (error) {
     if (error instanceof AxiosError) throw error;

@@ -11,6 +11,7 @@ import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, ROLE_LABELS } from '../../../theme';
 import type { FactoryStats, Order, Worker, InventoryMatch, ManufacturingItem, UserRole } from '../../../types';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
+import { prefetchItemsMedia, prefetchOrdersMedia } from '../../../utils/imageCache';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -110,6 +111,8 @@ export const AdminDashboard = () => {
       setInventory(iRes.data || []);
       setFabricInventory(fRes.data || []);
       setNotifications(nRes.data || []);
+      void prefetchOrdersMedia(oRes.data || []);
+      void prefetchItemsMedia(itRes.data || []);
     } catch (e: any) {
       // Non-blocking fetch
     } finally {

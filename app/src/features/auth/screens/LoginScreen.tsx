@@ -1,16 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ActivityIndicator,
-  Alert, KeyboardAvoidingView, Platform, StyleSheet, Switch,
+  View, Text, TextInput, TouchableOpacity, ActivityIndicator, Image,
+  Alert, KeyboardAvoidingView, Platform, StyleSheet,
   ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { apiClient } from '../../../api/client';
 import { useAuthStore } from '../../../store/useAuthStore';
-import { useDataModeStore } from '../../../store/useDataModeStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
-import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 
@@ -38,11 +36,9 @@ export const LoginScreen = () => {
   const [step, setStep] = useState<'choice' | 'phone' | 'otp'>('choice');
   const [loading, setLoading] = useState(false);
   const [loadingMessage, setLoadingMessage] = useState('');
-  const [dataModeLoading, setDataModeLoading] = useState(false);
   const otpInputRef = useRef<TextInput>(null);
 
   const { login } = useAuthStore();
-  const { mode: dataMode, setMode: setDataMode } = useDataModeStore();
 
   const otpDigits = useMemo(() => {
     const digits = otp.slice(0, 6).split('');
@@ -92,24 +88,6 @@ export const LoginScreen = () => {
     setOtp('');
     setConfirmation(null);
     setStep('phone');
-  };
-
-  const handleDataModeChange = async (enabled: boolean) => {
-    if (!enabled) {
-      setDataMode('factory');
-      return;
-    }
-
-    setDataModeLoading(true);
-    try {
-      setDataMode('shopify');
-      await refreshActiveDatabase();
-      Alert.alert('Snapshot loaded', 'Loaded the latest Supabase-backed Shopify snapshot.');
-    } catch (e: any) {
-      Alert.alert('Load failed', e?.message || 'Could not load the Supabase snapshot.');
-    } finally {
-      setDataModeLoading(false);
-    }
   };
 
   const handleRequestOtp = async () => {
@@ -327,29 +305,9 @@ export const LoginScreen = () => {
               )}
             </View>
 
-            {step !== 'choice' ? (
-              <View style={s.modeRow}>
-                <View>
-                  <Text style={s.modeLabel}>Data Source</Text>
-                  <Text style={s.modeHint}>
-                    {dataMode === 'factory'
-                      ? 'Current factory mock database'
-                      : 'Shopify snapshot stored separately'}
-                  </Text>
-                </View>
-                <Switch
-                  value={dataMode === 'shopify'}
-                  onValueChange={handleDataModeChange}
-                  disabled={dataModeLoading}
-                  trackColor={{ false: Colors.border, true: Colors.brandDim }}
-                  thumbColor={dataMode === 'shopify' ? Colors.brand : Colors.white}
-                />
-              </View>
-            ) : null}
-
             <View style={s.footer}>
               <Text style={s.footerText}>Version 2.4.1 (Factory Build)</Text>
-              <Text style={s.footerSub}>{dataMode === 'factory' ? 'Factory data active' : 'Shopify snapshot active'}</Text>
+              <Text style={s.footerSub}>Shopify data active</Text>
             </View>
 
             {loading ? (
@@ -370,12 +328,7 @@ export const LoginScreen = () => {
 
 const GoogleMark = () => (
   <View style={s.googleMark}>
-    <View style={s.googleMarkTop} />
-    <View style={s.googleMarkRight} />
-    <View style={s.googleMarkBottom} />
-    <View style={s.googleMarkLeft} />
-    <View style={s.googleMarkCenter} />
-    <View style={s.googleMarkBar} />
+    <Image source={require('../../../../assets/google.png')} style={s.googleLogo} resizeMode="contain" />
   </View>
 );
 
@@ -410,13 +363,8 @@ const s = StyleSheet.create({
   btnLoading:{ opacity: 0.7 },
   btnText:   { color: Colors.white, ...Typography.base, fontWeight: '800' },
   googlePrimaryBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: Colors.white, paddingVertical: 16, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, marginTop: 8 },
-  googleMark: { width: 28, height: 28, position: 'relative' },
-  googleMarkTop: { position: 'absolute', top: 0, left: 7, right: 7, height: 6, backgroundColor: '#EA4335', borderTopLeftRadius: 3, borderTopRightRadius: 3 },
-  googleMarkRight: { position: 'absolute', top: 7, right: 0, width: 6, height: 14, backgroundColor: '#4285F4', borderTopRightRadius: 3, borderBottomRightRadius: 3 },
-  googleMarkBottom: { position: 'absolute', bottom: 0, left: 7, right: 7, height: 6, backgroundColor: '#FBBC05', borderBottomLeftRadius: 3, borderBottomRightRadius: 3 },
-  googleMarkLeft: { position: 'absolute', top: 7, left: 0, width: 6, height: 14, backgroundColor: '#34A853', borderTopLeftRadius: 3, borderBottomLeftRadius: 3 },
-  googleMarkCenter: { position: 'absolute', top: 8, left: 8, width: 12, height: 12, borderRadius: 6, backgroundColor: Colors.white },
-  googleMarkBar: { position: 'absolute', top: 11, right: 0, width: 10, height: 4, backgroundColor: '#4285F4', borderTopLeftRadius: 2, borderBottomLeftRadius: 2 },
+  googleMark: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  googleLogo: { width: 24, height: 24 },
   googlePrimaryText: { color: Colors.textPrimary, ...Typography.base, fontWeight: '800' },
   otpPrimaryBtn: { backgroundColor: Colors.bg0, paddingVertical: 16, borderRadius: Radius.md, alignItems: 'center', borderWidth: 1, borderColor: Colors.border, marginTop: 14 },
   otpPrimaryText: { color: Colors.textPrimary, ...Typography.base, fontWeight: '800' },

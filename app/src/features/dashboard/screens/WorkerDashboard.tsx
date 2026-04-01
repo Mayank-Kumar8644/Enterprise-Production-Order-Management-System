@@ -11,6 +11,7 @@ import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem } from '../../../types';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
+import { prefetchItemsMedia } from '../../../utils/imageCache';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -65,6 +66,7 @@ export const WorkerDashboard = () => {
       });
       setAllItems(unique);
       setFiltered(unique);
+      void prefetchItemsMedia(unique);
       const workerRow = (workerRes.data || []).find((entry: any) => entry.id === user?.id);
       setMyEarnings(Number(workerRow?.earningsToday || 0));
     } catch (e) {

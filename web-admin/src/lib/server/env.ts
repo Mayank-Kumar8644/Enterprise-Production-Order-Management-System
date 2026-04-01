@@ -1,0 +1,66 @@
+export const BRAND_BG = '#f7e6e6';
+export const BRAND_FG = '#8c2131';
+
+export const SUPABASE_URL = String(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+export const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+export const SUPABASE_ANON_KEY = String(process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+
+export const SUPABASE_STATE_TABLE = String(process.env.SUPABASE_STATE_TABLE || 'indubindu_app_state').trim();
+export const FACTORY_STATE_ID = String(
+  process.env.SUPABASE_FACTORY_STATE_ID
+  || process.env.NEXT_PUBLIC_SUPABASE_FACTORY_STATE_ID
+  || 'factory'
+).trim();
+
+export const FIREBASE_SERVICE_ACCOUNT_JSON = String(
+  process.env.FIREBASE_SERVICE_ACCOUNT_JSON || ''
+).trim();
+
+export const FIREBASE_PROJECT_ID = String(
+  process.env.FIREBASE_PROJECT_ID || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || ''
+).trim();
+
+export const FIREBASE_CLIENT_EMAIL = String(process.env.FIREBASE_CLIENT_EMAIL || '').trim();
+
+export const FIREBASE_PRIVATE_KEY = String(process.env.FIREBASE_PRIVATE_KEY || '').trim();
+
+const toBool = (value: string | undefined, defaultValue: boolean) => {
+  if (value === undefined || value === '') return defaultValue;
+  return ['1', 'true', 'yes', 'on'].includes(String(value).trim().toLowerCase());
+};
+
+export const WEB_ADMIN_AUTH_REQUIRED = toBool(
+  process.env.WEB_ADMIN_AUTH_REQUIRED,
+  process.env.NODE_ENV === 'production'
+);
+
+export const WEB_ADMIN_ALLOW_DEV_ROLE_HEADER = toBool(
+  process.env.WEB_ADMIN_ALLOW_DEV_ROLE_HEADER,
+  process.env.NODE_ENV !== 'production'
+);
+
+export const WEB_ADMIN_DEFAULT_ROLE = String(
+  process.env.WEB_ADMIN_DEFAULT_ROLE || 'manager'
+).trim().toLowerCase();
+
+export const WEB_ADMIN_DEV_ROLE_HEADER = String(
+  process.env.WEB_ADMIN_DEV_ROLE_HEADER || 'x-indubindu-role'
+).trim().toLowerCase();
+
+export const WEB_ADMIN_API_KEY = String(process.env.WEB_ADMIN_API_KEY || '').trim();
+
+export const WEB_ADMIN_SESSION_SECRET = String(
+  process.env.WEB_ADMIN_SESSION_SECRET
+  || WEB_ADMIN_API_KEY
+  || SUPABASE_SERVICE_ROLE_KEY
+  || 'indubindu-web-admin-session-secret'
+).trim();
+
+export const WEB_ADMIN_SESSION_COOKIE_NAME = String(
+  process.env.WEB_ADMIN_SESSION_COOKIE_NAME || 'indubindu_web_session'
+).trim();
+
+export const WEB_ADMIN_SESSION_TTL_HOURS = Math.max(
+  1,
+  Number(process.env.WEB_ADMIN_SESSION_TTL_HOURS || 12)
+);

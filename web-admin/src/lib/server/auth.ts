@@ -1,0 +1,202 @@
+import { createClient, type User as SupabaseUser } from '@supabase/supabase-js';
+import type { NextResponse } from 'next/server';
+import type { UserRole } from './domain';
+import {
+  SUPABASE_ANON_KEY,
+  SUPABASE_SERVICE_ROLE_KEY,
+  SUPABASE_URL,
+  WEB_ADMIN_ALLOW_DEV_ROLE_HEADER,
+  WEB_ADMIN_API_KEY,
+  WEB_ADMIN_AUTH_REQUIRED,
+  WEB_ADMIN_DEFAULT_ROLE,
+  WEB_ADMIN_DEV_ROLE_HEADER,
+} from './env';
+import { fail } from './http';
+import { getSessionFromRequest } from './session';
+
+type AuthSource = 'supabase-token' | 'api-key' | 'session' | 'dev-header' | 'env-default';
+
+type Actor = {
+  userId: string;
+  email?: string;
+  role: UserRole;
+  source: AuthSource;
+};
+
+type AuthResult =
+  | { ok: true; actor: Actor }
+  | { ok: false; response: NextResponse };
+
+const ROLES: UserRole[] = [
+  'admin',
+  'manager',
+  'manufacturing_manager',
+  'customer_support',
+  'cutting',
+  'tailor',
+  'handwork',
+  'qc',
+  'packing',
+];
+
+const ROLE_SET = new Set(ROLES);
+
+const authClient = SUPABASE_URL && (SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY)
+  ? createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY, {
+    auth: { persistSession: false }
+  })
+  : null;
+
+function toRole(value: unknown): UserRole | null {
+  const token = String(value || '').trim().toLowerCase();
+  if (ROLE_SET.has(token as UserRole)) {
+    return token as UserRole;
+  }
+  return null;
+}
+
+function parseBearerToken(request: Request): string | null {
+  const header = String(request.headers.get('authorization') || '').trim();
+  if (!header) return null;
+
+  const [scheme, token] = header.split(/\s+/, 2);
+  if (scheme?.toLowerCase() !== 'bearer' || !token) return null;
+  return token;
+}
+
+function roleFromUser(user: SupabaseUser): UserRole | null {
+  return (
+    toRole(user.app_metadata?.role)
+    || toRole(user.user_metadata?.role)
+    || (Array.isArray(user.app_metadata?.roles) ? toRole(user.app_metadata.roles[0]) : null)
+    || (Array.isArray(user.user_metadata?.roles) ? toRole(user.user_metadata.roles[0]) : null)
+  );
+}
+
+function hasAnyRole(role: UserRole, allowedRoles: UserRole[]) {
+  return allowedRoles.includes(role);
+}
+
+function resolveDefaultRole(): UserRole {
+  return toRole(WEB_ADMIN_DEFAULT_ROLE) || 'manager';
+}
+
+export async function requireRoles(request: Request, allowedRoles: UserRole[]): Promise<AuthResult> {
+  if (!allowedRoles.length) {
+    return {
+      ok: false,
+      response: fail('Server route has no role policy configured.', 500),
+    };
+  }
+
+  const apiKey = String(request.headers.get('x-indubindu-api-key') || '').trim();
+  if (WEB_ADMIN_API_KEY && apiKey && apiKey === WEB_ADMIN_API_KEY) {
+    const role: UserRole = 'admin';
+    if (!hasAnyRole(role, allowedRoles)) {
+      return {
+        ok: false,
+        response: fail('Forbidden.', 403),
+      };
+    }
+
+    return {
+      ok: true,
+      actor: {
+        userId: 'api-key',
+        role,
+        source: 'api-key',
+      },
+    };
+  }
+
+  const sessionActor = getSessionFromRequest(request);
+  if (sessionActor) {
+    if (!hasAnyRole(sessionActor.role, allowedRoles)) {
+      return {
+        ok: false,
+        response: fail('Forbidden.', 403),
+      };
+    }
+
+    return {
+      ok: true,
+      actor: {
+        userId: sessionActor.userId,
+        email: sessionActor.email,
+        role: sessionActor.role,
+        source: 'session',
+      },
+    };
+  }
+
+  const token = parseBearerToken(request);
+  if (token) {
+    if (!authClient) {
+      return {
+        ok: false,
+        response: fail('Auth is not configured on the server.', 500),
+      };
+    }
+
+    const { data, error } = await authClient.auth.getUser(token);
+    if (error || !data.user) {
+      return {
+        ok: false,
+        response: fail('Unauthorized.', 401),
+      };
+    }
+
+    const role = roleFromUser(data.user);
+    if (!role) {
+      return {
+        ok: false,
+        response: fail('Role missing or unsupported for this user.', 403),
+      };
+    }
+
+    if (!hasAnyRole(role, allowedRoles)) {
+      return {
+        ok: false,
+        response: fail('Forbidden.', 403),
+      };
+    }
+
+    return {
+      ok: true,
+      actor: {
+        userId: data.user.id,
+        email: data.user.email || undefined,
+        role,
+        source: 'supabase-token',
+      },
+    };
+  }
+
+  if (!WEB_ADMIN_AUTH_REQUIRED) {
+    const headerRole = WEB_ADMIN_ALLOW_DEV_ROLE_HEADER
+      ? toRole(request.headers.get(WEB_ADMIN_DEV_ROLE_HEADER))
+      : null;
+    const role = headerRole || resolveDefaultRole();
+
+    if (!hasAnyRole(role, allowedRoles)) {
+      return {
+        ok: false,
+        response: fail('Forbidden for configured default role.', 403),
+      };
+    }
+
+    return {
+      ok: true,
+      actor: {
+        userId: 'env-default',
+        role,
+        source: headerRole ? 'dev-header' : 'env-default',
+      },
+    };
+  }
+
+  return {
+    ok: false,
+    response: fail('Unauthorized.', 401),
+  };
+}
