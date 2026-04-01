@@ -138,7 +138,7 @@ export default function DashboardClient() {
 
         <div className="flex-1 overflow-auto p-8">
           {activeTab === 'overview' && <OverviewTab payload={payload} />}
-          {activeTab === 'orders' && <OrdersTab orders={payload.allOrders} search={search} />}
+          {activeTab === 'orders' && <OrdersTab payload={payload} search={search} onRefresh={loadDashboard} user={user} />}
           {activeTab === 'manufacturing' && <ManufacturingTab orders={payload.allOrders} workers={payload.workers} />}
           {activeTab === 'inventory' && <InventoryTab fabrics={payload.fabricInventory} ready={payload.readyInventory} />}
           {activeTab === 'workers' && <WorkersTab workers={payload.workers} />}
@@ -207,41 +207,90 @@ function OverviewTab({ payload }: { payload: DashboardPayload }) {
   );
 }
 
-function OrdersTab({ orders, search }: { orders: OrderRow[], search: string }) {
-  const filtered = orders.filter(o => 
+function OrdersTab({ payload, search, onRefresh, user }: { payload: DashboardPayload, search: string, onRefresh: () => void, user: SessionUser }) {
+  const [tab, setTab] = useState<"cod" | "prepaid" | "all">("cod");
+
+  const handleAction = async (orderId: string, action: string, updates: any = {}) => {
+    if (!confirm(`Are you sure you want to ${action} this order?`)) return;
+    try {
+      await apiPatch(`/api/orders/${orderId}`, { action, ...updates });
+      onRefresh();
+    } catch (err: any) {
+      alert(err.message || "Action failed");
+    }
+  };
+  
+  const handleEditAddress = (order: OrderRow) => {
+    const newAddress = prompt("Edit Address", order.address || "");
+    if (newAddress && newAddress !== order.address) handleAction(order.id, "update", { address: newAddress });
+  };
+
+  const base = tab === "cod" ? payload.codPendingOrders : tab === "prepaid" ? payload.prepaidPendingOrders : payload.allOrders;
+  const filtered = base.filter(o => 
     o.orderNumber.toLowerCase().includes(search.toLowerCase()) || 
     o.customer.toLowerCase().includes(search.toLowerCase())
   );
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-      <table className="w-full text-left text-sm text-slate-600">
-        <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 uppercase font-semibold text-xs tracking-wider">
-          <tr>
-            <th className="px-6 py-4">Order</th>
-            <th className="px-6 py-4">Customer</th>
-            <th className="px-6 py-4">Amount</th>
-            <th className="px-6 py-4">Type</th>
-            <th className="px-6 py-4">Status</th>
-            <th className="px-6 py-4">Action</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100">
-          {filtered.map(o => (
-            <tr key={o.id} className="hover:bg-slate-50 transition">
-              <td className="px-6 py-4 font-medium text-indigo-600">#{o.orderNumber}</td>
-              <td className="px-6 py-4">{o.customer}<br/><span className="text-xs text-slate-400">{o.phone || 'No phone'}</span></td>
-              <td className="px-6 py-4 font-medium text-slate-900">₹{o.orderValue}</td>
-              <td className="px-6 py-4"><span className={`px-2 py-1 rounded-full text-xs font-medium ${o.paymentType === 'cod' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}`}>{o.paymentType.toUpperCase()}</span></td>
-              <td className="px-6 py-4"><span className="px-2 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">{o.status}</span></td>
-              <td className="px-6 py-4"><button className="text-indigo-600 hover:text-indigo-800 font-medium text-sm flex items-center gap-1">View <ChevronRight className="w-4 h-4"/></button></td>
+    <div className="space-y-4">
+      <div className="flex gap-2 border-b border-slate-200 pb-2">
+        <button onClick={() => setTab("cod")} className={`px-4 py-2 font-medium rounded-t-lg ${tab === "cod" ? "bg-indigo-50 border-b-2 border-indigo-600 text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>COD Pending ({payload.stats.codPending})</button>
+        <button onClick={() => setTab("prepaid")} className={`px-4 py-2 font-medium rounded-t-lg ${tab === "prepaid" ? "bg-indigo-50 border-b-2 border-indigo-600 text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>Prepaid Pending ({payload.stats.prepaidPending})</button>
+        <button onClick={() => setTab("all")} className={`px-4 py-2 font-medium rounded-t-lg ${tab === "all" ? "bg-indigo-50 border-b-2 border-indigo-600 text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>All Orders ({payload.stats.totalOrders})</button>
+      </div>
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <table className="w-full text-left text-sm text-slate-600">
+          <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 uppercase font-semibold text-xs tracking-wider">
+            <tr>
+              <th className="px-6 py-4">Order / Contact</th>
+              <th className="px-6 py-4">Items / Value</th>
+              <th className="px-6 py-4">Status</th>
+              <th className="px-6 py-4 text-right">Actions</th>
             </tr>
-          ))}
-          {filtered.length === 0 && (
-            <tr><td colSpan={6} className="px-6 py-8 text-center text-slate-500">No orders found matching "{search}"</td></tr>
-          )}
-        </tbody>
-      </table>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {filtered.map(o => (
+              <tr key={o.id} className="hover:bg-slate-50 transition">
+                <td className="px-6 py-4">
+                  <span className="font-bold text-indigo-600 mb-1 block">#{o.orderNumber}</span>
+                  <span className="font-medium text-slate-900 block">{o.customer}</span>
+                  <span className="text-xs text-slate-500 block">{o.phone || "No phone"}</span>
+                  {tab === "cod" && <button onClick={() => handleEditAddress(o)} className="text-xs text-blue-600 underline mt-1">Edit Address</button>}
+                </td>
+                <td className="px-6 py-4">
+                  <span className="font-bold text-slate-900 block">₹{o.orderValue}</span>
+                  <span className="text-xs text-slate-500">{o.items.length} items</span>
+                </td>
+                <td className="px-6 py-4 text-xs font-medium">
+                   <span className={`px-2 py-1 rounded-full mb-1 inline-block ${o.paymentType === "cod" ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>{o.paymentType.toUpperCase()}</span>
+                   <br/>
+                   <span className="px-2 py-1 rounded-full bg-slate-100 text-slate-700">{o.status}</span>
+                </td>
+                <td className="px-6 py-4 text-right space-x-2">
+                  {tab === "cod" && o.status === "pendingConfirmation" && (
+                    <>
+                      <button onClick={() => handleAction(o.id, "confirm")} className="bg-indigo-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-indigo-700">Confirm Order</button>
+                      <button onClick={() => handleAction(o.id, "cancel")} className="bg-red-50 text-red-600 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-red-100">Cancel</button>
+                    </>
+                  )}
+                  {tab === "prepaid" && o.status === "pendingConfirmation" && (
+                    <>
+                      <button onClick={() => handleAction(o.id, "verify-size")} className="bg-emerald-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-emerald-700">Verify Size & Approve</button>
+                      <button onClick={() => handleAction(o.id, "cancel")} className="bg-red-50 text-red-600 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-red-100">Cancel</button>
+                    </>
+                  )}
+                  {tab === "all" && (
+                    <button className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-slate-200">View Details</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {filtered.length === 0 && (
+              <tr><td colSpan={4} className="px-6 py-8 text-center text-slate-500">No orders found.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
