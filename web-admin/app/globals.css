@@ -320,6 +320,13 @@ select {
   font: inherit;
 }
 
+.filter-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
 textarea {
   resize: vertical;
 }
@@ -456,6 +463,14 @@ textarea {
   gap: 8px;
 }
 
+.barcode-row {
+  margin-top: 10px;
+  margin-bottom: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
 .solid-btn,
 .ghost-btn,
 .danger-btn {
@@ -505,6 +520,11 @@ textarea {
   border-radius: 12px;
   background: #fff;
   padding: 10px;
+}
+
+.item-card.highlighted {
+  border-color: #7d1d2b;
+  box-shadow: 0 0 0 2px rgba(125, 29, 43, 0.15);
 }
 
 .item-topline {
@@ -564,6 +584,18 @@ textarea {
   color: #6f3e47;
 }
 
+.history-grid {
+  margin-top: 10px;
+  margin-bottom: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.history-products {
+  grid-column: 1 / -1;
+}
+
 .error-banner {
   margin: 8px 0 12px;
   color: #fff;
@@ -618,6 +650,15 @@ textarea {
 
   .form-grid,
   .item-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .filter-grid,
+  .history-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .barcode-row {
     grid-template-columns: 1fr;
   }
 }

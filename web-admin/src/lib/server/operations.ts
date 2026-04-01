@@ -129,6 +129,22 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
     if (order.status === 'pendingConfirmation') {
       order.status = 'confirmed';
     }
+  } else if (action === 'ship') {
+    order.status = 'shipped';
+    relatedItems.forEach((item) => {
+      if ((item.currentStage || item.workflowStatus) !== 'cancelled' && (item.currentStage || item.workflowStatus) !== 'delivered') {
+        item.currentStage = 'shipped';
+        item.workflowStatus = 'shipped';
+      }
+    });
+  } else if (action === 'deliver') {
+    order.status = 'delivered';
+    relatedItems.forEach((item) => {
+      if ((item.currentStage || item.workflowStatus) !== 'cancelled') {
+        item.currentStage = 'delivered';
+        item.workflowStatus = 'delivered';
+      }
+    });
   }
 
   if (payload.orderNotes !== undefined) {
@@ -142,6 +158,12 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
   }
   if (payload.pincode !== undefined) {
     order.pincode = String(payload.pincode || '').trim() || undefined;
+  }
+  if (payload.shippingMethod !== undefined) {
+    order.shippingMethod = String(payload.shippingMethod || '').trim() || undefined;
+  }
+  if (payload.awbNumber !== undefined) {
+    order.awbNumber = String(payload.awbNumber || '').trim() || undefined;
   }
 
   order.updatedAt = new Date().toISOString();

@@ -2,444 +2,816 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import {
-  LayoutDashboard, ShoppingBag, Scissors, Box, Users, LogOut, Search,
-  AlertCircle, CheckCircle, Clock, Truck, ChevronRight, FileText, Factory, Package
-} from 'lucide-react';
+import { BrandMotion } from '@/components/BrandMotion';
+import { StatCard } from '@/components/StatCard';
 import { apiGet, apiPatch, apiPost } from '@/lib/client/api';
 
 type DashboardStats = {
-  totalOrders: number; codPending: number; prepaidPending: number;
-  inManufacturing: number; readyToShip: number; shipped: number;
-  delivered: number; cancelled: number; delayedOrders: number; lowFabricAlerts: number;
+  totalOrders: number;
+  codPending: number;
+  prepaidPending: number;
+  inManufacturing: number;
+  readyToShip: number;
+  shipped: number;
+  delivered: number;
+  cancelled: number;
+  delayedOrders: number;
+  lowFabricAlerts: number;
 };
 
-type Worker = { id: number; name: string; role: string; activeItems: number; completedToday: number; };
-type FabricRow = { id: string; fabricName: string; stockMeters: number; lowStockThreshold: number; };
-type InventoryRow = { id: string; sku: string; size: string; quantity: number; source: string; };
+type Worker = {
+  id: number;
+  name: string;
+  role: string;
+  activeItems: number;
+  completedToday: number;
+};
+
+type FabricRow = {
+  id: string;
+  fabricName: string;
+  stockMeters: number;
+  lowStockThreshold: number;
+};
+
+type InventoryRow = {
+  id: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  source: string;
+};
+
+type QcDecision = {
+  approved: boolean;
+  rejectionReason?: string;
+};
 
 type ItemRow = {
-  id: string; orderId: string; productName: string; sku: string; size: string;
-  barcode: string; currentStage: string; assignedWorkerId?: number;
-  assignedWorkerName?: string; itemNotes?: string; priority?: string;
+  id: string;
+  orderId: string;
+  productName: string;
+  sku: string;
+  size: string;
+  barcode: string;
+  currentStage: string;
+  assignedWorkerId?: number;
+  assignedWorkerName?: string;
+  itemNotes?: string;
+  priority?: string;
+  inventoryUsed?: boolean;
+  inventorySource?: string;
+  qcDecision?: QcDecision;
 };
 
 type OrderRow = {
-  id: string; orderNumber: string; customer: string; phone?: string;
-  customerEmail?: string; address?: string; pincode?: string; paymentType: string;
-  orderValue: number; status: string; orderNotes?: string; dueDate: string;
-  sizeVerified?: boolean; items: ItemRow[];
+  id: string;
+  orderNumber: string;
+  customer: string;
+  phone?: string;
+  customerEmail?: string;
+  address?: string;
+  pincode?: string;
+  paymentType: string;
+  orderValue: number;
+  status: string;
+  orderNotes?: string;
+  dueDate: string;
+  createdAt?: string;
+  sizeVerified?: boolean;
+  shippingMethod?: string;
+  awbNumber?: string;
+  items: ItemRow[];
 };
 
 type DashboardPayload = {
-  stats: DashboardStats; codPendingOrders: OrderRow[]; prepaidPendingOrders: OrderRow[];
-  allOrders: OrderRow[]; workers: Worker[]; fabricInventory: FabricRow[]; readyInventory: InventoryRow[];
+  stats: DashboardStats;
+  codPendingOrders: OrderRow[];
+  prepaidPendingOrders: OrderRow[];
+  allOrders: OrderRow[];
+  workers: Worker[];
+  fabricInventory: FabricRow[];
+  readyInventory: InventoryRow[];
 };
 
-type SessionUser = { id: number; name: string; role: string; phone?: string; email?: string; interface: 'admin' | 'manager'; };
+type SessionUser = {
+  id: number;
+  name: string;
+  role: string;
+  phone?: string;
+  email?: string;
+  interface: 'admin' | 'manager';
+};
 
-const STAGES = [
-  'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
-  'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
-  'readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped', 'delivered'
+type CustomerHistory = {
+  totalOrders: number;
+  deliveredOrders: number;
+  rtoOrders: number;
+  cancelledOrders: number;
+  previousProducts: string[];
+};
+
+const stageOptions = [
+  'confirmed',
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'rework',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+  'shipped',
+  'delivered',
 ];
 
-type Tab = 'overview' | 'orders' | 'manufacturing' | 'inventory' | 'workers';
+const workflowBuckets = {
+  cutting: ['readyForCutting', 'inCutting'],
+  stitching: ['readyForStitching', 'inStitching'],
+  handwork: ['readyForHandwork', 'inHandwork'],
+  qc: ['readyForQc', 'rework'],
+  packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
+};
 
-export default function DashboardClient() {
+export default function DashboardPage() {
   const router = useRouter();
   const [payload, setPayload] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<Tab>('overview');
-  const [user, setUser] = useState<SessionUser | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
+  const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [search, setSearch] = useState('');
+  const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
+  const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [filterSku, setFilterSku] = useState('');
+  const [filterFrom, setFilterFrom] = useState('');
+  const [filterTo, setFilterTo] = useState('');
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [orderNotes, setOrderNotes] = useState('');
+  const [address, setAddress] = useState('');
+  const [phone, setPhone] = useState('');
+  const [pincode, setPincode] = useState('');
+  const [shippingMethod, setShippingMethod] = useState('');
+  const [awbNumber, setAwbNumber] = useState('');
+  const [itemStageDraft, setItemStageDraft] = useState<Record<string, string>>({});
+  const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
+  const [itemWorkerDraft, setItemWorkerDraft] = useState<Record<string, string>>({});
+  const [customerHistory, setCustomerHistory] = useState<CustomerHistory | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [barcodeSearch, setBarcodeSearch] = useState('');
+  const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+
+  const isAdminView = currentUser?.interface === 'admin';
+
+  const redirectToLogin = useCallback(() => {
+    router.replace('/login');
+  }, [router]);
 
   const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const { user } = await apiGet<{ user: SessionUser }>('/api/auth/me');
-      setUser(user);
+      const auth = await apiGet<{ user: SessionUser }>('/api/auth/me');
+      setCurrentUser(auth.user);
+
       const data = await apiGet<DashboardPayload>('/api/dashboard');
       setPayload(data);
-    } catch {
-      router.replace('/login');
+
+      const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
+      setActiveOrderId((prev) => prev || firstOrder?.id || null);
+    } catch (err) {
+      const message = (err as Error).message || 'Failed to load dashboard';
+      if (/unauthorized/i.test(message)) {
+        redirectToLogin();
+        return;
+      }
+      setError(message);
     } finally {
       setLoading(false);
     }
-  }, [router]);
+  }, [redirectToLogin]);
 
-  useEffect(() => { void loadDashboard(); }, [loadDashboard]);
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
 
   const logout = async () => {
-    await apiPost('/api/auth/logout', {});
-    router.replace('/login');
-  };
-
-  if (loading) return <div className="flex h-screen items-center justify-center bg-slate-50"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600" /></div>;
-  if (!payload || !user) return null;
-
-  const NavItem = ({ id, icon: Icon, label }: { id: Tab, icon: any, label: string }) => (
-    <button
-      onClick={() => setActiveTab(id)}
-      className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${
-        activeTab === id ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-      }`}
-    >
-      <Icon className="w-5 h-5" />
-      <span>{label}</span>
-    </button>
-  );
-
-  return (
-    <div className="flex h-screen bg-slate-50 text-slate-900 font-sans">
-      {/* Sidebar */}
-      <aside className="w-64 bg-white border-r border-slate-200 flex flex-col">
-        <div className="p-6">
-          <h1 className="text-2xl font-bold text-indigo-900 tracking-tight">INDUBINDU</h1>
-          <p className="text-xs text-slate-500 mt-1 uppercase tracking-wider font-semibold">Manufacturing Console</p>
-        </div>
-        <nav className="flex-1 px-4 space-y-1">
-          <NavItem id="overview" icon={LayoutDashboard} label="Overview" />
-          <NavItem id="orders" icon={ShoppingBag} label="Orders" />
-          <NavItem id="manufacturing" icon={Scissors} label="Manufacturing" />
-          <NavItem id="inventory" icon={Box} label="Inventory" />
-          <NavItem id="workers" icon={Users} label="Workers" />
-        </nav>
-        <div className="p-4 border-t border-slate-100">
-          <div className="flex items-center gap-3 px-2 mb-4">
-            <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-sm">
-              {user.name.charAt(0)}
-            </div>
-            <div>
-              <p className="text-sm font-medium text-slate-900">{user.name}</p>
-              <p className="text-xs text-slate-500 capitalize">{user.role}</p>
-            </div>
-          </div>
-          <button onClick={logout} className="w-full flex items-center justify-center gap-2 px-4 py-2 text-sm text-red-600 bg-red-50 hover:bg-red-100 rounded-lg transition">
-            <LogOut className="w-4 h-4" /> Sign Out
-          </button>
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col overflow-hidden">
-        <header className="bg-white border-b border-slate-200 px-8 py-4 flex items-center justify-between">
-          <h2 className="text-xl font-semibold capitalize">{activeTab}</h2>
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input 
-              type="text" 
-              placeholder="Search..." 
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pl-9 pr-4 py-2 bg-slate-100 border-transparent rounded-lg text-sm focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none w-64 transition"
-            />
-          </div>
-        </header>
-
-        <div className="flex-1 overflow-auto p-8">
-          {activeTab === 'overview' && <OverviewTab payload={payload} />}
-          {activeTab === 'orders' && <OrdersTab payload={payload} search={search} onRefresh={loadDashboard} user={user} />}
-          {activeTab === 'manufacturing' && <ManufacturingTab orders={payload.allOrders} workers={payload.workers} />}
-          {activeTab === 'inventory' && <InventoryTab fabrics={payload.fabricInventory} ready={payload.readyInventory} />}
-          {activeTab === 'workers' && <WorkersTab workers={payload.workers} />}
-        </div>
-      </main>
-    </div>
-  );
-}
-
-function StatCard({ title, value, icon: Icon, colorClass, alert = false }: any) {
-  return (
-    <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm relative overflow-hidden">
-      {alert && <div className="absolute top-0 right-0 w-16 h-16 bg-red-100 rotate-45 translate-x-8 -translate-y-8" />}
-      <div className="flex items-center gap-4">
-        <div className={`p-3 rounded-lg ${colorClass}`}><Icon className="w-6 h-6" /></div>
-        <div>
-          <p className="text-sm font-medium text-slate-500">{title}</p>
-          <h4 className="text-2xl font-bold text-slate-900 mt-1">{value}</h4>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function OverviewTab({ payload }: { payload: DashboardPayload }) {
-  const { stats } = payload;
-  return (
-    <div className="space-y-6">
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <StatCard title="Total Orders" value={stats.totalOrders} icon={ShoppingBag} colorClass="bg-blue-50 text-blue-600" />
-        <StatCard title="In Manufacturing" value={stats.inManufacturing} icon={Factory} colorClass="bg-indigo-50 text-indigo-600" />
-        <StatCard title="Ready to Ship" value={stats.readyToShip} icon={Package} colorClass="bg-emerald-50 text-emerald-600" />
-        <StatCard title="Fabric Alerts" value={stats.lowFabricAlerts} icon={AlertCircle} colorClass="bg-red-50 text-red-600" alert={stats.lowFabricAlerts > 0} />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mt-8">
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
-          <h3 className="text-lg font-semibold mb-4 flex items-center gap-2"><Clock className="w-5 h-5 text-amber-500" /> Pending Confirmations</h3>
-          <div className="space-y-3">
-            <div className="flex justify-between items-center p-4 bg-slate-50 rounded-lg border border-slate-100">
-              <span className="font-medium text-slate-700">COD Pending</span>
-              <span className="bg-white px-3 py-1 rounded-md shadow-sm font-bold text-amber-600">{stats.codPending}</span>
-            </div>
-            <div className="flex justify-between items-center p-4 bg-slate-50 rounded-lg border border-slate-100">
-              <span className="font-medium text-slate-700">Prepaid Pending</span>
-              <span className="bg-white px-3 py-1 rounded-md shadow-sm font-bold text-indigo-600">{stats.prepaidPending}</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
-          <h3 className="text-lg font-semibold mb-4 flex items-center gap-2"><Truck className="w-5 h-5 text-emerald-500" /> Fulfillment Status</h3>
-          <div className="space-y-3">
-             <div className="flex justify-between items-center p-4 bg-slate-50 rounded-lg border border-slate-100">
-              <span className="font-medium text-slate-700">Shipped</span>
-              <span className="bg-white px-3 py-1 rounded-md shadow-sm font-bold text-emerald-600">{stats.shipped}</span>
-            </div>
-            <div className="flex justify-between items-center p-4 bg-slate-50 rounded-lg border border-slate-100">
-              <span className="font-medium text-slate-700">Delivered</span>
-              <span className="bg-white px-3 py-1 rounded-md shadow-sm font-bold text-blue-600">{stats.delivered}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-import React from "react";
-
-function OrdersTab({ payload, search, onRefresh, user }: { payload: DashboardPayload, search: string, onRefresh: () => void, user: SessionUser }) {
-  const [tab, setTab] = useState<"cod" | "prepaid" | "all">("cod");
-  const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
-
-  const handleAction = async (orderId: string, action: string, updates: any = {}) => {
-    if (!confirm(`Are you sure you want to ${action} this order?`)) return;
+    setSaving(true);
     try {
-      await apiPatch(`/api/orders/${orderId}`, { action, ...updates });
-      onRefresh();
-    } catch (err: any) {
-      alert(err.message || "Action failed");
+      await apiPost('/api/auth/logout', {});
+    } finally {
+      setSaving(false);
+      redirectToLogin();
     }
   };
-  
-  const handleEditAddress = (order: OrderRow) => {
-    const newAddress = prompt("Edit Address", order.address || "");
-    if (newAddress && newAddress !== order.address) handleAction(order.id, "update", { address: newAddress });
+
+  const currentOrders = useMemo(() => {
+    if (!payload) return [];
+    const base = tab === 'cod' ? payload.codPendingOrders : tab === 'prepaid' ? payload.prepaidPendingOrders : payload.allOrders;
+    const token = search.trim().toLowerCase();
+    const skuToken = filterSku.trim().toLowerCase();
+
+    return base
+      .filter((order) => (filterPayment === 'all' ? true : order.paymentType === filterPayment))
+      .filter((order) => (filterStatus === 'all' ? true : order.status === filterStatus))
+      .filter((order) => {
+        if (!filterFrom && !filterTo) return true;
+        const t = new Date(order.dueDate).getTime();
+        const from = filterFrom ? new Date(filterFrom).getTime() : Number.NEGATIVE_INFINITY;
+        const to = filterTo ? new Date(filterTo).getTime() : Number.POSITIVE_INFINITY;
+        return t >= from && t <= to;
+      })
+      .filter((order) => {
+        if (!skuToken) return true;
+        return order.items.some((item) => item.sku.toLowerCase().includes(skuToken));
+      })
+      .filter((order) => {
+        if (!token) return true;
+        const row = [
+          order.id,
+          order.orderNumber,
+          order.customer,
+          order.phone,
+          order.customerEmail,
+          order.address,
+          order.status,
+          ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
+        ].join(' ').toLowerCase();
+        return row.includes(token);
+      });
+  }, [payload, tab, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo]);
+
+  const activeOrder = useMemo(() => {
+    if (!payload) return null;
+    const all = payload.allOrders;
+    return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
+  }, [payload, activeOrderId]);
+
+  useEffect(() => {
+    if (!activeOrder) return;
+    setOrderNotes(activeOrder.orderNotes || '');
+    setAddress(activeOrder.address || '');
+    setPhone(activeOrder.phone || '');
+    setPincode(activeOrder.pincode || '');
+    setShippingMethod(activeOrder.shippingMethod || '');
+    setAwbNumber(activeOrder.awbNumber || '');
+    setCustomerHistory(null);
+
+    const stageMap: Record<string, string> = {};
+    const noteMap: Record<string, string> = {};
+    const workerMap: Record<string, string> = {};
+
+    activeOrder.items.forEach((item) => {
+      stageMap[item.id] = item.currentStage;
+      noteMap[item.id] = item.itemNotes || '';
+      workerMap[item.id] = item.assignedWorkerId ? String(item.assignedWorkerId) : '';
+    });
+
+    setItemStageDraft(stageMap);
+    setItemNoteDraft(noteMap);
+    setItemWorkerDraft(workerMap);
+  }, [activeOrder]);
+
+  const runOrderAction = async (
+    orderId: string,
+    action: 'confirm' | 'cancel' | 'verify-size' | 'ship' | 'deliver'
+  ) => {
+    if (!isAdminView && action === 'cancel') {
+      setError('Only admin can cancel orders from web dashboard.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/orders/${orderId}`, { action });
+      await loadDashboard();
+      setActiveOrderId(orderId);
+    } catch (err) {
+      setError((err as Error).message || 'Order action failed');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const handleUpdateItemNote = async (itemId: string, currentNote: string) => {
-    const newNote = prompt("Update Item Note", currentNote || "");
-    if (newNote !== null && newNote !== currentNote) {
-      try {
-        await apiPatch(`/api/items/${itemId}`, { itemNotes: newNote });
-        onRefresh();
-      } catch (err: any) {
-        alert(err.message || "Failed to update item note");
+  const saveOrderDetails = async () => {
+    if (!activeOrder) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/orders/${activeOrder.id}`, {
+        orderNotes,
+        address,
+        phone,
+        pincode,
+        shippingMethod,
+        awbNumber,
+      });
+      await loadDashboard();
+      setActiveOrderId(activeOrder.id);
+    } catch (err) {
+      setError((err as Error).message || 'Could not save order details');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveItem = async (item: ItemRow) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const nextStage = itemStageDraft[item.id];
+      const workerId = itemWorkerDraft[item.id] ? Number(itemWorkerDraft[item.id]) : undefined;
+      const itemNotes = itemNoteDraft[item.id];
+
+      if (nextStage && nextStage !== item.currentStage) {
+        await apiPatch(`/api/items/${item.id}`, {
+          action: 'transition',
+          nextStage,
+        });
+      }
+
+      if (isAdminView) {
+        if (workerId) {
+          await apiPatch(`/api/items/${item.id}`, {
+            action: 'assign',
+            workerId,
+          });
+        } else if (item.assignedWorkerId) {
+          await apiPatch(`/api/items/${item.id}`, {
+            action: 'unassign',
+          });
+        }
+      }
+
+      await apiPatch(`/api/items/${item.id}`, {
+        itemNotes,
+      });
+
+      await loadDashboard();
+      if (activeOrder) setActiveOrderId(activeOrder.id);
+      setFocusedItemId(item.id);
+    } catch (err) {
+      setError((err as Error).message || 'Could not save item update');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const decideInventory = async (item: ItemRow, useInventory: boolean) => {
+    if (!payload) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const candidate = payload.readyInventory.find(
+        (inv) => inv.sku === item.sku && inv.size === item.size && inv.quantity > 0
+      );
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'inventory-decision',
+        useInventory,
+        inventoryId: candidate?.id,
+      });
+      await loadDashboard();
+      if (activeOrder) setActiveOrderId(activeOrder.id);
+      setFocusedItemId(item.id);
+    } catch (err) {
+      setError((err as Error).message || 'Inventory decision failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runQc = async (item: ItemRow, approved: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const rejectionReason = approved
+        ? undefined
+        : window.prompt('Enter QC rejection reason', 'Quality issue') || 'QC rejection';
+
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'qc',
+        approved,
+        rejectionReason,
+        inspectorId: currentUser?.id,
+      });
+
+      await loadDashboard();
+      if (activeOrder) setActiveOrderId(activeOrder.id);
+      setFocusedItemId(item.id);
+    } catch (err) {
+      setError((err as Error).message || 'QC action failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const advancePacking = async (item: ItemRow) => {
+    let nextStage = 'readyForPackaging';
+    if (item.currentStage === 'readyForPackaging') nextStage = 'inPackaging';
+    else if (item.currentStage === 'inPackaging') nextStage = 'readyForShipping';
+    else if (item.currentStage === 'readyForShipping') nextStage = 'shipped';
+    else if (item.currentStage === 'shipped') nextStage = 'delivered';
+
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'transition',
+        nextStage,
+      });
+      await loadDashboard();
+      if (activeOrder) setActiveOrderId(activeOrder.id);
+      setFocusedItemId(item.id);
+    } catch (err) {
+      setError((err as Error).message || 'Packing transition failed');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const loadCustomerHistory = async () => {
+    if (!activeOrder) return;
+    const key = activeOrder.phone || activeOrder.customerEmail || activeOrder.customer;
+    if (!key) return;
+
+    setHistoryLoading(true);
+    setError(null);
+    try {
+      const encoded = encodeURIComponent(key);
+      const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}`);
+      setCustomerHistory(response);
+    } catch (err) {
+      setError((err as Error).message || 'Unable to load customer history');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const onBarcodeJump = () => {
+    if (!payload) return;
+    const token = barcodeSearch.trim().toLowerCase();
+    if (!token) return;
+    for (const order of payload.allOrders) {
+      const matched = order.items.find((item) => item.barcode.toLowerCase() === token || item.id.toLowerCase() === token);
+      if (matched) {
+        setActiveOrderId(order.id);
+        setFocusedItemId(matched.id);
+        setBarcodeSearch('');
+        return;
       }
     }
+    setError('No item found with that barcode/id.');
   };
 
-  const base = tab === "cod" ? payload.codPendingOrders : tab === "prepaid" ? payload.prepaidPendingOrders : payload.allOrders;
-  const filtered = base.filter(o => 
-    o.orderNumber.toLowerCase().includes(search.toLowerCase()) || 
-    o.customer.toLowerCase().includes(search.toLowerCase())
-  );
+  const analytics = useMemo(() => {
+    if (!payload) return null;
+    const allItems = payload.allOrders.flatMap((order) => order.items);
+    const byProduct = new Map<string, number>();
+    allItems.forEach((item) => {
+      byProduct.set(item.productName, (byProduct.get(item.productName) || 0) + 1);
+    });
+
+    const productRows = Array.from(byProduct.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const fastMoving = productRows.slice(0, 3);
+    const slowMoving = [...productRows].reverse().slice(0, 3);
+
+    const qcRows = allItems.filter((item) => item.qcDecision);
+    const rejected = qcRows.filter((item) => item.qcDecision && !item.qcDecision.approved).length;
+    const qcRejectionRate = qcRows.length ? Math.round((rejected / qcRows.length) * 100) : 0;
+
+    const stageCounts = allItems.reduce<Record<string, number>>((acc, item) => {
+      const stage = item.currentStage || 'unknown';
+      acc[stage] = (acc[stage] || 0) + 1;
+      return acc;
+    }, {});
+
+    return {
+      fastMoving,
+      slowMoving,
+      qcRejectionRate,
+      stageCounts,
+    };
+  }, [payload]);
+
+  if (loading) {
+    return (
+      <main className="page-shell loading-shell">
+        <BrandMotion />
+        <p className="loading-text">Loading production control center...</p>
+      </main>
+    );
+  }
+
+  if (!payload) {
+    return (
+      <main className="page-shell loading-shell">
+        <BrandMotion />
+        <p className="error-banner">Could not load dashboard state.</p>
+      </main>
+    );
+  }
 
   return (
-    <div className="space-y-4">
-      <div className="flex gap-2 border-b border-slate-200 pb-2">
-        <button onClick={() => setTab("cod")} className={`px-4 py-2 font-medium rounded-t-lg ${tab === "cod" ? "bg-indigo-50 border-b-2 border-indigo-600 text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>COD Pending ({payload.stats.codPending})</button>
-        <button onClick={() => setTab("prepaid")} className={`px-4 py-2 font-medium rounded-t-lg ${tab === "prepaid" ? "bg-indigo-50 border-b-2 border-indigo-600 text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>Prepaid Pending ({payload.stats.prepaidPending})</button>
-        <button onClick={() => setTab("all")} className={`px-4 py-2 font-medium rounded-t-lg ${tab === "all" ? "bg-indigo-50 border-b-2 border-indigo-600 text-indigo-700" : "text-slate-600 hover:bg-slate-50"}`}>All Orders ({payload.stats.totalOrders})</button>
-      </div>
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <table className="w-full text-left text-sm text-slate-600">
-          <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 uppercase font-semibold text-xs tracking-wider">
-            <tr>
-              <th className="px-6 py-4">Order / Contact</th>
-              <th className="px-6 py-4">Items / Value</th>
-              <th className="px-6 py-4">Status</th>
-              <th className="px-6 py-4 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {filtered.map(o => {
-              const isExpanded = expandedOrderId === o.id;
-              return (
-              <React.Fragment key={o.id}>
-              <tr className="hover:bg-slate-50 transition">
-                <td className="px-6 py-4">
-                  <span className="font-bold text-indigo-600 mb-1 block">#{o.orderNumber}</span>
-                  <span className="font-medium text-slate-900 block">{o.customer}</span>
-                  <span className="text-xs text-slate-500 block">{o.phone || "No phone"}</span>
-                  {tab === "cod" && <button onClick={() => handleEditAddress(o)} className="text-xs text-blue-600 underline mt-1">Edit Address</button>}
-                </td>
-                <td className="px-6 py-4">
-                  <span className="font-bold text-slate-900 block">₹{o.orderValue}</span>
-                  <span className="text-xs text-slate-500">{o.items.length} items</span>
-                </td>
-                <td className="px-6 py-4 text-xs font-medium">
-                   <span className={`px-2 py-1 rounded-full mb-1 inline-block ${o.paymentType === "cod" ? "bg-amber-100 text-amber-700" : "bg-emerald-100 text-emerald-700"}`}>{o.paymentType.toUpperCase()}</span>
-                   <br/>
-                   <span className="px-2 py-1 rounded-full bg-slate-100 text-slate-700">{o.status}</span>
-                </td>
-                <td className="px-6 py-4 text-right space-x-2">
-                  {tab === "cod" && o.status === "pendingConfirmation" && (
-                    <>
-                      <button onClick={() => handleAction(o.id, "confirm")} className="bg-indigo-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-indigo-700">Confirm Order</button>
-                      <button onClick={() => handleAction(o.id, "cancel")} className="bg-red-50 text-red-600 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-red-100">Cancel</button>
-                    </>
-                  )}
-                  {tab === "prepaid" && o.status === "pendingConfirmation" && (
-                    <>
-                      <button onClick={() => handleAction(o.id, "verify-size")} className="bg-emerald-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-emerald-700">Verify Size</button>
-                      <button onClick={() => handleAction(o.id, "confirm")} className="bg-indigo-600 text-white px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-indigo-700">Send to Manufacturing</button>
-                      <button onClick={() => handleAction(o.id, "cancel")} className="bg-red-50 text-red-600 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-red-100">Cancel</button>
-                    </>
-                  )}
-                  <button onClick={() => setExpandedOrderId(isExpanded ? null : o.id)} className="bg-slate-100 text-slate-700 px-3 py-1.5 rounded shadow-sm text-xs font-medium hover:bg-slate-200">{isExpanded ? "Hide Details" : "View Details"}</button>
-                </td>
-              </tr>
-              {isExpanded && (
-                <tr className="bg-slate-50 border-b border-slate-200">
-                  <td colSpan={4} className="px-8 py-6">
-                    <div className="text-sm text-slate-700 max-w-3xl">
-                      <div className="mb-4">
-                        <span className="font-semibold text-slate-900 block mb-1">Order Notes:</span>
-                        <p className="text-slate-600 italic">{o.orderNotes || "No notes for this order."}</p>
-                      </div>
-                      <div>
-                        <span className="font-semibold text-slate-900 block mb-2">Items inside Order:</span>
-                        <ul className="space-y-3">
-                          {o.items.map(item => (
-                            <li key={item.id} className="bg-white p-4 rounded border border-slate-200 shadow-sm flex justify-between items-start">
-                              <div>
-                                <p className="font-medium text-slate-900">{item.productName} <span className="text-xs text-slate-500 ml-2">SKU: {item.sku} | Size: {item.size}</span></p>
-                                <p className="text-xs text-slate-600 mt-1"><span className="font-semibold">Current Note:</span> <span className="italic">{item.itemNotes || "None"}</span></p>
-                              </div>
-                              <button onClick={() => handleUpdateItemNote(item.id, item.itemNotes || "")} className="text-xs text-indigo-600 hover:text-indigo-800 font-medium">Add/Edit Note</button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
+    <main className="page-shell">
+      <header className="page-header">
+        <BrandMotion />
+        <div className="header-actions">
+          <div className="user-chip">
+            <strong>{currentUser?.name || 'User'}</strong>
+            <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'}</span>
+          </div>
+          <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
+          <button className="solid-btn" onClick={() => void loadDashboard()} disabled={saving}>Refresh Sync</button>
+        </div>
+      </header>
+
+      <section className="stats-grid">
+        <StatCard label="Total Orders" value={payload.stats.totalOrders} tone="accent" />
+        <StatCard label="COD Pending" value={payload.stats.codPending} />
+        <StatCard label="Prepaid Pending" value={payload.stats.prepaidPending} />
+        <StatCard label="In Manufacturing" value={payload.stats.inManufacturing} />
+        <StatCard label="Ready to Ship" value={payload.stats.readyToShip} />
+        <StatCard label="Low Fabric Alerts" value={payload.stats.lowFabricAlerts} />
+      </section>
+
+      {error ? <p className="error-banner">{error}</p> : null}
+
+      <section className={isAdminView ? 'dashboard-grid' : 'dashboard-grid manager-layout'}>
+        <aside className="panel list-panel">
+          <div className="list-topbar">
+            <div className="tab-strip">
+              <button className={tab === 'cod' ? 'tab-btn active' : 'tab-btn'} onClick={() => setTab('cod')}>COD Confirmation</button>
+              <button className={tab === 'prepaid' ? 'tab-btn active' : 'tab-btn'} onClick={() => setTab('prepaid')}>Prepaid Review</button>
+              <button className={tab === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setTab('all')}>All Orders</button>
+            </div>
+            <input
+              className="search-input"
+              placeholder="Search order/customer/phone/SKU"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <div className="filter-grid">
+              <select value={filterPayment} onChange={(e) => setFilterPayment(e.target.value as 'all' | 'cod' | 'prepaid')}>
+                <option value="all">All Payments</option>
+                <option value="cod">COD</option>
+                <option value="prepaid">Prepaid</option>
+              </select>
+              <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+                <option value="all">All Status</option>
+                <option value="pendingConfirmation">pendingConfirmation</option>
+                <option value="confirmed">confirmed</option>
+                <option value="inManufacturing">inManufacturing</option>
+                <option value="readyForShipping">readyForShipping</option>
+                <option value="shipped">shipped</option>
+                <option value="delivered">delivered</option>
+                <option value="cancelled">cancelled</option>
+              </select>
+              <input
+                placeholder="Filter SKU"
+                value={filterSku}
+                onChange={(e) => setFilterSku(e.target.value)}
+              />
+              <input type="date" value={filterFrom} onChange={(e) => setFilterFrom(e.target.value)} />
+              <input type="date" value={filterTo} onChange={(e) => setFilterTo(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="order-list">
+            {currentOrders.map((order) => (
+              <button
+                key={order.id}
+                className={activeOrder?.id === order.id ? 'order-row selected' : 'order-row'}
+                onClick={() => setActiveOrderId(order.id)}
+              >
+                <div className="order-row-title">
+                  <span>{order.orderNumber}</span>
+                  <span className={`status-pill status-${order.status}`}>{order.status}</span>
+                </div>
+                <div className="order-row-sub">{order.customer} • {order.paymentType.toUpperCase()} • Rs {order.orderValue}</div>
+                <div className="order-row-sub">Due {order.dueDate} • Items {order.items.length}</div>
+              </button>
+            ))}
+            {!currentOrders.length ? <p className="empty-text">No orders match this view.</p> : null}
+          </div>
+        </aside>
+
+        <section className="panel detail-panel">
+          {!activeOrder ? (
+            <div className="empty-text">Select an order to view details.</div>
+          ) : (
+            <>
+              <div className="order-header">
+                <div>
+                  <h2>{activeOrder.orderNumber} • {activeOrder.customer}</h2>
+                  <p>{activeOrder.customerEmail || 'No email'} • {activeOrder.phone || 'No phone'} • {activeOrder.paymentType.toUpperCase()}</p>
+                </div>
+                <div className="action-row">
+                  <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving}>Confirm</button>
+                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'verify-size')} disabled={saving}>Verify Size</button>
+                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving}>Mark Shipped</button>
+                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving}>Mark Delivered</button>
+                  {isAdminView ? (
+                    <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving}>Cancel</button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="form-grid">
+                <label>
+                  Address
+                  <textarea value={address} onChange={(e) => setAddress(e.target.value)} rows={2} />
+                </label>
+                <label>
+                  Phone
+                  <input value={phone} onChange={(e) => setPhone(e.target.value)} />
+                </label>
+                <label>
+                  Pincode
+                  <input value={pincode} onChange={(e) => setPincode(e.target.value)} />
+                </label>
+                <label>
+                  Shipping Method
+                  <input value={shippingMethod} onChange={(e) => setShippingMethod(e.target.value)} placeholder="Shiprocket / Delhivery / BlueDart" />
+                </label>
+                <label>
+                  AWB Number
+                  <input value={awbNumber} onChange={(e) => setAwbNumber(e.target.value)} placeholder="Enter AWB" />
+                </label>
+                <label>
+                  Order Notes
+                  <textarea value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} rows={2} />
+                </label>
+              </div>
+
+              <div className="action-row">
+                <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
+                <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'Load Customer History'}</button>
+              </div>
+
+              <div className="barcode-row">
+                <input
+                  placeholder="Scan/Paste barcode or item id"
+                  value={barcodeSearch}
+                  onChange={(e) => setBarcodeSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onBarcodeJump();
+                    }
+                  }}
+                />
+                <button className="ghost-btn" onClick={onBarcodeJump} disabled={saving}>Jump to Item</button>
+              </div>
+
+              {customerHistory ? (
+                <section className="history-grid">
+                  <div className="mini-row"><strong>Total Orders</strong><span>{customerHistory.totalOrders}</span></div>
+                  <div className="mini-row"><strong>Delivered Orders</strong><span>{customerHistory.deliveredOrders}</span></div>
+                  <div className="mini-row"><strong>RTO Orders</strong><span>{customerHistory.rtoOrders}</span></div>
+                  <div className="mini-row"><strong>Cancelled Orders</strong><span>{customerHistory.cancelledOrders}</span></div>
+                  <div className="mini-row history-products">
+                    <strong>Previous Products</strong>
+                    <span>{customerHistory.previousProducts.join(', ') || 'None'}</span>
+                  </div>
+                </section>
+              ) : null}
+
+              <h3 className="section-title">Order Items</h3>
+              <div className="items-grid">
+                {activeOrder.items.map((item) => (
+                  <article key={item.id} className={focusedItemId === item.id ? 'item-card highlighted' : 'item-card'}>
+                    <div className="item-topline">
+                      <strong>{item.productName}</strong>
+                      <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
                     </div>
-                  </td>
-                </tr>
-              )}
-              </React.Fragment>
-            )})}
-            {filtered.length === 0 && (
-              <tr><td colSpan={4} className="px-6 py-8 text-center text-slate-500">No orders found.</td></tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+                    <p className="item-meta">SKU {item.sku} • Size {item.size} • Barcode {item.barcode}</p>
+                    <p className="item-meta">Worker {item.assignedWorkerName || 'Unassigned'} • Inventory {item.inventoryUsed ? `Used (${item.inventorySource || 'n/a'})` : 'Not used'}</p>
 
-function ManufacturingTab({ orders, workers }: { orders: OrderRow[], workers: Worker[] }) {
-  const activeItems = orders.flatMap(o => o.items.map(i => ({...i, orderNumber: o.orderNumber}))).filter(i => STAGES.includes(i.currentStage) && !['shipped', 'delivered'].includes(i.currentStage));
-  
-  return (
-    <div className="space-y-6">
-      <div className="flex gap-4">
-        {['Cutting', 'Stitching', 'Handwork', 'QC', 'Packaging'].map(stage => {
-          const count = activeItems.filter(i => i.currentStage.toLowerCase().includes(stage.toLowerCase())).length;
-          return (
-            <div key={stage} className="bg-white px-5 py-4 flex-1 rounded-xl border border-slate-200 shadow-sm border-t-4 border-t-indigo-500">
-              <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold mb-1">{stage}</p>
-              <p className="text-2xl font-bold text-slate-900">{count}</p>
-            </div>
-          )
-        })}
-      </div>
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden mt-6">
-        <table className="w-full text-left text-sm text-slate-600">
-            <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-semibold text-xs tracking-wider">
-              <tr>
-                <th className="px-6 py-4">Item</th>
-                <th className="px-6 py-4">Order</th>
-                <th className="px-6 py-4">Current Stage</th>
-                <th className="px-6 py-4">Worker</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {activeItems.slice(0, 50).map(i => (
-                <tr key={i.id} className="hover:bg-slate-50">
-                  <td className="px-6 py-4 font-medium text-slate-900">{i.productName} <span className="block text-xs text-slate-500 font-normal">SKU: {i.sku} • Size: {i.size}</span></td>
-                  <td className="px-6 py-4 text-indigo-600 font-medium">#{i.orderNumber}</td>
-                  <td className="px-6 py-4"><span className="px-2 py-1 rounded bg-slate-100 text-slate-700 text-xs font-medium border border-slate-200">{i.currentStage}</span></td>
-                  <td className="px-6 py-4 text-slate-500">{i.assignedWorkerName || 'Unassigned'}</td>
-                </tr>
-              ))}
-            </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+                    <div className={isAdminView ? 'item-form-grid' : 'item-form-grid manager-grid'}>
+                      <label>
+                        Stage
+                        <select
+                          value={itemStageDraft[item.id] || item.currentStage}
+                          onChange={(e) => setItemStageDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        >
+                          {stageOptions.map((stage) => (
+                            <option key={stage} value={stage}>{stage}</option>
+                          ))}
+                        </select>
+                      </label>
+                      {isAdminView ? (
+                        <label>
+                          Worker
+                          <select
+                            value={itemWorkerDraft[item.id] || ''}
+                            onChange={(e) => setItemWorkerDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                          >
+                            <option value="">Unassigned</option>
+                            {payload.workers.map((worker) => (
+                              <option key={worker.id} value={worker.id}>{worker.name} ({worker.role})</option>
+                            ))}
+                          </select>
+                        </label>
+                      ) : null}
+                      <label>
+                        Item Notes
+                        <textarea
+                          value={itemNoteDraft[item.id] || ''}
+                          onChange={(e) => setItemNoteDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                          rows={2}
+                        />
+                      </label>
+                    </div>
 
-function InventoryTab({ fabrics, ready }: { fabrics: FabricRow[], ready: InventoryRow[] }) {
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50"><h3 className="font-semibold text-slate-800">Fabric Inventory</h3></div>
-        <div className="divide-y divide-slate-100 p-2">
-          {fabrics.map(f => (
-            <div key={f.id} className="p-4 hover:bg-slate-50 rounded-lg">
-              <div className="flex justify-between items-center mb-2">
-                <span className="font-medium text-slate-900">{f.fabricName}</span>
-                <span className={`text-sm font-bold ${f.stockMeters <= f.lowStockThreshold ? 'text-red-600' : 'text-emerald-600'}`}>{f.stockMeters}m</span>
+                    <div className="action-row">
+                      <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving}>Save Item</button>
+                      <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving}>Use Inventory</button>
+                      <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving}>Ignore Inventory</button>
+                      <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving}>QC Approve</button>
+                      <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving}>QC Reject</button>
+                      <button className="ghost-btn" onClick={() => void advancePacking(item)} disabled={saving}>Advance Packing/Shipping</button>
+                    </div>
+                  </article>
+                ))}
               </div>
-              <div className="w-full bg-slate-100 rounded-full h-2">
-                <div className={`h-2 rounded-full ${f.stockMeters <= f.lowStockThreshold ? 'bg-red-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min((f.stockMeters / (f.lowStockThreshold * 3)) * 100, 100)}%` }}></div>
-              </div>
-              <p className="text-xs text-slate-500 mt-2">Threshold: {f.lowStockThreshold}m</p>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 bg-slate-50"><h3 className="font-semibold text-slate-800">Ready Inventory</h3></div>
-        <table className="w-full text-left text-sm text-slate-600">
-           <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 text-xs">
-              <tr><th className="px-6 py-3">SKU</th><th className="px-6 py-3">Size</th><th className="px-6 py-3">Qty</th><th className="px-6 py-3">Source</th></tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {ready.map(r => (
-                <tr key={r.id} className="hover:bg-slate-50">
-                  <td className="px-6 py-3 font-medium text-slate-900">{r.sku}</td>
-                  <td className="px-6 py-3">{r.size}</td><td className="px-6 py-3 font-bold">{r.quantity}</td>
-                  <td className="px-6 py-3"><span className="px-2 py-1 bg-slate-100 text-slate-600 rounded text-xs">{r.source}</span></td>
-                </tr>
-              ))}
-            </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+            </>
+          )}
+        </section>
 
-function WorkersTab({ workers }: { workers: Worker[] }) {
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-      {workers.map(w => (
-        <div key={w.id} className="bg-white border border-slate-200 rounded-xl shadow-sm p-6 flex items-start gap-4 hover:border-indigo-300 transition">
-          <div className="w-12 h-12 rounded-full bg-indigo-50 flex items-center justify-center text-indigo-600 font-bold text-lg">
-            {w.name.charAt(0)}
-          </div>
-          <div className="flex-1">
-            <h4 className="font-bold text-slate-900">{w.name}</h4>
-            <span className="inline-block px-2 py-0.5 mt-1 bg-slate-100 text-slate-600 rounded text-xs font-medium capitalize">{w.role}</span>
-            <div className="mt-4 grid grid-cols-2 gap-2 text-sm border-t border-slate-100 pt-4">
-              <div><p className="text-slate-500 text-xs mb-1">Active Tasks</p><p className="font-bold text-slate-800">{w.activeItems}</p></div>
-              <div><p className="text-slate-500 text-xs mb-1">Done Today</p><p className="font-bold text-emerald-600">{w.completedToday}</p></div>
+        {isAdminView ? (
+          <aside className="panel insights-panel">
+            <h3>Manufacturing Workflow Load</h3>
+            <div className="stack-list">
+              <div className="mini-row"><strong>Cutting</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.cutting.includes(i.currentStage)).length}</span></div>
+              <div className="mini-row"><strong>Stitching</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.stitching.includes(i.currentStage)).length}</span></div>
+              <div className="mini-row"><strong>Handwork</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.handwork.includes(i.currentStage)).length}</span></div>
+              <div className="mini-row"><strong>QC</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.qc.includes(i.currentStage)).length}</span></div>
+              <div className="mini-row"><strong>Packing</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.packing.includes(i.currentStage)).length}</span></div>
             </div>
-          </div>
-        </div>
-      ))}
-    </div>
+
+            <h3>Fabric Alerts</h3>
+            <div className="stack-list">
+              {payload.fabricInventory.map((fabric) => (
+                <div key={fabric.id} className="mini-row">
+                  <strong>{fabric.fabricName}</strong>
+                  <span>{fabric.stockMeters}m / threshold {fabric.lowStockThreshold}m</span>
+                </div>
+              ))}
+            </div>
+
+            <h3>Ready Inventory</h3>
+            <div className="stack-list">
+              {payload.readyInventory.slice(0, 8).map((inv) => (
+                <div key={inv.id} className="mini-row">
+                  <strong>{inv.sku}</strong>
+                  <span>{inv.size} • qty {inv.quantity} • {inv.source}</span>
+                </div>
+              ))}
+            </div>
+
+            <h3>Worker Productivity</h3>
+            <div className="stack-list">
+              {payload.workers.map((worker) => (
+                <div key={worker.id} className="mini-row">
+                  <strong>{worker.name}</strong>
+                  <span>{worker.role} • active {worker.activeItems} • done {worker.completedToday}</span>
+                </div>
+              ))}
+            </div>
+
+            <h3>Analytics</h3>
+            <div className="stack-list">
+              <div className="mini-row">
+                <strong>Fast Moving Products</strong>
+                <span>{analytics?.fastMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span>
+              </div>
+              <div className="mini-row">
+                <strong>Slow Moving Products</strong>
+                <span>{analytics?.slowMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span>
+              </div>
+              <div className="mini-row">
+                <strong>QC Rejection Rate</strong>
+                <span>{analytics?.qcRejectionRate ?? 0}%</span>
+              </div>
+            </div>
+
+            <h3>Reports Snapshot</h3>
+            <div className="stack-list">
+              <div className="mini-row"><strong>Daily Orders</strong><span>{payload.allOrders.filter((order) => String(order.createdAt || '').slice(0, 10) === new Date().toISOString().slice(0, 10)).length}</span></div>
+              <div className="mini-row"><strong>Production Active</strong><span>{payload.allOrders.flatMap((order) => order.items).filter((item) => !['delivered', 'cancelled'].includes(item.currentStage)).length}</span></div>
+              <div className="mini-row"><strong>Inventory Low Count</strong><span>{payload.fabricInventory.filter((f) => f.stockMeters <= f.lowStockThreshold).length}</span></div>
+            </div>
+          </aside>
+        ) : null}
+      </section>
+    </main>
   );
 }
