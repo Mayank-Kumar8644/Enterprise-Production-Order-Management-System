@@ -32,6 +32,9 @@ function normalizeIndianPhone(phone: string) {
 
 function authErrorMessage(error: unknown) {
   const value = String((error as { message?: string })?.message || 'Unable to sign in.').trim();
+  if (value.toLowerCase().includes('invalid-app-credential')) {
+    return 'OTP is unavailable on localhost due to restricted Android API keys. Please use Google Login instead.';
+  }
   if (value.toLowerCase().includes('recaptcha')) {
     return 'Verification is required before OTP can be sent. Please try again.';
   }
