@@ -20,6 +20,13 @@ export const FIREBASE_PROJECT_ID = String(
   process.env.FIREBASE_PROJECT_ID || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || ''
 ).trim();
 
+export const FIREBASE_API_KEY = String(
+  process.env.FIREBASE_API_KEY
+  || process.env.NEXT_PUBLIC_FIREBASE_API_KEY
+  || process.env.EXPO_PUBLIC_FIREBASE_API_KEY
+  || ''
+).trim();
+
 export const FIREBASE_CLIENT_EMAIL = String(process.env.FIREBASE_CLIENT_EMAIL || '').trim();
 
 export const FIREBASE_PRIVATE_KEY = String(process.env.FIREBASE_PRIVATE_KEY || '').trim();

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   GoogleAuthProvider,
@@ -173,6 +173,20 @@ export default function LoginPage() {
     setError(null);
   };
 
+  const submitPhoneStep = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!submitting) {
+      void handleRequestOtp();
+    }
+  };
+
+  const submitOtpStep = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!submitting) {
+      void handleVerifyOtp();
+    }
+  };
+
   return (
     <main className="page-shell login-shell">
       <div className="login-card">
@@ -200,7 +214,7 @@ export default function LoginPage() {
         ) : null}
 
         {step === 'phone' ? (
-          <div className="login-form">
+          <form className="login-form" onSubmit={submitPhoneStep}>
             <label>
               Registered Phone Number
               <div className="phone-input-wrap">
@@ -211,22 +225,23 @@ export default function LoginPage() {
                   onChange={(event) => setPhoneNumber(event.target.value.replace(/\D/g, '').slice(0, 10))}
                   autoComplete="tel"
                   inputMode="numeric"
+                  enterKeyHint="send"
                   required
                 />
               </div>
             </label>
 
-            <button className="solid-btn" type="button" onClick={handleRequestOtp} disabled={submitting}>
+            <button className="solid-btn" type="submit" disabled={submitting}>
               {submitting ? 'Sending OTP...' : 'Send OTP'}
             </button>
             <button className="ghost-btn" type="button" onClick={handleBackToOptions} disabled={submitting}>
               Back
             </button>
-          </div>
+          </form>
         ) : null}
 
         {step === 'otp' ? (
-          <div className="login-form">
+          <form className="login-form" onSubmit={submitOtpStep}>
             <label>
               Enter OTP
               <input
@@ -235,6 +250,7 @@ export default function LoginPage() {
                 onChange={(event) => setOtp(event.target.value.replace(/\D/g, '').slice(0, 6))}
                 autoComplete="one-time-code"
                 inputMode="numeric"
+                enterKeyHint="done"
                 required
               />
             </label>
@@ -245,13 +261,13 @@ export default function LoginPage() {
               ))}
             </div>
 
-            <button className="solid-btn" type="button" onClick={handleVerifyOtp} disabled={submitting}>
+            <button className="solid-btn" type="submit" disabled={submitting}>
               {submitting ? 'Verifying...' : 'Verify OTP & Sign In'}
             </button>
             <button className="ghost-btn" type="button" onClick={() => setStep('phone')} disabled={submitting}>
               Change Number
             </button>
-          </div>
+          </form>
         ) : null}
 
         {error ? <div className="error-banner">{error}</div> : null}
