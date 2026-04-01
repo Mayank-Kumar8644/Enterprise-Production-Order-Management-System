@@ -5,22 +5,41 @@ import {
   sessionCookieHeader,
   type SessionActor,
 } from '@/lib/server/session';
+import { verifyFirebaseIdToken } from '@/lib/server/firebaseAdmin';
 import { findUserByIdentifier, resolveWebInterfaceRole } from '@/lib/server/userAuth';
+
+export const runtime = 'nodejs';
 
 export async function POST(request: Request) {
   try {
     const body = await request.json().catch(() => ({}));
-    const identifier = String(body?.identifier || '').trim();
+    const idToken = String(body?.idToken || '').trim();
 
-    if (!identifier) {
-      return fail('Phone number or email is required.', 400);
+    if (!idToken) {
+      return fail('Firebase ID token is required.', 400);
     }
 
+    const decoded = await verifyFirebaseIdToken(idToken);
+    const email = String(decoded.email || '').trim().toLowerCase();
+    const phone = String(decoded.phone_number || '').trim();
+
     const state = await loadState();
-    const user = findUserByIdentifier(state.users, identifier);
+
+    let user = email ? findUserByIdentifier(state.users, email) : null;
+    if (!user && phone) {
+      user = findUserByIdentifier(state.users, phone);
+    }
+
+    if (!user && decoded.uid) {
+      const displayName = String(decoded.name || '').trim();
+      const token = displayName || String(decoded.uid);
+      if (token) {
+        user = findUserByIdentifier(state.users, token);
+      }
+    }
 
     if (!user || user.isActive === false) {
-      return fail('User not found for provided phone/email.', 404);
+      return fail('Firebase account is not registered in the factory user list.', 404);
     }
 
     const viewRole = resolveWebInterfaceRole(user.role);
@@ -32,7 +51,7 @@ export async function POST(request: Request) {
       userId: String(user.id),
       role: user.role,
       name: user.name,
-      email: user.email,
+      email: user.email || email || undefined,
     };
 
     const response = ok({

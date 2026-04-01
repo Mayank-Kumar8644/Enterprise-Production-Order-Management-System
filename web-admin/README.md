@@ -23,7 +23,8 @@ This folder contains a deploy-ready Next.js app for:
 - Fabric alerts panel
 - Ready inventory panel
 - Customer history API endpoint
-- Animated InduBindu hero matching the app identity style
+- Static INDUBINDU login wordmark (no bouncing animation)
+- Firebase-authenticated web login (Google and OTP) with role mapping from Supabase state
 
 ## API endpoints
 
@@ -49,6 +50,13 @@ Set these in Vercel Project Settings:
 - SUPABASE_ANON_KEY (fallback)
 - SUPABASE_STATE_TABLE (optional, default: indubindu_app_state)
 - SUPABASE_FACTORY_STATE_ID (optional, default: factory)
+- NEXT_PUBLIC_FIREBASE_API_KEY
+- NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+- NEXT_PUBLIC_FIREBASE_PROJECT_ID
+- NEXT_PUBLIC_FIREBASE_APP_ID
+- NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID (optional)
+- FIREBASE_SERVICE_ACCOUNT_JSON (recommended)
+- FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY (fallback if JSON is not used)
 - WEB_ADMIN_AUTH_REQUIRED (optional, defaults to `true` in production)
 - WEB_ADMIN_DEFAULT_ROLE (optional, default: `manager`)
 - WEB_ADMIN_ALLOW_DEV_ROLE_HEADER (optional, defaults to `true` in development)
@@ -61,10 +69,11 @@ Set these in Vercel Project Settings:
 ## Auth and RBAC
 
 - All operational API routes now enforce role-based authorization.
-- Web login now uses registered user phone/email and issues an HttpOnly signed session cookie.
+- Web login now verifies Firebase ID tokens (Google or OTP) and issues an HttpOnly signed session cookie.
 - Admin login opens the admin interface.
 - Manager, manufacturing_manager, and customer_support logins open the manager interface.
 - Worker roles are blocked from web dashboard login.
+- Firebase identity must match an active user in the Supabase-backed factory state (email or phone).
 - If needed, production can still use `Authorization: Bearer <supabase_access_token>`.
 - `WEB_ADMIN_AUTH_REQUIRED=0` remains available as fallback env-mode access.
 
