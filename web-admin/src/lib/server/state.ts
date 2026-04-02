@@ -1,9 +1,31 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { FACTORY_STATE_ID, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STATE_TABLE, SUPABASE_URL } from './env';
-import type { AppState, Order, OrderItem, OrderStatus, PaymentType, WorkflowStage } from './domain';
+import {
+  FACTORY_STATE_ID,
+  SHOPIFY_INCLUDE_CUSTOMER_DETAILS,
+  SHOPIFY_PREVIEW_URL,
+  SHOPIFY_SYNC_FROM_PREVIEW,
+  SHOPIFY_SYNC_INTERVAL_MS,
+  SUPABASE_ANON_KEY,
+  SUPABASE_SERVICE_ROLE_KEY,
+  SUPABASE_STATE_TABLE,
+  SUPABASE_URL,
+} from './env';
+import type {
+  AppState,
+  FabricInventory,
+  InventorySource,
+  Order,
+  OrderItem,
+  OrderStatus,
+  PaymentType,
+  ReadyInventory,
+  User,
+  WorkflowStage,
+} from './domain';
 
 const globalState = globalThis as unknown as {
   __indubinduWebState?: AppState;
+  __indubinduWebStateAt?: number;
 };
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
@@ -157,8 +179,281 @@ const normalizeState = (raw: any): AppState => {
   return normalized;
 };
 
+const normalizeToken = (value: unknown) => String(value || '').trim().toUpperCase();
+
+const normalizeOrderIdCandidate = (value: unknown) => {
+  const token = normalizeToken(value);
+  if (!token) return '';
+  if (/^O-\d+$/.test(token)) return token;
+  if (/^#\d+$/.test(token)) return `O-${token.slice(1)}`;
+  if (/^\d+$/.test(token)) return `O-${token}`;
+  return token;
+};
+
+const normalizeOrderNumberCandidate = (value: unknown) => {
+  const token = normalizeToken(value).replace(/^#/, '');
+  return token;
+};
+
+const formatAddress = (...parts: Array<string | null | undefined>) => {
+  return parts
+    .map((part) => String(part || '').trim())
+    .filter(Boolean)
+    .join(', ');
+};
+
+const toDatePlusDays = (value: string, days: number) => {
+  const date = new Date(value || new Date().toISOString().slice(0, 10));
+  date.setDate(date.getDate() + days);
+  return date.toISOString().slice(0, 10);
+};
+
+const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): PaymentType => {
+  const normalized = String(financialStatus || '').toLowerCase();
+  if (normalized.includes('paid') || normalized.includes('partially')) return 'prepaid';
+  return 'cod';
+};
+
+const mapShopifyFulfillmentStatusToOrderStatus = (fulfillmentStatus: string | null | undefined): OrderStatus => {
+  const normalized = String(fulfillmentStatus || '').toLowerCase();
+  if (normalized.includes('fulfilled')) return 'shipped';
+  if (normalized.includes('partial')) return 'inManufacturing';
+  return 'confirmed';
+};
+
+const findFactoryOrderPatch = (factoryState: AppState, shopifyOrderId: string, shopifyOrderNumber: string) => {
+  const idCandidates = new Set<string>([
+    normalizeOrderIdCandidate(shopifyOrderId),
+    normalizeOrderIdCandidate(shopifyOrderNumber),
+  ].filter(Boolean));
+
+  const numberCandidates = new Set<string>([
+    normalizeOrderNumberCandidate(shopifyOrderId),
+    normalizeOrderNumberCandidate(shopifyOrderNumber),
+  ].filter(Boolean));
+
+  const matchedOrder = factoryState.orders.find((order) => {
+    const orderId = normalizeOrderIdCandidate(order.id);
+    const orderNumber = normalizeOrderNumberCandidate(order.orderNumber);
+    return idCandidates.has(orderId) || numberCandidates.has(orderNumber);
+  });
+
+  if (!matchedOrder) return null;
+  return {
+    customer: String(matchedOrder.customer || '').trim() || undefined,
+    customerEmail: String(matchedOrder.customerEmail || '').trim().toLowerCase() || undefined,
+    phone: String(matchedOrder.phone || '').trim() || undefined,
+    address: String(matchedOrder.address || '').trim() || undefined,
+    pincode: String(matchedOrder.pincode || '').trim() || undefined,
+  };
+};
+
+const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): AppState => {
+  const products = Array.isArray(previewPayload?.products) ? previewPayload.products : [];
+  const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
+
+  const inventory: ReadyInventory[] = products.flatMap((product: any, productIndex: number) => {
+    const variants = Array.isArray(product?.variants) ? product.variants : [];
+    return variants.map((variant: any, variantIndex: number) => ({
+      id: String(variant?.id || `${product?.id || 'shopify-product'}-${variantIndex + 1}`),
+      sku: String(variant?.sku || `${product?.handle || 'shopify'}-${variantIndex + 1}`),
+      size: String(variant?.title || product?.productType || 'N/A'),
+      quantity: Number(variant?.inventoryQuantity || 0),
+      source: 'shopify' as InventorySource,
+      warehouseLocation: 'shopify-sync',
+    }));
+  });
+
+  const shopifyOrders: Order[] = [];
+  const shopifyItems: OrderItem[] = [];
+
+  ordersRaw.forEach((order: any, orderIndex: number) => {
+    const rawOrderId = String(order?.id || `shopify-order-${orderIndex + 1}`).replace(/^gid:\/\/shopify\/Order\//, '');
+    const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
+    const orderNumber = String(order?.name || `#${rawOrderId || orderIndex + 1}`);
+    const createdAt = String(order?.createdAt || new Date().toISOString()).slice(0, 10);
+    const paymentType = mapShopifyFinancialStatusToPaymentType(order?.financialStatus || order?.displayFinancialStatus);
+    const status = mapShopifyFulfillmentStatusToOrderStatus(order?.fulfillmentStatus || order?.displayFulfillmentStatus);
+    const patch = findFactoryOrderPatch(factoryState, orderId, orderNumber);
+
+    const customerName = patch?.customer
+      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+        ? String(
+          order?.customer?.displayName
+          || order?.customer?.name
+          || order?.shippingAddress?.name
+          || order?.billingAddress?.name
+          || ''
+        ).trim()
+        : '')
+      || `Shopify Order ${orderIndex + 1}`;
+
+    const customerEmail = patch?.customerEmail
+      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+        ? String(order?.customer?.email || order?.email || '').trim().toLowerCase() || undefined
+        : undefined);
+
+    const customerPhone = patch?.phone
+      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+        ? String(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone || '').trim() || undefined
+        : undefined);
+
+    const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
+
+    lineItems.forEach((lineItem: any, lineIndex: number) => {
+      const quantity = Math.max(1, Number(lineItem?.quantity || 1));
+      const imageUrl = String(lineItem?.imageUrl || '').trim() || undefined;
+
+      for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
+        const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineIndex + 1}-${bundleIndex + 1}`;
+        const barcode = `${orderId}-${itemId}`;
+        const currentStage: WorkflowStage =
+          status === 'shipped' ? 'shipped'
+            : status === 'delivered' ? 'delivered'
+              : status === 'cancelled' ? 'cancelled'
+                : 'confirmed';
+
+        shopifyItems.push({
+          id: itemId,
+          orderId,
+          orderNumber,
+          productName: String(lineItem?.title || 'Shopify Item'),
+          sku: String(lineItem?.sku || `${orderId}-${lineIndex + 1}`),
+          size: String(lineItem?.variantTitle || 'N/A'),
+          quantity: 1,
+          productImage: imageUrl,
+          variantId: String(lineItem?.variantId || '').trim() || undefined,
+          barcode,
+          workflowStatus: currentStage,
+          currentStage,
+          inventoryUsed: false,
+          inventorySource: undefined,
+          itemNotes: undefined,
+          customer: customerName,
+          customerPhone,
+          customerEmail,
+          dueDate: toDatePlusDays(createdAt, 7),
+          createdAt,
+          handworkRequired: false,
+          priority: 'medium',
+          stageTimeline: [{ stage: currentStage, startedAt: new Date().toISOString() }],
+          qcDecision: undefined,
+        });
+      }
+    });
+
+    const address = patch?.address
+      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+        ? formatAddress(
+          order?.shippingAddress?.address1,
+          order?.shippingAddress?.address2,
+          order?.shippingAddress?.city,
+          order?.shippingAddress?.province,
+          order?.shippingAddress?.zip,
+          order?.shippingAddress?.country,
+        )
+        : '');
+
+    const pincode = patch?.pincode
+      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+        ? String(order?.shippingAddress?.zip || '').trim()
+        : '');
+
+    shopifyOrders.push({
+      id: orderId,
+      shopifyOrderId: String(order?.id || '').trim() || undefined,
+      orderNumber,
+      customer: customerName,
+      phone: customerPhone,
+      customerEmail,
+      address,
+      pincode,
+      paymentType,
+      orderValue: Number(order?.totalPriceSet?.shopMoney?.amount || 0),
+      status,
+      orderNotes: undefined,
+      totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),
+      createdAt,
+      updatedAt: new Date().toISOString(),
+      dueDate: toDatePlusDays(createdAt, 7),
+      sizeVerified: false,
+      shippingMethod: 'Shopify',
+      awbNumber: undefined,
+    });
+  });
+
+  return normalizeState({
+    users: factoryState.users as User[],
+    inventory,
+    fabricInventory: factoryState.fabricInventory as FabricInventory[],
+    items: shopifyItems,
+    orders: shopifyOrders,
+    notifications: factoryState.notifications,
+    otps: {},
+  });
+};
+
+const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
+  if (!SHOPIFY_SYNC_FROM_PREVIEW || !SHOPIFY_PREVIEW_URL) return null;
+  try {
+    const url = new URL(SHOPIFY_PREVIEW_URL);
+    if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', '25');
+    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', '25');
+    if (!url.searchParams.get('includeCustomerDetails')) {
+      url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
+    }
+
+    const response = await fetch(url.toString(), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      cache: 'no-store',
+    });
+
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null);
+    if (!payload || !payload.ok) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+};
+
+const signatureForState = (state: AppState) => {
+  return JSON.stringify({
+    orders: state.orders.map((order) => ({
+      id: order.id,
+      orderNumber: order.orderNumber,
+      customer: order.customer,
+      customerEmail: order.customerEmail,
+      phone: order.phone,
+      status: order.status,
+      paymentType: order.paymentType,
+      orderValue: order.orderValue,
+      totalItems: order.totalItems,
+    })),
+    items: state.items.map((item) => ({
+      id: item.id,
+      orderId: item.orderId,
+      sku: item.sku,
+      currentStage: item.currentStage,
+      barcode: item.barcode,
+    })),
+    inventory: state.inventory.map((entry) => ({
+      id: entry.id,
+      sku: entry.sku,
+      size: entry.size,
+      quantity: entry.quantity,
+    })),
+  });
+};
+
+const shouldSkipSync = () => {
+  if (!globalState.__indubinduWebStateAt) return false;
+  return Date.now() - globalState.__indubinduWebStateAt < SHOPIFY_SYNC_INTERVAL_MS;
+};
+
 export async function loadState(): Promise<AppState> {
-  if (globalState.__indubinduWebState) {
+  if (globalState.__indubinduWebState && shouldSkipSync()) {
     return clone(globalState.__indubinduWebState);
   }
 
@@ -181,8 +476,34 @@ export async function loadState(): Promise<AppState> {
   }
 
   const payload = normalizeState(data.payload);
-  globalState.__indubinduWebState = payload;
-  return clone(payload);
+  let nextState = payload;
+
+  const previewPayload = await fetchShopifyPreviewPayload();
+  if (previewPayload) {
+    const fromShopify = buildShopifyPreviewState(previewPayload, payload);
+    const before = signatureForState(payload);
+    const after = signatureForState(fromShopify);
+
+    if (before !== after) {
+      const { error: syncWriteError } = await supabaseClient
+        .from(SUPABASE_STATE_TABLE)
+        .upsert({
+          id: FACTORY_STATE_ID,
+          payload: fromShopify,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'id' });
+
+      if (!syncWriteError) {
+        nextState = fromShopify;
+      }
+    } else {
+      nextState = fromShopify;
+    }
+  }
+
+  globalState.__indubinduWebState = nextState;
+  globalState.__indubinduWebStateAt = Date.now();
+  return clone(nextState);
 }
 
 export async function saveState(state: AppState): Promise<AppState> {

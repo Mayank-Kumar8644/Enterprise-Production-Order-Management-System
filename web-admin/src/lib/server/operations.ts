@@ -2,6 +2,18 @@ import type { AppState, DashboardStats, Order, OrderItem, OrderStatus, User } fr
 
 const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 
+const ROLE_PREFIX: Record<User['role'], string> = {
+  admin: 'ADM',
+  manager: 'MGR',
+  manufacturing_manager: 'MMG',
+  customer_support: 'SUP',
+  cutting: 'CUT',
+  tailor: 'TLR',
+  handwork: 'HND',
+  qc: 'QC',
+  packing: 'PKG',
+};
+
 const PRIORITY_RANK: Record<string, number> = {
   urgent: 0,
   high: 1,
@@ -279,6 +291,136 @@ export function listWorkers(state: AppState) {
       completedToday,
     };
   });
+}
+
+const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
+
+const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
+
+const ensureUniqueUserIdentifiers = (state: AppState, options: { phone?: string; email?: string; excludeUserId?: number }) => {
+  const phone = options.phone ? normalizePhoneLast10(options.phone) : '';
+  const email = options.email ? normalizeEmail(options.email) : '';
+
+  const conflict = state.users.find((entry) => {
+    if (options.excludeUserId && entry.id === options.excludeUserId) return false;
+    const samePhone = phone && normalizePhoneLast10(entry.phone) === phone;
+    const sameEmail = email && normalizeEmail(entry.email) === email;
+    return !!(samePhone || sameEmail);
+  });
+
+  if (conflict) {
+    throw new Error('Another user already exists with the same phone or email.');
+  }
+};
+
+const generateEmployeeId = (role: User['role'], userId: number) => {
+  const prefix = ROLE_PREFIX[role] || 'USR';
+  return `${prefix}-${String(userId).padStart(3, '0')}`;
+};
+
+export function listTeamUsers(state: AppState) {
+  const users = state.users.filter((entry) => entry.role !== 'admin');
+  const today = new Date().toISOString().slice(0, 10);
+
+  return users
+    .map((user) => {
+      const activeItems = state.items.filter((item) => item.assignedWorkerId === user.id && !TERMINAL_STAGES.has(item.currentStage || item.workflowStatus));
+      const completedToday = state.items.filter((item) =>
+        item.stageTimeline.some((stage) =>
+          stage.workerId === user.id
+          && stage.completedAt
+          && String(stage.completedAt).slice(0, 10) === today
+        )
+      ).length;
+
+      return {
+        ...user,
+        activeItems: activeItems.length,
+        completedToday,
+      };
+    })
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+
+export function createTeamUser(state: AppState, payload: Record<string, any>) {
+  const name = String(payload.name || '').trim();
+  const role = normalizeRole(payload.role) as User['role'];
+  const phone = normalizePhoneLast10(payload.phone);
+  const email = normalizeEmail(payload.email);
+
+  if (!name) throw new Error('Name is required.');
+  if (!phone || phone.length !== 10) throw new Error('A valid 10-digit phone number is required.');
+  if (role === 'admin') throw new Error('Admin users cannot be created from this panel.');
+
+  ensureUniqueUserIdentifiers(state, { phone, email: email || undefined });
+
+  const nextId = state.users.reduce((max, user) => Math.max(max, Number(user.id || 0)), 0) + 1;
+  const user: User = {
+    id: nextId,
+    name,
+    role,
+    phone,
+    email: email || undefined,
+    employeeId: String(payload.employeeId || '').trim() || generateEmployeeId(role, nextId),
+    isActive: payload.isActive === undefined ? true : !!payload.isActive,
+  };
+
+  state.users.push(user);
+  return user;
+}
+
+export function updateTeamUser(state: AppState, userId: number, payload: Record<string, any>) {
+  const user = state.users.find((entry) => Number(entry.id) === Number(userId));
+  if (!user) throw new Error('User not found.');
+  if (user.role === 'admin') throw new Error('Admin users cannot be edited from this panel.');
+
+  const nextName = payload.name !== undefined ? String(payload.name || '').trim() : user.name;
+  const nextPhone = payload.phone !== undefined ? normalizePhoneLast10(payload.phone) : normalizePhoneLast10(user.phone);
+  const nextEmail = payload.email !== undefined ? normalizeEmail(payload.email) : normalizeEmail(user.email);
+  const nextRole = payload.role !== undefined ? (normalizeRole(payload.role) as User['role']) : user.role;
+
+  if (!nextName) throw new Error('Name is required.');
+  if (!nextPhone || nextPhone.length !== 10) throw new Error('A valid 10-digit phone number is required.');
+  if (nextRole === 'admin') throw new Error('Admin role is not supported in this panel.');
+
+  ensureUniqueUserIdentifiers(state, {
+    phone: nextPhone,
+    email: nextEmail || undefined,
+    excludeUserId: user.id,
+  });
+
+  user.name = nextName;
+  user.phone = nextPhone;
+  user.email = nextEmail || undefined;
+  user.role = nextRole;
+
+  if (payload.employeeId !== undefined) {
+    user.employeeId = String(payload.employeeId || '').trim() || generateEmployeeId(nextRole, user.id);
+  } else if (!user.employeeId) {
+    user.employeeId = generateEmployeeId(nextRole, user.id);
+  }
+
+  if (payload.isActive !== undefined) {
+    user.isActive = !!payload.isActive;
+  }
+
+  return user;
+}
+
+export function removeTeamUser(state: AppState, userId: number) {
+  const index = state.users.findIndex((entry) => Number(entry.id) === Number(userId));
+  if (index < 0) throw new Error('User not found.');
+
+  const user = state.users[index];
+  if (user.role === 'admin') throw new Error('Admin users cannot be removed from this panel.');
+
+  const hasActiveAssignments = state.items.some((item) => item.assignedWorkerId === user.id && !TERMINAL_STAGES.has(item.currentStage || item.workflowStatus));
+  if (hasActiveAssignments) {
+    throw new Error('User has active assignments. Unassign their items before removing this user.');
+  }
+
+  state.users.splice(index, 1);
+  return { success: true };
 }
 
 export function getOrderHistoryForCustomer(state: AppState, customerKey: string) {

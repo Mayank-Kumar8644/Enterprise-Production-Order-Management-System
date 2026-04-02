@@ -71,3 +71,23 @@ export const WEB_ADMIN_SESSION_TTL_HOURS = Math.max(
   1,
   Number(process.env.WEB_ADMIN_SESSION_TTL_HOURS || 12)
 );
+
+export const SHOPIFY_PREVIEW_URL = String(
+  process.env.SHOPIFY_PREVIEW_URL
+  || (SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/shopify-preview` : '')
+).trim();
+
+export const SHOPIFY_SYNC_FROM_PREVIEW = toBool(
+  process.env.SHOPIFY_SYNC_FROM_PREVIEW,
+  true
+);
+
+export const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = toBool(
+  process.env.SHOPIFY_INCLUDE_CUSTOMER_DETAILS,
+  false
+);
+
+export const SHOPIFY_SYNC_INTERVAL_MS = Math.max(
+  10_000,
+  Number(process.env.SHOPIFY_SYNC_INTERVAL_MS || 60_000)
+);

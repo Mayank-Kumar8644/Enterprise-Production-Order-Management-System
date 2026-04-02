@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
-import { apiGet, apiPatch, apiPost } from '@/lib/client/api';
+import { apiDelete, apiGet, apiPatch, apiPost } from '@/lib/client/api';
 
 type DashboardStats = {
   totalOrders: number;
@@ -23,6 +23,18 @@ type Worker = {
   id: number;
   name: string;
   role: string;
+  activeItems: number;
+  completedToday: number;
+};
+
+type TeamUser = {
+  id: number;
+  name: string;
+  role: string;
+  phone?: string;
+  email?: string;
+  employeeId?: string;
+  isActive?: boolean;
   activeItems: number;
   completedToday: number;
 };
@@ -111,6 +123,24 @@ type CustomerHistory = {
   previousProducts: string[];
 };
 
+type ViewTab = 'workbench' | 'review' | 'inventory' | 'team' | 'reports';
+
+type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
+
+type UserFormState = {
+  name: string;
+  phone: string;
+  email: string;
+  role: string;
+  employeeId: string;
+  isActive: boolean;
+};
+
+const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
+const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
+const TEAM_PAGE_SIZE = 8;
+const REVIEW_PAGE_SIZE = 8;
+
 const stageOptions = [
   'confirmed',
   'readyForCutting',
@@ -143,7 +173,11 @@ export default function DashboardPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
+  const [viewTab, setViewTab] = useState<ViewTab>('workbench');
   const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
+  const [reviewSearch, setReviewSearch] = useState('');
+  const [reviewPage, setReviewPage] = useState(1);
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -164,12 +198,53 @@ export default function DashboardPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [barcodeSearch, setBarcodeSearch] = useState('');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
+  const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamSearch, setTeamSearch] = useState('');
+  const [teamRoleFilter, setTeamRoleFilter] = useState('all');
+  const [teamPage, setTeamPage] = useState(1);
+  const [showUserModal, setShowUserModal] = useState(false);
+  const [editingUserId, setEditingUserId] = useState<number | null>(null);
+  const [userForm, setUserForm] = useState<UserFormState>({
+    name: '',
+    phone: '',
+    email: '',
+    role: 'tailor',
+    employeeId: '',
+    isActive: true,
+  });
 
   const isAdminView = currentUser?.interface === 'admin';
+
+  const manageableRoles = useMemo(() => {
+    if (currentUser?.role === 'admin') return ['manager', 'manufacturing_manager', ...MANAGER_TEAM_ROLES];
+    if (currentUser?.role === 'manager') return [...MANAGER_TEAM_ROLES];
+    if (currentUser?.role === 'manufacturing_manager') return [...MANUFACTURING_TEAM_ROLES];
+    return [] as string[];
+  }, [currentUser?.role]);
+
+  const canManageMember = useCallback((user: TeamUser) => {
+    if (currentUser?.role === 'admin') return user.role !== 'admin';
+    if (currentUser?.role === 'manager') return MANAGER_TEAM_ROLES.includes(user.role);
+    if (currentUser?.role === 'manufacturing_manager') return MANUFACTURING_TEAM_ROLES.includes(user.role);
+    return false;
+  }, [currentUser?.role]);
 
   const redirectToLogin = useCallback(() => {
     router.replace('/login');
   }, [router]);
+
+  const loadTeamUsers = useCallback(async () => {
+    setTeamLoading(true);
+    try {
+      const users = await apiGet<TeamUser[]>('/api/users');
+      setTeamUsers(users);
+    } catch (err) {
+      setError((err as Error).message || 'Unable to load team users.');
+    } finally {
+      setTeamLoading(false);
+    }
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -180,6 +255,7 @@ export default function DashboardPage() {
 
       const data = await apiGet<DashboardPayload>('/api/dashboard');
       setPayload(data);
+      void loadTeamUsers();
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
       setActiveOrderId((prev) => prev || firstOrder?.id || null);
@@ -193,7 +269,7 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [redirectToLogin]);
+  }, [redirectToLogin, loadTeamUsers]);
 
   useEffect(() => {
     void loadDashboard();
@@ -501,6 +577,213 @@ export default function DashboardPage() {
     };
   }, [payload]);
 
+  const reviewItems = useMemo(() => {
+    if (!payload) return [];
+    const token = reviewSearch.trim().toLowerCase();
+    const all = payload.allOrders.flatMap((order) =>
+      order.items.map((item) => ({
+        ...item,
+        reviewOrderId: order.id,
+        reviewOrderNumber: order.orderNumber,
+        reviewCustomer: order.customer,
+        reviewPaymentType: order.paymentType,
+        reviewStatus: order.status,
+        reviewSizeVerified: !!order.sizeVerified,
+        reviewInventoryReviewed: typeof item.inventoryUsed === 'boolean',
+      }))
+    );
+
+    return all.filter((item) => {
+      const eligible =
+        (item.reviewPaymentType === 'cod' && item.reviewStatus === 'confirmed') ||
+        (item.reviewPaymentType === 'prepaid' && item.reviewStatus === 'confirmed' && item.reviewSizeVerified);
+
+      if (!eligible) return false;
+      if (reviewFilter === 'queue') return !item.reviewInventoryReviewed;
+      if (reviewFilter === 'cod') return item.reviewPaymentType === 'cod';
+      if (reviewFilter === 'prepaid') return item.reviewPaymentType === 'prepaid';
+      if (reviewFilter === 'inventory') return item.inventoryUsed === true;
+      if (reviewFilter === 'not-inventory') {
+        if (item.inventoryUsed !== false) return false;
+      }
+
+      if (!token) return true;
+      const haystack = [
+        item.reviewOrderNumber,
+        item.reviewCustomer,
+        item.productName,
+        item.sku,
+        item.id,
+        item.barcode,
+      ].join(' ').toLowerCase();
+      return haystack.includes(token);
+    });
+  }, [payload, reviewFilter, reviewSearch]);
+
+  const reviewCount = useMemo(() => {
+    return reviewItems.filter((item) => !item.reviewInventoryReviewed).length;
+  }, [reviewItems]);
+
+  const reviewPageCount = useMemo(() => {
+    return Math.max(1, Math.ceil(reviewItems.length / REVIEW_PAGE_SIZE));
+  }, [reviewItems.length]);
+
+  const reviewPageItems = useMemo(() => {
+    const safePage = Math.min(reviewPage, reviewPageCount);
+    const offset = (safePage - 1) * REVIEW_PAGE_SIZE;
+    return reviewItems.slice(offset, offset + REVIEW_PAGE_SIZE);
+  }, [reviewItems, reviewPage, reviewPageCount]);
+
+  useEffect(() => {
+    setReviewPage((prev) => Math.min(prev, reviewPageCount));
+  }, [reviewPageCount]);
+
+  const filteredTeamUsers = useMemo(() => {
+    const token = teamSearch.trim().toLowerCase();
+    return teamUsers.filter((member) => {
+      if (teamRoleFilter !== 'all' && member.role !== teamRoleFilter) return false;
+      if (!token) return true;
+      const haystack = [
+        member.name,
+        member.role,
+        member.phone,
+        member.email,
+        member.employeeId,
+      ].join(' ').toLowerCase();
+      return haystack.includes(token);
+    });
+  }, [teamUsers, teamSearch, teamRoleFilter]);
+
+  const teamPageCount = useMemo(() => {
+    return Math.max(1, Math.ceil(filteredTeamUsers.length / TEAM_PAGE_SIZE));
+  }, [filteredTeamUsers.length]);
+
+  const pagedTeamUsers = useMemo(() => {
+    const safePage = Math.min(teamPage, teamPageCount);
+    const offset = (safePage - 1) * TEAM_PAGE_SIZE;
+    return filteredTeamUsers.slice(offset, offset + TEAM_PAGE_SIZE);
+  }, [filteredTeamUsers, teamPage, teamPageCount]);
+
+  useEffect(() => {
+    setTeamPage((prev) => Math.min(prev, teamPageCount));
+  }, [teamPageCount]);
+
+  const resetUserForm = useCallback(() => {
+    setEditingUserId(null);
+    setUserForm({
+      name: '',
+      phone: '',
+      email: '',
+      role: 'tailor',
+      employeeId: '',
+      isActive: true,
+    });
+  }, []);
+
+  const openCreateUser = () => {
+    resetUserForm();
+    if (manageableRoles.length) {
+      setUserForm((prev) => ({ ...prev, role: manageableRoles[0] }));
+    }
+    setShowUserModal(true);
+  };
+
+  const openEditUser = (user: TeamUser) => {
+    if (!canManageMember(user)) {
+      setError('You can only edit users mapped to your role permissions.');
+      return;
+    }
+    setEditingUserId(user.id);
+    setUserForm({
+      name: user.name || '',
+      phone: String(user.phone || '').replace(/\D/g, '').slice(-10),
+      email: user.email || '',
+      role: user.role || 'tailor',
+      employeeId: user.employeeId || '',
+      isActive: user.isActive !== false,
+    });
+    setShowUserModal(true);
+  };
+
+  const saveUser = async () => {
+    const cleanName = String(userForm.name || '').trim();
+    const cleanPhone = String(userForm.phone || '').replace(/\D/g, '').slice(-10);
+    const cleanEmail = String(userForm.email || '').trim().toLowerCase();
+
+    if (!cleanName || cleanPhone.length !== 10) {
+      setError('Please enter a valid name and 10-digit phone number.');
+      return;
+    }
+
+    if (!manageableRoles.includes(userForm.role)) {
+      setError('You do not have permission to assign this role.');
+      return;
+    }
+
+    if (editingUserId) {
+      const target = teamUsers.find((member) => member.id === editingUserId);
+      if (!target || !canManageMember(target)) {
+        setError('You do not have permission to edit this user.');
+        return;
+      }
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = {
+        name: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+        role: userForm.role,
+        employeeId: String(userForm.employeeId || '').trim() || undefined,
+        isActive: userForm.isActive,
+      };
+
+      const nextUsers = editingUserId
+        ? await apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload)
+        : await apiPost<TeamUser[]>('/api/users', payload);
+
+      setTeamUsers(nextUsers);
+      setShowUserModal(false);
+      resetUserForm();
+    } catch (err) {
+      setError((err as Error).message || 'Could not save user.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeUser = async (userId: number) => {
+    const target = teamUsers.find((member) => member.id === userId);
+    if (!target || !canManageMember(target)) {
+      setError('You do not have permission to remove this user.');
+      return;
+    }
+
+    const confirmed = window.confirm('Remove this user from team?');
+    if (!confirmed) return;
+
+    setSaving(true);
+    setError(null);
+    try {
+      const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`);
+      setTeamUsers(nextUsers);
+    } catch (err) {
+      setError((err as Error).message || 'Could not remove user.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openStatusWorkbench = (status: string) => {
+    setViewTab('workbench');
+    setFilterStatus(status);
+    setTab('all');
+  };
+
+  const canOpenUserModal = manageableRoles.length > 0;
+
   if (loading) {
     return (
       <main className="page-shell loading-shell">
@@ -544,6 +827,15 @@ export default function DashboardPage() {
 
       {error ? <p className="error-banner">{error}</p> : null}
 
+      <section className="view-tabs">
+        <button className={viewTab === 'workbench' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('workbench')}>Workbench</button>
+        <button className={viewTab === 'review' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('review')}>Inventory Queue {reviewCount > 0 ? `(${reviewCount})` : ''}</button>
+        <button className={viewTab === 'inventory' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
+        <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
+        <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
+      </section>
+
+      {viewTab === 'workbench' ? (
       <section className={isAdminView ? 'dashboard-grid' : 'dashboard-grid manager-layout'}>
         <aside className="panel list-panel">
           <div className="list-topbar">
@@ -812,6 +1104,201 @@ export default function DashboardPage() {
           </aside>
         ) : null}
       </section>
+      ) : null}
+
+      {viewTab === 'review' ? (
+        <section className="panel review-panel">
+          <div className="review-filter-row">
+            <button className={reviewFilter === 'queue' ? 'tab-btn active' : 'tab-btn'} onClick={() => setReviewFilter('queue')}>To Review</button>
+            <button className={reviewFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setReviewFilter('all')}>All</button>
+            <button className={reviewFilter === 'cod' ? 'tab-btn active' : 'tab-btn'} onClick={() => setReviewFilter('cod')}>COD</button>
+            <button className={reviewFilter === 'prepaid' ? 'tab-btn active' : 'tab-btn'} onClick={() => setReviewFilter('prepaid')}>Prepaid</button>
+            <button className={reviewFilter === 'inventory' ? 'tab-btn active' : 'tab-btn'} onClick={() => setReviewFilter('inventory')}>In Inventory</button>
+            <button className={reviewFilter === 'not-inventory' ? 'tab-btn active' : 'tab-btn'} onClick={() => setReviewFilter('not-inventory')}>Not In Inventory</button>
+          </div>
+            <div className="control-row">
+              <input
+                className="search-input"
+                placeholder="Search order/customer/SKU/barcode"
+                value={reviewSearch}
+                onChange={(event) => {
+                  setReviewSearch(event.target.value);
+                  setReviewPage(1);
+                }}
+              />
+            </div>
+          <div className="review-grid">
+              {reviewPageItems.length ? reviewPageItems.map((item) => (
+              <article key={item.id} className="review-card" onClick={() => { setViewTab('workbench'); setActiveOrderId(item.reviewOrderId); setFocusedItemId(item.id); }}>
+                <div className="review-card-top">
+                  <strong>{item.reviewOrderNumber}</strong>
+                  <span className={`status-pill status-${item.reviewStatus}`}>{item.reviewPaymentType.toUpperCase()}</span>
+                </div>
+                <p>{item.reviewCustomer}</p>
+                <p>{item.productName} • {item.sku} • {item.currentStage}</p>
+                <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? 'In Inventory' : 'Not In Inventory') : 'Pending'}</p>
+                <div className="action-row">
+                  <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, true); }} disabled={saving}>In Inventory</button>
+                  <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, false); }} disabled={saving}>Not In Inventory</button>
+                </div>
+              </article>
+            )) : <p className="empty-text">No review items found.</p>}
+          </div>
+            <div className="pager-row">
+              <button className="ghost-btn" onClick={() => setReviewPage((prev) => Math.max(1, prev - 1))} disabled={reviewPage <= 1}>Previous</button>
+              <span>Page {Math.min(reviewPage, reviewPageCount)} / {reviewPageCount}</span>
+              <button className="ghost-btn" onClick={() => setReviewPage((prev) => Math.min(reviewPageCount, prev + 1))} disabled={reviewPage >= reviewPageCount}>Next</button>
+            </div>
+        </section>
+      ) : null}
+
+      {viewTab === 'inventory' ? (
+        <section className="inventory-layout">
+          <article className="panel inventory-panel">
+            <h3>Fabric Inventory</h3>
+            <div className="stack-list">
+              {payload.fabricInventory.map((fabric) => (
+                <div key={fabric.id} className="mini-row clickable" onClick={() => setViewTab('reports')}>
+                  <strong>{fabric.fabricName}</strong>
+                  <span>{fabric.stockMeters}m / threshold {fabric.lowStockThreshold}m</span>
+                </div>
+              ))}
+            </div>
+          </article>
+          <article className="panel inventory-panel">
+            <h3>Ready Product Inventory</h3>
+            <div className="stack-list">
+              {payload.readyInventory.map((inv) => (
+                <div key={inv.id} className="mini-row clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); setTab('all'); }}>
+                  <strong>{inv.sku}</strong>
+                  <span>{inv.size} • qty {inv.quantity} • {inv.source}</span>
+                </div>
+              ))}
+            </div>
+          </article>
+        </section>
+      ) : null}
+
+      {viewTab === 'team' ? (
+        <section className="panel team-panel">
+          <div className="team-header">
+            <h3>Team Management</h3>
+              <button className="solid-btn" onClick={openCreateUser} disabled={saving || !canOpenUserModal}>Add User</button>
+          </div>
+            <div className="control-row two-col">
+              <input
+                className="search-input"
+                placeholder="Search name, phone, email, employee id"
+                value={teamSearch}
+                onChange={(event) => {
+                  setTeamSearch(event.target.value);
+                  setTeamPage(1);
+                }}
+              />
+              <select
+                value={teamRoleFilter}
+                onChange={(event) => {
+                  setTeamRoleFilter(event.target.value);
+                  setTeamPage(1);
+                }}
+              >
+                <option value="all">All Roles</option>
+                <option value="manager">manager</option>
+                <option value="manufacturing_manager">manufacturing_manager</option>
+                <option value="customer_support">customer_support</option>
+                <option value="cutting">cutting</option>
+                <option value="tailor">tailor</option>
+                <option value="handwork">handwork</option>
+                <option value="qc">qc</option>
+                <option value="packing">packing</option>
+              </select>
+            </div>
+          {teamLoading ? <p className="empty-text">Loading team...</p> : null}
+          <div className="team-grid">
+              {pagedTeamUsers.length ? pagedTeamUsers.map((member) => (
+              <article key={member.id} className="team-card">
+                <div className="team-top">
+                  <strong>{member.name}</strong>
+                  <span className="status-pill status-confirmed">{member.role}</span>
+                </div>
+                <p>{member.phone || 'No phone'} • {member.email || 'No email'}</p>
+                <p>Employee ID: {member.employeeId || 'N/A'}</p>
+                <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
+                <div className="action-row">
+                    <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || !canManageMember(member)}>Edit</button>
+                    <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || !canManageMember(member)}>Remove</button>
+                </div>
+              </article>
+              )) : <p className="empty-text">No team users found.</p>}
+          </div>
+            <div className="pager-row">
+              <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.max(1, prev - 1))} disabled={teamPage <= 1}>Previous</button>
+              <span>Page {Math.min(teamPage, teamPageCount)} / {teamPageCount}</span>
+              <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.min(teamPageCount, prev + 1))} disabled={teamPage >= teamPageCount}>Next</button>
+            </div>
+        </section>
+      ) : null}
+
+      {viewTab === 'reports' ? (
+        <section className="reports-layout">
+          <article className="panel reports-panel">
+            <h3>Order Status Overview</h3>
+            <div className="report-cards">
+              <button className="report-chip" onClick={() => openStatusWorkbench('pendingConfirmation')}>Pending Confirmation: {payload.stats.codPending + payload.stats.prepaidPending}</button>
+              <button className="report-chip" onClick={() => openStatusWorkbench('confirmed')}>Confirmed: {payload.allOrders.filter((o) => o.status === 'confirmed').length}</button>
+              <button className="report-chip" onClick={() => openStatusWorkbench('inManufacturing')}>In Manufacturing: {payload.stats.inManufacturing}</button>
+              <button className="report-chip" onClick={() => openStatusWorkbench('readyForShipping')}>Ready to Ship: {payload.stats.readyToShip}</button>
+              <button className="report-chip" onClick={() => openStatusWorkbench('shipped')}>Shipped: {payload.stats.shipped}</button>
+              <button className="report-chip" onClick={() => openStatusWorkbench('delivered')}>Delivered: {payload.stats.delivered}</button>
+            </div>
+          </article>
+          <article className="panel reports-panel">
+            <h3>Demand & Quality Insights</h3>
+            <div className="stack-list">
+              <div className="mini-row"><strong>Fast Moving</strong><span>{analytics?.fastMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span></div>
+              <div className="mini-row"><strong>Slow Moving</strong><span>{analytics?.slowMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span></div>
+              <div className="mini-row"><strong>QC Rejection Rate</strong><span>{analytics?.qcRejectionRate ?? 0}%</span></div>
+              <div className="mini-row"><strong>Delayed Orders</strong><span>{payload.stats.delayedOrders}</span></div>
+              <div className="mini-row"><strong>Low Fabric Alerts</strong><span>{payload.stats.lowFabricAlerts}</span></div>
+            </div>
+          </article>
+          <article className="panel reports-panel">
+            <h3>Worker Productivity</h3>
+            <div className="stack-list">
+              {payload.workers.map((worker) => (
+                <div key={worker.id} className="mini-row clickable" onClick={() => { setViewTab('workbench'); setSearch(worker.name); }}>
+                  <strong>{worker.name}</strong>
+                  <span>{worker.role} • active {worker.activeItems} • done {worker.completedToday}</span>
+                </div>
+              ))}
+            </div>
+          </article>
+        </section>
+      ) : null}
+
+      {showUserModal ? (
+        <div className="modal-overlay" onClick={() => { setShowUserModal(false); resetUserForm(); }}>
+          <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+            <h3>{editingUserId ? 'Edit Team User' : 'Add Team User'}</h3>
+            <label>Name<input value={userForm.name} onChange={(e) => setUserForm((prev) => ({ ...prev, name: e.target.value }))} /></label>
+            <label>Phone (10 digits)<input value={userForm.phone} onChange={(e) => setUserForm((prev) => ({ ...prev, phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} /></label>
+            <label>Email<input value={userForm.email} onChange={(e) => setUserForm((prev) => ({ ...prev, email: e.target.value }))} /></label>
+            <label>Role
+              <select value={userForm.role} onChange={(e) => setUserForm((prev) => ({ ...prev, role: e.target.value }))}>
+                {manageableRoles.map((role) => (
+                  <option key={role} value={role}>{role}</option>
+                ))}
+              </select>
+            </label>
+            <label>Employee ID<input value={userForm.employeeId} onChange={(e) => setUserForm((prev) => ({ ...prev, employeeId: e.target.value }))} /></label>
+            <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
+            <div className="action-row">
+              <button className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
+              <button className="solid-btn" onClick={() => void saveUser()} disabled={saving}>{editingUserId ? 'Save Changes' : 'Add User'}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }

@@ -36,3 +36,14 @@ export async function apiPost<T>(url: string, body: Record<string, unknown>): Pr
   }
   return payload.data as T;
 }
+
+export async function apiDelete<T>(url: string): Promise<T> {
+  const response = await fetch(url, {
+    method: 'DELETE',
+  });
+  const payload = await response.json();
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.message || `Request failed: ${response.status}`);
+  }
+  return payload.data as T;
+}
