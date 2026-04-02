@@ -32,13 +32,25 @@ function normalizeIndianPhone(phone: string) {
 
 function authErrorMessage(error: unknown) {
   const value = String((error as { message?: string })?.message || 'Unable to sign in.').trim();
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  const low = value.toLowerCase();
+
+  if (low.includes('auth/unauthorized-domain') || low.includes('not authorized for oauth operations')) {
+    return `This domain (${host}) is not authorized in Firebase Auth. Add it in Firebase Console -> Authentication -> Settings -> Authorized domains, then retry.`;
+  }
+  if (low.includes('auth/operation-not-allowed')) {
+    return 'The requested sign-in provider is disabled in Firebase Auth. Enable Google and/or Phone provider in Authentication -> Sign-in method.';
+  }
+  if (low.includes('auth/invalid-api-key')) {
+    return 'Firebase API key is invalid for this deployment. Check NEXT_PUBLIC_FIREBASE_API_KEY in Vercel environment variables.';
+  }
   if (value.toLowerCase().includes('invalid-app-credential')) {
     return 'OTP app credential is rejected for this host. Use Google sign-in for web, or allow this web origin in Firebase auth settings.';
   }
-  if (value.toLowerCase().includes('recaptcha')) {
+  if (low.includes('recaptcha')) {
     return 'Verification is required before OTP can be sent. Please try again.';
   }
-  if (value.toLowerCase().includes('popup')) {
+  if (low.includes('popup')) {
     return 'Google sign-in popup was blocked or closed. Please try again.';
   }
   return value;
