@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
-import { apiDelete, apiGet, apiPatch, apiPost } from '@/lib/client/api';
+import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, setWebStateId, type WebStateId } from '@/lib/client/api';
 
 type DashboardStats = {
   totalOrders: number;
@@ -42,8 +42,20 @@ type TeamUser = {
 type FabricRow = {
   id: string;
   fabricName: string;
+  sku: string;
+  color?: string;
   stockMeters: number;
+  reservedMeters?: number;
   lowStockThreshold: number;
+};
+
+type ProductFabricRule = {
+  id: string;
+  sku?: string;
+  productName?: string;
+  fabricId: string;
+  metersPerUnit: number;
+  updatedAt: string;
 };
 
 type InventoryRow = {
@@ -103,6 +115,7 @@ type DashboardPayload = {
   allOrders: OrderRow[];
   workers: Worker[];
   fabricInventory: FabricRow[];
+  productFabricRules: ProductFabricRule[];
   readyInventory: InventoryRow[];
 };
 
@@ -134,6 +147,13 @@ type UserFormState = {
   role: string;
   employeeId: string;
   isActive: boolean;
+};
+
+type FabricRuleForm = {
+  sku: string;
+  productName: string;
+  fabricId: string;
+  metersPerUnit: string;
 };
 
 const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
@@ -173,6 +193,7 @@ export default function DashboardPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
+  const [stateId, setStateId] = useState<WebStateId>('factory');
   const [viewTab, setViewTab] = useState<ViewTab>('workbench');
   const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
@@ -212,6 +233,13 @@ export default function DashboardPage() {
     role: 'tailor',
     employeeId: '',
     isActive: true,
+  });
+  const [fabricRules, setFabricRules] = useState<ProductFabricRule[]>([]);
+  const [fabricRuleForm, setFabricRuleForm] = useState<FabricRuleForm>({
+    sku: '',
+    productName: '',
+    fabricId: '',
+    metersPerUnit: '',
   });
 
   const isAdminView = currentUser?.interface === 'admin';
@@ -255,6 +283,7 @@ export default function DashboardPage() {
 
       const data = await apiGet<DashboardPayload>('/api/dashboard');
       setPayload(data);
+      setFabricRules(data.productFabricRules || []);
       void loadTeamUsers();
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
@@ -272,8 +301,18 @@ export default function DashboardPage() {
   }, [redirectToLogin, loadTeamUsers]);
 
   useEffect(() => {
+    setStateId(getWebStateId());
+  }, []);
+
+  useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  const changeStateId = (next: WebStateId) => {
+    setWebStateId(next);
+    setStateId(next);
+    void loadDashboard();
+  };
 
   const logout = async () => {
     setSaving(true);
@@ -784,6 +823,63 @@ export default function DashboardPage() {
 
   const canOpenUserModal = manageableRoles.length > 0;
 
+  const fabricHealth = (fabric: FabricRow) => {
+    if (fabric.stockMeters <= fabric.lowStockThreshold) return 'red';
+    if (fabric.stockMeters <= fabric.lowStockThreshold * 1.5) return 'yellow';
+    return 'green';
+  };
+
+  const saveFabricRule = async () => {
+    const sku = String(fabricRuleForm.sku || '').trim();
+    const productName = String(fabricRuleForm.productName || '').trim();
+    const fabricId = String(fabricRuleForm.fabricId || '').trim();
+    const metersPerUnit = Number(fabricRuleForm.metersPerUnit || 0);
+
+    if ((!sku && !productName) || !fabricId || metersPerUnit <= 0) {
+      setError('Please enter SKU or product name, select fabric, and set a valid usage in meters.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      const nextRules = await apiPatch<ProductFabricRule[]>('/api/fabric/config', {
+        rules: [
+          ...fabricRules,
+          {
+            id: `rule-${Date.now()}`,
+            sku: sku || undefined,
+            productName: productName || undefined,
+            fabricId,
+            metersPerUnit,
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      });
+      setFabricRules(nextRules);
+      setFabricRuleForm({ sku: '', productName: '', fabricId: '', metersPerUnit: '' });
+    } catch (err) {
+      setError((err as Error).message || 'Unable to save fabric usage rule.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const removeFabricRule = async (ruleId: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const nextRules = await apiPatch<ProductFabricRule[]>('/api/fabric/config', {
+        rules: fabricRules.filter((rule) => rule.id !== ruleId),
+      });
+      setFabricRules(nextRules);
+    } catch (err) {
+      setError((err as Error).message || 'Unable to remove fabric usage rule.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   if (loading) {
     return (
       <main className="page-shell loading-shell">
@@ -809,8 +905,16 @@ export default function DashboardPage() {
         <div className="header-actions">
           <div className="user-chip">
             <strong>{currentUser?.name || 'User'}</strong>
-            <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'}</span>
+            <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
           </div>
+          <select
+            value={stateId}
+            onChange={(event) => changeStateId(event.target.value as WebStateId)}
+            disabled={saving}
+          >
+            <option value="factory">factory</option>
+            <option value="shopify-cache">shopify-cache</option>
+          </select>
           <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
           <button className="solid-btn" onClick={() => void loadDashboard()} disabled={saving}>Refresh Sync</button>
         </div>
@@ -1158,9 +1262,9 @@ export default function DashboardPage() {
             <h3>Fabric Inventory</h3>
             <div className="stack-list">
               {payload.fabricInventory.map((fabric) => (
-                <div key={fabric.id} className="mini-row clickable" onClick={() => setViewTab('reports')}>
+                <div key={fabric.id} className={`mini-row clickable fabric-${fabricHealth(fabric)}`} onClick={() => setViewTab('reports')}>
                   <strong>{fabric.fabricName}</strong>
-                  <span>{fabric.stockMeters}m / threshold {fabric.lowStockThreshold}m</span>
+                  <span>{fabric.stockMeters}m / threshold {fabric.lowStockThreshold}m • reserved {Number(fabric.reservedMeters || 0).toFixed(1)}m</span>
                 </div>
               ))}
             </div>
@@ -1174,6 +1278,50 @@ export default function DashboardPage() {
                   <span>{inv.size} • qty {inv.quantity} • {inv.source}</span>
                 </div>
               ))}
+            </div>
+          </article>
+          <article className="panel inventory-panel inventory-rules-panel">
+            <h3>Product Fabric Usage Rules</h3>
+            <p className="rules-help">Set how much fabric is consumed when an item moves to cutting.</p>
+            <div className="control-row">
+              <input
+                placeholder="SKU (preferred)"
+                value={fabricRuleForm.sku}
+                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, sku: event.target.value }))}
+              />
+              <input
+                placeholder="Product Name (fallback match)"
+                value={fabricRuleForm.productName}
+                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, productName: event.target.value }))}
+              />
+              <select
+                value={fabricRuleForm.fabricId}
+                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, fabricId: event.target.value }))}
+              >
+                <option value="">Select fabric</option>
+                {payload.fabricInventory.map((fabric) => (
+                  <option key={fabric.id} value={fabric.id}>{fabric.fabricName} ({fabric.sku})</option>
+                ))}
+              </select>
+              <input
+                placeholder="Meters per unit"
+                value={fabricRuleForm.metersPerUnit}
+                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, metersPerUnit: event.target.value }))}
+              />
+              <button className="solid-btn" onClick={() => void saveFabricRule()} disabled={saving}>Add Rule</button>
+            </div>
+
+            <div className="stack-list">
+              {fabricRules.length ? fabricRules.map((rule) => {
+                const mappedFabric = payload.fabricInventory.find((entry) => entry.id === rule.fabricId);
+                return (
+                  <div key={rule.id} className="mini-row">
+                    <strong>{rule.sku || rule.productName}</strong>
+                    <span>{mappedFabric?.fabricName || rule.fabricId} • {rule.metersPerUnit}m per unit</span>
+                    <button className="danger-btn" onClick={() => void removeFabricRule(rule.id)} disabled={saving}>Remove</button>
+                  </div>
+                );
+              }) : <p className="empty-text">No fabric usage rules configured.</p>}
             </div>
           </article>
         </section>

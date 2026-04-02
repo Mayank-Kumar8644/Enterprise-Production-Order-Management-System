@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { getOrderHistoryForCustomer } from '@/lib/server/operations';
-import { loadState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -14,7 +14,7 @@ export async function GET(request: Request) {
       return fail('Query parameter q is required.', 400);
     }
 
-    const state = await loadState();
+    const state = await loadState({ stateId: getStateIdFromRequest(request) });
     return ok(getOrderHistoryForCustomer(state, customerKey));
   } catch (error) {
     return fail('Unable to load customer history.', 500, (error as Error).message);

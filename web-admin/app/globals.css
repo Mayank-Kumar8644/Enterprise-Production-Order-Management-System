@@ -728,6 +728,28 @@ textarea {
   cursor: pointer;
 }
 
+.fabric-green {
+  border-left: 4px solid #2f7d4a;
+}
+
+.fabric-yellow {
+  border-left: 4px solid #b86000;
+}
+
+.fabric-red {
+  border-left: 4px solid #a01f2e;
+}
+
+.inventory-rules-panel {
+  grid-column: 1 / -1;
+}
+
+.rules-help {
+  margin: 4px 0 10px;
+  color: #6f3e47;
+  font-size: 12px;
+}
+
 .report-chip {
   border: 1px solid #e6c2c9;
   background: #fff;

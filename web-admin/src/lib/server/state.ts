@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   FACTORY_STATE_ID,
+  SHOPIFY_CACHE_STATE_ID,
   SHOPIFY_INCLUDE_CUSTOMER_DETAILS,
   SHOPIFY_PREVIEW_URL,
   SHOPIFY_SYNC_FROM_PREVIEW,
@@ -24,8 +25,28 @@ import type {
 } from './domain';
 
 const globalState = globalThis as unknown as {
-  __indubinduWebState?: AppState;
-  __indubinduWebStateAt?: number;
+  __indubinduWebStateById?: Record<string, AppState>;
+  __indubinduWebStateAtById?: Record<string, number>;
+};
+
+const STATE_ID_HEADER = 'x-indubindu-state-id';
+const ALLOWED_STATE_IDS = new Set([FACTORY_STATE_ID, SHOPIFY_CACHE_STATE_ID]);
+
+export const getStateIdFromRequest = (request: Request) => {
+  const token = String(request.headers.get(STATE_ID_HEADER) || '').trim();
+  if (!token) return FACTORY_STATE_ID;
+  return ALLOWED_STATE_IDS.has(token) ? token : FACTORY_STATE_ID;
+};
+
+const getCachedState = (stateId: string) => {
+  return globalState.__indubinduWebStateById?.[stateId];
+};
+
+const setCachedState = (stateId: string, state: AppState) => {
+  if (!globalState.__indubinduWebStateById) globalState.__indubinduWebStateById = {};
+  if (!globalState.__indubinduWebStateAtById) globalState.__indubinduWebStateAtById = {};
+  globalState.__indubinduWebStateById[stateId] = state;
+  globalState.__indubinduWebStateAtById[stateId] = Date.now();
 };
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
@@ -164,6 +185,7 @@ const normalizeState = (raw: any): AppState => {
     users: Array.isArray(state.users) ? state.users : [],
     inventory: Array.isArray(state.inventory) ? state.inventory : [],
     fabricInventory: Array.isArray(state.fabricInventory) ? state.fabricInventory : [],
+    productFabricRules: Array.isArray(state.productFabricRules) ? state.productFabricRules : [],
     items,
     orders,
     notifications: Array.isArray(state.notifications) ? state.notifications : [],
@@ -447,14 +469,17 @@ const signatureForState = (state: AppState) => {
   });
 };
 
-const shouldSkipSync = () => {
-  if (!globalState.__indubinduWebStateAt) return false;
-  return Date.now() - globalState.__indubinduWebStateAt < SHOPIFY_SYNC_INTERVAL_MS;
+const shouldSkipSync = (stateId: string) => {
+  const last = globalState.__indubinduWebStateAtById?.[stateId];
+  if (!last) return false;
+  return Date.now() - last < SHOPIFY_SYNC_INTERVAL_MS;
 };
 
-export async function loadState(): Promise<AppState> {
-  if (globalState.__indubinduWebState && shouldSkipSync()) {
-    return clone(globalState.__indubinduWebState);
+export async function loadState(options?: { stateId?: string }): Promise<AppState> {
+  const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
+  const cached = getCachedState(stateId);
+  if (cached && shouldSkipSync(stateId)) {
+    return clone(cached);
   }
 
   const supabaseClient = requireSupabaseClient();
@@ -462,7 +487,7 @@ export async function loadState(): Promise<AppState> {
   const { data, error } = await supabaseClient
     .from(SUPABASE_STATE_TABLE)
     .select('payload')
-    .eq('id', FACTORY_STATE_ID)
+    .eq('id', stateId)
     .maybeSingle();
 
   if (error) {
@@ -471,14 +496,14 @@ export async function loadState(): Promise<AppState> {
 
   if (!data?.payload) {
     throw new Error(
-      `No state payload found in Supabase table ${SUPABASE_STATE_TABLE} for id ${FACTORY_STATE_ID}.`
+      `No state payload found in Supabase table ${SUPABASE_STATE_TABLE} for id ${stateId}.`
     );
   }
 
   const payload = normalizeState(data.payload);
   let nextState = payload;
 
-  const previewPayload = await fetchShopifyPreviewPayload();
+  const previewPayload = stateId === FACTORY_STATE_ID ? await fetchShopifyPreviewPayload() : null;
   if (previewPayload) {
     const fromShopify = buildShopifyPreviewState(previewPayload, payload);
     const before = signatureForState(payload);
@@ -488,7 +513,7 @@ export async function loadState(): Promise<AppState> {
       const { error: syncWriteError } = await supabaseClient
         .from(SUPABASE_STATE_TABLE)
         .upsert({
-          id: FACTORY_STATE_ID,
+          id: stateId,
           payload: fromShopify,
           updated_at: new Date().toISOString(),
         }, { onConflict: 'id' });
@@ -501,21 +526,21 @@ export async function loadState(): Promise<AppState> {
     }
   }
 
-  globalState.__indubinduWebState = nextState;
-  globalState.__indubinduWebStateAt = Date.now();
+  setCachedState(stateId, nextState);
   return clone(nextState);
 }
 
-export async function saveState(state: AppState): Promise<AppState> {
+export async function saveState(state: AppState, options?: { stateId?: string }): Promise<AppState> {
+  const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
   const normalized = normalizeState(state);
-  globalState.__indubinduWebState = clone(normalized);
+  setCachedState(stateId, clone(normalized));
 
   const supabaseClient = requireSupabaseClient();
 
   const { error } = await supabaseClient
     .from(SUPABASE_STATE_TABLE)
     .upsert({
-      id: FACTORY_STATE_ID,
+      id: stateId,
       payload: normalized,
       updated_at: new Date().toISOString(),
     }, { onConflict: 'id' });
@@ -527,8 +552,11 @@ export async function saveState(state: AppState): Promise<AppState> {
   return clone(normalized);
 }
 
-export async function mutateState(mutator: (state: AppState) => void | Promise<void>): Promise<AppState> {
-  const current = await loadState();
+export async function mutateState(
+  mutator: (state: AppState) => void | Promise<void>,
+  options?: { stateId?: string }
+): Promise<AppState> {
+  const current = await loadState({ stateId: options?.stateId });
   await mutator(current);
-  return saveState(current);
+  return saveState(current, { stateId: options?.stateId });
 }

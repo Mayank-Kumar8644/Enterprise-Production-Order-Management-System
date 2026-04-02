@@ -152,6 +152,15 @@ export interface FabricInventory {
   unit?: 'meters';
 }
 
+export interface ProductFabricRule {
+  id: string;
+  sku?: string;
+  productName?: string;
+  fabricId: string;
+  metersPerUnit: number;
+  updatedAt: string;
+}
+
 export interface FactoryNotification {
   id: string;
   title: string;

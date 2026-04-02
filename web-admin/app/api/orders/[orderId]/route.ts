@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { updateOrder } from '@/lib/server/operations';
-import { mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
 
 export async function PATCH(
   request: Request,
@@ -23,9 +23,10 @@ export async function PATCH(
       return fail('orderId is required.', 400);
     }
 
+    const stateId = getStateIdFromRequest(request);
     const nextState = await mutateState(async (state) => {
       updateOrder(state, orderId, payload as Record<string, any>);
-    });
+    }, { stateId });
 
     const updated = nextState.orders.find((entry) => entry.id === orderId);
     return ok({

@@ -15,7 +15,7 @@ import type { ManufacturingItem, InventoryMatch, Worker, UserRole } from '../../
 import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
-import * as FileSystem from 'expo-file-system'; // FIXED
+import { File, Paths } from 'expo-file-system';
 
 const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>> = {
   readyForCutting: ['cutting'],
@@ -245,12 +245,14 @@ export const ItemDetailScreen = () => {
   const downloadImage = async (uri: string) => {
     try {
       const ext = uri.split('.').pop()?.split('?')[0] || 'jpg';
-      const fileUri = `${FileSystem.cacheDirectory}indubindu-${Date.now()}.${ext}`;
-      const downloaded = await FileSystem.downloadAsync(uri, fileUri);
+      const file = new File(Paths.cache, `indubindu-${Date.now()}.${ext}`);
+      const response = await fetch(uri);
+      const bytes = await response.arrayBuffer();
+      file.write(new Uint8Array(bytes));
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(downloaded.uri, { mimeType: 'image/*' });
+        await Sharing.shareAsync(file.uri, { mimeType: 'image/*' });
       } else {
-        Alert.alert('Downloaded', downloaded.uri);
+        Alert.alert('Downloaded', file.uri);
       }
     } catch {
       Alert.alert('Error', 'Could not download the image.');

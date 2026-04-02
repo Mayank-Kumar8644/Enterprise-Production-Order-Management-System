@@ -1,4 +1,4 @@
-import type { AppState, DashboardStats, Order, OrderItem, OrderStatus, User } from './domain';
+import type { AppState, DashboardStats, Order, OrderItem, OrderStatus, ProductFabricRule, User } from './domain';
 
 const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 
@@ -24,6 +24,54 @@ const PRIORITY_RANK: Record<string, number> = {
 const PAYMENT_RANK: Record<string, number> = {
   prepaid: 0,
   cod: 1,
+};
+
+const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
+
+const getApplicableFabricRules = (state: AppState, item: OrderItem) => {
+  const sku = normalizeSku(item.sku);
+  const productName = normalizeName(item.productName);
+
+  const bySku = state.productFabricRules.filter((rule) => normalizeSku(rule.sku) === sku);
+  if (bySku.length) return bySku;
+
+  return state.productFabricRules.filter((rule) => normalizeName(rule.productName) === productName);
+};
+
+const deductFabricForItem = (state: AppState, item: OrderItem) => {
+  const qty = Math.max(1, Number(item.quantity || 1));
+  const now = new Date().toISOString();
+  const applicableRules = getApplicableFabricRules(state, item);
+
+  if (applicableRules.length) {
+    applicableRules.forEach((rule) => {
+      const fabric = state.fabricInventory.find((entry) => entry.id === rule.fabricId);
+      if (!fabric) return;
+
+      const requiredMeters = Math.max(0, Number(rule.metersPerUnit || 0)) * qty;
+      if (requiredMeters <= 0) return;
+
+      fabric.stockMeters = Math.max(0, Number((fabric.stockMeters - requiredMeters).toFixed(2)));
+      fabric.reservedMeters = Math.max(0, Number(((fabric.reservedMeters || 0) - requiredMeters).toFixed(2)));
+    });
+    return;
+  }
+
+  const fallbackFabric = state.fabricInventory[0];
+  if (!fallbackFabric) return;
+  const fallbackMeters = Math.max(0.1, Number((item as any).fabricConsumptionMeters || 1.5) * qty);
+  fallbackFabric.stockMeters = Math.max(0, Number((fallbackFabric.stockMeters - fallbackMeters).toFixed(2)));
+  fallbackFabric.reservedMeters = Math.max(0, Number(((fallbackFabric.reservedMeters || 0) - fallbackMeters).toFixed(2)));
+
+  state.notifications.unshift({
+    id: `note-${Date.now().toString(36)}`,
+    title: 'Fabric deducted with fallback rule',
+    message: `No fabric rule found for ${item.sku || item.productName}. Used fallback consumption.`,
+    level: 'warning',
+    createdAt: now,
+  });
+  state.notifications = state.notifications.slice(0, 50);
 };
 
 const sortOrders = (a: Order, b: Order) => {
@@ -202,6 +250,14 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   if (action === 'transition') {
     const nextStage = String(payload.nextStage || '').trim();
     if (!nextStage) throw new Error('nextStage is required');
+
+    if (nextStage === 'inCutting' && item.currentStage !== 'inCutting') {
+      const alreadyDeducted = item.stageTimeline.some((stage) => stage.stage === 'inCutting' && !!stage.completedAt);
+      if (!alreadyDeducted) {
+        deductFabricForItem(state, item);
+      }
+    }
+
     item.currentStage = nextStage as any;
     item.workflowStatus = nextStage as any;
     item.stageTimeline.push({
@@ -449,8 +505,23 @@ export function getDashboardPayload(state: AppState) {
     allOrders: listOrders(state, {}),
     workers: listWorkers(state),
     fabricInventory: state.fabricInventory,
+    productFabricRules: state.productFabricRules || [],
     readyInventory: state.inventory,
   };
+}
+
+export function setProductFabricRules(state: AppState, rules: ProductFabricRule[]) {
+  const now = new Date().toISOString();
+  state.productFabricRules = rules
+    .map((rule, index) => ({
+      id: String(rule.id || `rule-${index + 1}`).trim(),
+      sku: String(rule.sku || '').trim() || undefined,
+      productName: String(rule.productName || '').trim() || undefined,
+      fabricId: String(rule.fabricId || '').trim(),
+      metersPerUnit: Number(rule.metersPerUnit || 0),
+      updatedAt: String(rule.updatedAt || now),
+    }))
+    .filter((rule) => !!rule.fabricId && rule.metersPerUnit > 0 && (rule.sku || rule.productName));
 }
 
 export function normalizeRole(role: string | undefined | null): User['role'] {

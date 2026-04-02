@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { listTeamUsers, removeTeamUser, updateTeamUser } from '@/lib/server/operations';
-import { mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
 import { assertCanMutateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
 
 const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
@@ -26,6 +26,7 @@ export async function PATCH(
 
   try {
     const payload = await request.json().catch(() => ({}));
+    const stateId = getStateIdFromRequest(request);
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
       if (!target) throw new Error('User not found.');
@@ -35,7 +36,7 @@ export async function PATCH(
 
       assertCanMutateTeamUser(auth.actor.role, target.role, nextRole);
       updateTeamUser(state, userId, payload as Record<string, any>);
-    });
+    }, { stateId });
     return ok(listTeamUsers(nextState));
   } catch (error) {
     const message = (error as Error).message || 'Unable to update user.';
@@ -57,13 +58,14 @@ export async function DELETE(
   }
 
   try {
+    const stateId = getStateIdFromRequest(request);
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
       if (!target) throw new Error('User not found.');
 
       assertCanMutateTeamUser(auth.actor.role, target.role);
       removeTeamUser(state, userId);
-    });
+    }, { stateId });
     return ok(listTeamUsers(nextState));
   } catch (error) {
     const message = (error as Error).message || 'Unable to remove user.';

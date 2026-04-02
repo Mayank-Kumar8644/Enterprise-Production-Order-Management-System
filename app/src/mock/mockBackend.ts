@@ -1,5 +1,5 @@
 import { AxiosError, type AxiosAdapter, type AxiosRequestConfig, type AxiosResponse } from 'axios';
-import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch, ManufacturingItem, Order, User, Worker } from '../types';
+import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch, ManufacturingItem, Order, ProductFabricRule, User, Worker } from '../types';
 import { DEFAULT_MEASUREMENT_IMAGE, seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
 import { getDataMode, type DataMode } from '../store/useDataModeStore';
 import { supabaseClient } from '../lib/supabase';
@@ -8,6 +8,7 @@ export type MockDatabase = {
   users: User[];
   inventory: InventoryMatch[];
   fabricInventory: FabricInventory[];
+  productFabricRules: ProductFabricRule[];
   items: ManufacturingItem[];
   orders: Order[];
   notifications: FactoryNotification[];
@@ -136,6 +137,7 @@ const normalizeDb = (db: MockDatabase): MockDatabase => ({
   users: db.users || [],
   inventory: db.inventory || [],
   fabricInventory: db.fabricInventory || clone(seedFabricInventory),
+  productFabricRules: Array.isArray(db.productFabricRules) ? db.productFabricRules : [],
   items: db.items || [],
   orders: db.orders || [],
   notifications: db.notifications || [],
@@ -258,45 +260,8 @@ const sanitizeDbConsistency = (db: MockDatabase): MockDatabase => {
   return db;
 };
 
-const FACTORY_SEED_ORDER_IDS = new Set(seedOrders.map(order => order.id));
-const FACTORY_SEED_ITEM_IDS = new Set(seedItems.map(item => item.id));
-
 const reconcileFactoryDb = (db: MockDatabase): MockDatabase => {
-  const seedOrdersById = new Map(seedOrders.map(order => [order.id, clone(order)]));
-  const seedItemsById = new Map(seedItems.map(item => [item.id, clone(item)]));
-
-  const mergedOrders = db.orders
-    .filter(order => FACTORY_SEED_ORDER_IDS.has(order.id))
-    .map(order => ({ ...(seedOrdersById.get(order.id) as Order), ...order }));
-
-  seedOrders.forEach(order => {
-    if (!mergedOrders.some(existing => existing.id === order.id)) {
-      mergedOrders.push(clone(order));
-    }
-  });
-
-  const validOrderIds = new Set(mergedOrders.map(order => order.id));
-
-  const mergedItems = db.items
-    .filter(item => FACTORY_SEED_ITEM_IDS.has(item.id) && validOrderIds.has(item.orderId))
-    .map(item => ({ ...(seedItemsById.get(item.id) as ManufacturingItem), ...item }));
-
-  seedItems.forEach(item => {
-    if (!mergedItems.some(existing => existing.id === item.id) && validOrderIds.has(item.orderId)) {
-      mergedItems.push(clone(item));
-    }
-  });
-
-  const ordersWithTotals = mergedOrders.map(order => ({
-    ...order,
-    totalItems: mergedItems.filter(item => item.orderId === order.id).length,
-  }));
-
-  return {
-    ...db,
-    orders: ordersWithTotals,
-    items: mergedItems,
-  };
+  return db;
 };
 
 const todayStamp = () => new Date().toISOString().slice(0, 10);
@@ -336,23 +301,62 @@ const pushNotification = (db: MockDatabase, notification: Omit<FactoryNotificati
 
 const getFabricForItem = (item: ManufacturingItem) => Number(item.fabricConsumptionMeters || 1.5) || 1.5;
 
+const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
+
+const getApplicableFabricRules = (db: MockDatabase, item: ManufacturingItem) => {
+  const sku = normalizeSku(item.sku);
+  const productName = normalizeName(item.productName);
+
+  const bySku = db.productFabricRules.filter(rule => normalizeSku(rule.sku) === sku);
+  if (bySku.length) return bySku;
+
+  return db.productFabricRules.filter(rule => normalizeName(rule.productName) === productName);
+};
+
 const deductFabricForCutting = (db: MockDatabase, item: ManufacturingItem) => {
-  const fabric = db.fabricInventory[0];
-  if (!fabric || isTerminalStage(item.currentStage)) return;
+  if (isTerminalStage(item.currentStage)) return;
 
-  const usage = getFabricForItem(item) * Math.max(Number(item.quantity || 1), 1);
-  fabric.stockMeters = Math.max(0, Math.round((fabric.stockMeters - usage) * 100) / 100);
-  fabric.reservedMeters = Math.max(0, Math.round(((fabric.reservedMeters || 0) - usage) * 100) / 100);
+  const qty = Math.max(Number(item.quantity || 1), 1);
+  const applicableRules = getApplicableFabricRules(db, item);
 
-  if (fabric.stockMeters <= fabric.lowStockThreshold) {
-    pushNotification(db, {
-      title: 'Low fabric inventory',
-      message: `${fabric.fabricName} is at ${fabric.stockMeters.toFixed(2)} meters, below the ${fabric.lowStockThreshold} meter threshold.`,
-      level: 'warning',
-      relatedItemId: item.id,
-      relatedOrderId: item.orderId,
+  if (applicableRules.length) {
+    applicableRules.forEach((rule) => {
+      const fabric = db.fabricInventory.find((entry) => entry.id === rule.fabricId);
+      if (!fabric) return;
+
+      const usage = Math.max(0, Number(rule.metersPerUnit || 0)) * qty;
+      if (usage <= 0) return;
+
+      fabric.stockMeters = Math.max(0, Math.round((fabric.stockMeters - usage) * 100) / 100);
+      fabric.reservedMeters = Math.max(0, Math.round(((fabric.reservedMeters || 0) - usage) * 100) / 100);
+
+      if (fabric.stockMeters <= fabric.lowStockThreshold) {
+        pushNotification(db, {
+          title: 'Low fabric inventory',
+          message: `${fabric.fabricName} is at ${fabric.stockMeters.toFixed(2)} meters, below the ${fabric.lowStockThreshold} meter threshold.`,
+          level: 'warning',
+          relatedItemId: item.id,
+          relatedOrderId: item.orderId,
+        });
+      }
     });
+    return;
   }
+
+  const fallbackFabric = db.fabricInventory[0];
+  if (!fallbackFabric) return;
+  const usage = getFabricForItem(item) * qty;
+  fallbackFabric.stockMeters = Math.max(0, Math.round((fallbackFabric.stockMeters - usage) * 100) / 100);
+  fallbackFabric.reservedMeters = Math.max(0, Math.round(((fallbackFabric.reservedMeters || 0) - usage) * 100) / 100);
+
+  pushNotification(db, {
+    title: 'Fabric deducted with fallback rule',
+    message: `No fabric usage rules found for ${item.sku || item.productName}. Using fallback deduction.`,
+    level: 'warning',
+    relatedItemId: item.id,
+    relatedOrderId: item.orderId,
+  });
 };
 
 const syncOrderStatusFromItems = (db: MockDatabase, orderId: string) => {
@@ -869,9 +873,10 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
   });
 
   return {
-    users: clone(seedUsers),
+    users: clone(factoryDb?.users || seedUsers),
     inventory: shopifyInventory,
-    fabricInventory: clone(seedFabricInventory),
+    fabricInventory: clone(factoryDb?.fabricInventory || seedFabricInventory),
+    productFabricRules: clone(factoryDb?.productFabricRules || []),
     items: shopifyItems,
     orders: shopifyOrders,
     notifications: [],
@@ -1406,6 +1411,7 @@ const handleGet = (db: MockDatabase, pathname: string, url: URL, config: AxiosRe
   if (pathname === '/orders') return createResponse(config, 200, db.orders.map(order => normalizeOrder(db, order)).sort(sortOrdersByPriority));
   if (pathname === '/inventory/all') return createResponse(config, 200, db.inventory);
   if (pathname === '/fabric') return createResponse(config, 200, db.fabricInventory);
+  if (pathname === '/fabric/config') return createResponse(config, 200, db.productFabricRules || []);
   if (pathname === '/notifications') return createResponse(config, 200, db.notifications);
   if (pathname === '/workers') return createResponse(config, 200, getWorkerRows(db));
   if (pathname === '/inventory') {
@@ -1559,6 +1565,21 @@ const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestCo
 const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
+  if (pathname === '/fabric/config') {
+    const incoming = Array.isArray(body.rules) ? body.rules : [];
+    db.productFabricRules = incoming
+      .map((rule: any, index: number) => ({
+        id: String(rule.id || `rule-${Date.now()}-${index + 1}`),
+        sku: String(rule.sku || '').trim() || undefined,
+        productName: String(rule.productName || '').trim() || undefined,
+        fabricId: String(rule.fabricId || '').trim(),
+        metersPerUnit: Number(rule.metersPerUnit || 0),
+        updatedAt: String(rule.updatedAt || new Date().toISOString()),
+      }))
+      .filter((rule: any) => !!rule.fabricId && Number(rule.metersPerUnit) > 0 && (rule.sku || rule.productName));
+    return createResponse(config, 200, db.productFabricRules);
+  }
+
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
     const user = db.users.find(entry => String(entry.id) === parts[2]);
     if (!user) throw createError(config, 404, 'User not found');

@@ -80,6 +80,15 @@ export type FabricInventory = {
   unit: 'meters';
 };
 
+export type ProductFabricRule = {
+  id: string;
+  sku?: string;
+  productName?: string;
+  fabricId: string;
+  metersPerUnit: number;
+  updatedAt: string;
+};
+
 export type QcDecision = {
   approved: boolean;
   rejectionReason?: string;
@@ -153,6 +162,7 @@ export type AppState = {
   users: User[];
   inventory: ReadyInventory[];
   fabricInventory: FabricInventory[];
+  productFabricRules: ProductFabricRule[];
   items: OrderItem[];
   orders: Order[];
   notifications: Notification[];

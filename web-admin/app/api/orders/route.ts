@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { listOrders } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
-import { loadState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -13,7 +13,7 @@ export async function GET(request: Request) {
     const paymentType = String(url.searchParams.get('paymentType') || '').trim();
     const status = String(url.searchParams.get('status') || '').trim();
 
-    const state = await loadState();
+    const state = await loadState({ stateId: getStateIdFromRequest(request) });
     const orders = listOrders(state, {
       search,
       paymentType: paymentType || undefined,

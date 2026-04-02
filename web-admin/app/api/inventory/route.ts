@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { loadState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -11,7 +11,7 @@ export async function GET(request: Request) {
     const sku = String(url.searchParams.get('sku') || '').trim();
     const size = String(url.searchParams.get('size') || '').trim();
 
-    const state = await loadState();
+    const state = await loadState({ stateId: getStateIdFromRequest(request) });
     let rows = [...state.inventory];
 
     if (sku) {

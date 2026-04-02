@@ -12,6 +12,12 @@ export const FACTORY_STATE_ID = String(
   || 'factory'
 ).trim();
 
+export const SHOPIFY_CACHE_STATE_ID = String(
+  process.env.SUPABASE_SHOPIFY_CACHE_ID
+  || process.env.NEXT_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID
+  || 'shopify-cache'
+).trim();
+
 export const FIREBASE_SERVICE_ACCOUNT_JSON = String(
   process.env.FIREBASE_SERVICE_ACCOUNT_JSON || ''
 ).trim();

@@ -13,11 +13,21 @@ import type { FactoryStats, Order, Worker, InventoryMatch, ManufacturingItem, Us
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemsMedia, prefetchOrdersMedia } from '../../../utils/imageCache';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
-import * as FileSystem from 'expo-file-system';
+import { useDataModeStore } from '../../../store/useDataModeStore';
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
 
 type ManagementTab = 'overview' | 'orders' | 'items' | 'review' | 'cod' | 'prepaid' | 'inventory' | 'team';
+
+type ProductFabricRule = {
+  id: string;
+  sku?: string;
+  productName?: string;
+  fabricId: string;
+  metersPerUnit: number;
+  updatedAt: string;
+};
 
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
@@ -64,6 +74,11 @@ export const AdminDashboard = () => {
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [inventory, setInventory] = useState<InventoryMatch[]>([]);
   const [fabricInventory, setFabricInventory] = useState<any[]>([]);
+  const [fabricRules, setFabricRules] = useState<ProductFabricRule[]>([]);
+  const [ruleSku, setRuleSku] = useState('');
+  const [ruleProductName, setRuleProductName] = useState('');
+  const [ruleFabricId, setRuleFabricId] = useState('');
+  const [ruleMetersPerUnit, setRuleMetersPerUnit] = useState('');
   const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -80,6 +95,7 @@ export const AdminDashboard = () => {
   const [search, setSearch] = useState('');
   const [exporting, setExporting] = useState(false);
   const [stageFilter, setStageFilter] = useState<string>('all');
+  const { mode, setMode } = useDataModeStore();
 
   const isAdmin = user?.role === 'admin';
   const isManager = user?.role === 'manager';
@@ -95,13 +111,14 @@ export const AdminDashboard = () => {
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
-      const [sRes, oRes, itRes, wRes, iRes, fRes, nRes] = await Promise.all([
+      const [sRes, oRes, itRes, wRes, iRes, fRes, cRes, nRes] = await Promise.all([
         apiClient.get('/stats').catch(() => ({ data: {} })),
         apiClient.get('/orders').catch(() => ({ data: [] })),
         apiClient.get('/items').catch(() => ({ data: [] })),
         apiClient.get('/workers').catch(() => ({ data: [] })),
         apiClient.get('/inventory/all').catch(() => ({ data: [] })),
         apiClient.get('/fabric').catch(() => ({ data: [] })),
+        apiClient.get('/fabric/config').catch(() => ({ data: [] })),
         apiClient.get('/notifications').catch(() => ({ data: [] })),
       ]);
       setStats(sRes.data);
@@ -110,6 +127,7 @@ export const AdminDashboard = () => {
       setWorkers(wRes.data || []);
       setInventory(iRes.data || []);
       setFabricInventory(fRes.data || []);
+      setFabricRules(Array.isArray(cRes.data) ? cRes.data : []);
       setNotifications(nRes.data || []);
       void prefetchOrdersMedia(oRes.data || []);
       void prefetchItemsMedia(itRes.data || []);
@@ -126,6 +144,72 @@ export const AdminDashboard = () => {
     setRefreshing(true);
     await refreshActiveDatabase().catch(() => undefined);
     await fetchData();
+  };
+
+  const fabricHealth = (fabric: any) => {
+    const stock = Number(fabric?.stockMeters || 0);
+    const threshold = Number(fabric?.lowStockThreshold || 0);
+    if (stock <= threshold) return 'red';
+    if (stock <= threshold * 1.5) return 'yellow';
+    return 'green';
+  };
+
+  const switchDataMode = async (nextMode: 'factory' | 'shopify') => {
+    if (mode === nextMode) return;
+    setMode(nextMode);
+    setLoading(true);
+    await refreshActiveDatabase().catch(() => undefined);
+    await fetchData();
+  };
+
+  const saveFabricRule = async () => {
+    const sku = String(ruleSku || '').trim();
+    const productName = String(ruleProductName || '').trim();
+    const fabricId = String(ruleFabricId || '').trim();
+    const metersPerUnit = Number(ruleMetersPerUnit || 0);
+
+    if ((!sku && !productName) || !fabricId || metersPerUnit <= 0) {
+      Alert.alert('Invalid rule', 'Add SKU or product name, choose a fabric, and enter meters per unit.');
+      return;
+    }
+
+    setActionLoading(true);
+    try {
+      const nextRules = [
+        ...fabricRules,
+        {
+          id: `rule-${Date.now()}`,
+          sku: sku || undefined,
+          productName: productName || undefined,
+          fabricId,
+          metersPerUnit,
+          updatedAt: new Date().toISOString(),
+        },
+      ];
+      const response = await apiClient.put('/fabric/config', { rules: nextRules });
+      setFabricRules(Array.isArray(response.data) ? response.data : nextRules);
+      setRuleSku('');
+      setRuleProductName('');
+      setRuleFabricId('');
+      setRuleMetersPerUnit('');
+    } catch (error: any) {
+      Alert.alert('Save failed', error?.response?.data?.message || error?.message || 'Could not save fabric rule.');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const removeFabricRule = async (ruleId: string) => {
+    setActionLoading(true);
+    try {
+      const nextRules = fabricRules.filter((rule) => rule.id !== ruleId);
+      const response = await apiClient.put('/fabric/config', { rules: nextRules });
+      setFabricRules(Array.isArray(response.data) ? response.data : nextRules);
+    } catch (error: any) {
+      Alert.alert('Remove failed', error?.response?.data?.message || error?.message || 'Could not remove fabric rule.');
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const handleConfirmOrder = (id: string) => {
@@ -379,9 +463,25 @@ export const AdminDashboard = () => {
       <View style={s.header}>
         <View>
           <Text style={s.brandTitle}>{APP_NAME.toUpperCase()}</Text>
-          <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']}</Text>
+          <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']} · {mode}</Text>
         </View>
         <View style={s.headerActions}>
+          <View style={s.modeSwitchRow}>
+            <TouchableOpacity
+              style={[s.modeChip, mode === 'factory' && s.modeChipActive]}
+              onPress={() => { void switchDataMode('factory'); }}
+              disabled={loading || actionLoading}
+            >
+              <Text style={[s.modeChipText, mode === 'factory' && s.modeChipTextActive]}>Factory DB</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.modeChip, mode === 'shopify' && s.modeChipActive]}
+              onPress={() => { void switchDataMode('shopify'); }}
+              disabled={loading || actionLoading}
+            >
+              <Text style={[s.modeChipText, mode === 'shopify' && s.modeChipTextActive]}>Shopify DB</Text>
+            </TouchableOpacity>
+          </View>
           <View style={s.headerPrimaryActions}>
             <TouchableOpacity style={s.scanBtn} onPress={openScanner}>
               <Text style={s.scanBtnText}>Scan QR</Text>
@@ -583,7 +683,10 @@ export const AdminDashboard = () => {
                 <Text style={s.sectionTitle}>Fabric Inventory</Text>
               </View>
               {fabricInventory.length === 0 ? <Text style={s.emptyText}>No fabric inventory found.</Text> : fabricInventory.map(fabric => (
-                <View key={fabric.id} style={s.fabricCard}>
+                <View key={fabric.id} style={[
+                  s.fabricCard,
+                  fabricHealth(fabric) === 'red' ? s.fabricCardRed : fabricHealth(fabric) === 'yellow' ? s.fabricCardYellow : s.fabricCardGreen,
+                ]}>
                   <View style={s.fabricInfo}>
                     <Text style={s.fabricName}>{fabric.fabricName}</Text>
                     <Text style={s.fabricMeta}>{fabric.color} · {fabric.sku}</Text>
@@ -595,6 +698,48 @@ export const AdminDashboard = () => {
                   </View>
                 </View>
               ))}
+
+              {canReviewQueue ? (
+                <>
+                  <View style={s.sectionHeaderRow}>
+                    <Text style={s.sectionTitle}>Product Fabric Usage Rules</Text>
+                  </View>
+                  <View style={s.ruleFormCard}>
+                    <TextInput style={s.input} placeholder="SKU (preferred)" placeholderTextColor={Colors.textMuted} value={ruleSku} onChangeText={setRuleSku} />
+                    <TextInput style={s.input} placeholder="Product Name (fallback)" placeholderTextColor={Colors.textMuted} value={ruleProductName} onChangeText={setRuleProductName} />
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.roleGrid}>
+                      {fabricInventory.map((fabric) => (
+                        <TouchableOpacity
+                          key={fabric.id}
+                          style={[s.roleChip, ruleFabricId === fabric.id && s.roleChipActive]}
+                          onPress={() => setRuleFabricId(fabric.id)}
+                        >
+                          <Text style={[s.roleText, ruleFabricId === fabric.id && s.roleTextActive]}>{fabric.fabricName}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                    <TextInput style={s.input} placeholder="Meters per unit" placeholderTextColor={Colors.textMuted} value={ruleMetersPerUnit} onChangeText={setRuleMetersPerUnit} keyboardType="decimal-pad" />
+                    <TouchableOpacity style={[s.mBtn, s.mSaveBtn]} onPress={saveFabricRule} disabled={actionLoading}>
+                      <Text style={s.mSaveText}>Add Fabric Rule</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {fabricRules.length === 0 ? <Text style={s.emptyText}>No fabric rules configured.</Text> : fabricRules.map((rule) => {
+                    const ruleFabric = fabricInventory.find((fabric) => fabric.id === rule.fabricId);
+                    return (
+                      <View key={rule.id} style={s.fabricRuleCard}>
+                        <View style={s.fabricInfo}>
+                          <Text style={s.fabricName}>{rule.sku || rule.productName}</Text>
+                          <Text style={s.fabricMeta}>{ruleFabric?.fabricName || rule.fabricId} · {rule.metersPerUnit}m per unit</Text>
+                        </View>
+                        <TouchableOpacity style={s.removeBtn} onPress={() => removeFabricRule(rule.id)}>
+                          <Text style={s.removeBtnText}>Remove</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })}
+                </>
+              ) : null}
 
               <View style={s.sectionHeaderRow}>
                 <Text style={s.sectionTitle}>Stock Overview</Text>
@@ -812,6 +957,11 @@ const s = StyleSheet.create({
   safe:          { flex: 1, backgroundColor: Colors.bg0 },
   header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
   headerActions: { flexShrink: 1, alignItems: 'flex-end', justifyContent: 'flex-start' },
+  modeSwitchRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  modeChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: Radius.full, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
+  modeChipActive: { backgroundColor: Colors.brandDim, borderColor: Colors.brand },
+  modeChipText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
+  modeChipTextActive: { color: Colors.brand, fontWeight: '800' },
   headerPrimaryActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, marginBottom: 8 },
   brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
   userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
@@ -838,9 +988,14 @@ const s = StyleSheet.create({
   alertTitle:    { ...Typography.base, color: Colors.warning, fontWeight: '900', marginBottom: 8 },
   alertText:     { ...Typography.sm, color: Colors.textPrimary, marginTop: 4 },
   fabricCard:    { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: 12, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', ...shadow },
+  fabricCardGreen: { borderLeftWidth: 4, borderLeftColor: '#2f7d4a' },
+  fabricCardYellow: { borderLeftWidth: 4, borderLeftColor: '#b86000' },
+  fabricCardRed: { borderLeftWidth: 4, borderLeftColor: '#a01f2e' },
   fabricInfo:    { flex: 1 },
   fabricName:    { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   fabricMeta:    { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  ruleFormCard:  { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: 12, ...shadow },
+  fabricRuleCard: { flexDirection: 'row', backgroundColor: Colors.bg1, padding: Spacing.md, borderRadius: Radius.lg, marginBottom: 10, alignItems: 'center', ...shadow },
   
   overviewContainer: { padding: Spacing.xl },
   sectionTitle:  { ...Typography.lg, color: Colors.textPrimary, fontWeight: '800', marginBottom: 16 },
