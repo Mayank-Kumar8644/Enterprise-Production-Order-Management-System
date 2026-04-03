@@ -85,6 +85,20 @@ Recommended CLI flow:
 
 To generate random test data in the Shopify store, run `npm run shopify:seed -- --products 4 --orders 3` from `app/` after setting `SHOPIFY_ADMIN_ACCESS_TOKEN` in the shell.
 
+### Get Shopify admin token via OAuth
+
+If you only have Shopify app credentials (client id and client secret), use this script to complete OAuth and exchange the code for an admin access token:
+
+1. `node laptop-shopify-orders/get-admin-token-oauth.mjs --shop=<your-shop>.myshopify.com --clientId=<app-client-id> --clientSecret=<app-client-secret> --redirectUri=<your-configured-redirect-uri>`
+2. Open the printed authorize URL.
+3. Approve app install in Shopify.
+4. The script captures the callback code, exchanges it, verifies the token with `/shop.json`, and saves:
+   - `SHOPIFY_SHOP_DOMAIN`
+   - `SHOPIFY_ADMIN_ACCESS_TOKEN`
+   - `SHOPIFY_API_VERSION`
+
+By default the script writes to `.env` in the current directory. Use `--saveEnvFile=<path>` if you want to write to another env file such as `mock-server/.env`.
+
 ## App data modes
 
 Inside the app login screen, there is now a data-source switch:

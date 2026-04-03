@@ -79,6 +79,7 @@ export const AdminDashboard = () => {
   const [ruleProductName, setRuleProductName] = useState('');
   const [ruleFabricId, setRuleFabricId] = useState('');
   const [ruleMetersPerUnit, setRuleMetersPerUnit] = useState('');
+  const [selectedWorker, setSelectedWorker] = useState<Worker | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -414,10 +415,26 @@ export const AdminDashboard = () => {
         role: w.role,
         activeItems: w.activeItems,
         completedToday: w.completedToday,
+        earningsToday: Number(w.earningsToday || 0),
+        earningsWeek: Number(w.earningsWeek || 0),
+        productivityScore: Number(w.productivityScore || 0),
+        totalCompleted: Number(w.totalCompleted || 0),
+        averageLeadHours: Number(w.averageLeadHours || 0),
       })));
+      const workerTrendSheet = XLSX.utils.json_to_sheet(
+        workers.flatMap((worker) => (worker.dailySeries || []).map((entry) => ({
+          workerId: worker.id,
+          workerName: worker.name,
+          role: worker.role,
+          date: entry.date,
+          completedItems: Number(entry.completedItems || 0),
+          earnings: Number(entry.earnings || 0),
+        })))
+      );
       XLSX.utils.book_append_sheet(workbook, ordersSheet, 'Orders');
       XLSX.utils.book_append_sheet(workbook, itemsSheet, 'Items');
       XLSX.utils.book_append_sheet(workbook, workersSheet, 'Workers');
+      XLSX.utils.book_append_sheet(workbook, workerTrendSheet, 'WorkerTrends');
 
       const binary = XLSX.write(workbook, { type: 'base64', bookType: 'xlsx' });
       const fileUri = `${FileSystem.documentDirectory || FileSystem.cacheDirectory}indubindu-export-${Date.now()}.xlsx`;
@@ -457,6 +474,18 @@ export const AdminDashboard = () => {
   }));
 
   const stageFilteredItems = visibleItems.filter(item => stageFilter === 'all' || item.currentStage === stageFilter);
+
+  const selectedWorkerItems = useMemo(() => {
+    if (!selectedWorker) return [];
+    return [...items]
+      .filter((item) => item.assignedWorkerId === selectedWorker.id || (item.stageTimeline || []).some((entry: any) => entry.workerId === selectedWorker.id))
+      .sort((a, b) => {
+        const ad = new Date(a.dueDate || a.createdAt || 0).getTime();
+        const bd = new Date(b.dueDate || b.createdAt || 0).getTime();
+        return bd - ad;
+      })
+      .slice(0, 8);
+  }, [items, selectedWorker]);
 
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
@@ -789,12 +818,18 @@ export const AdminDashboard = () => {
                     {w.email ? <Text style={s.wRole}>{w.email}</Text> : null}
                     <Text style={s.wRole}>Completed Today: {w.completedToday}</Text>
                     <Text style={s.wRole}>Earnings Today: ₹{w.earningsToday || 0}</Text>
+                    <Text style={s.wRole}>Weekly Earnings: ₹{Math.round(Number(w.earningsWeek || 0))}</Text>
+                    <Text style={s.wRole}>Productivity: {Math.round(Number(w.productivityScore || 0))}% · Avg lead {Number(w.averageLeadHours || 0).toFixed(1)}h</Text>
+                    <WorkerTrendChart series={w.dailySeries || []} />
                   </View>
                   <View style={s.wActions}>
                     <View style={s.wLoad}>
                       <Text style={s.wLoadVal}>{w.activeItems}</Text>
                       <Text style={s.wLoadLabel}>Active Tasks</Text>
                     </View>
+                    <TouchableOpacity style={s.profileBtn} onPress={() => setSelectedWorker(w)}>
+                      <Text style={s.profileBtnText}>Profile</Text>
+                    </TouchableOpacity>
                     <TouchableOpacity
                       style={s.callBtn}
                       onPress={() => Linking.openURL(`tel:${w.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'))}
@@ -850,6 +885,54 @@ export const AdminDashboard = () => {
           </View>
         </View>
       </Modal>
+
+      <Modal
+        visible={!!selectedWorker}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setSelectedWorker(null)}
+      >
+        <View style={s.modalBackdrop}>
+          <View style={s.profileModalContent}>
+            {!selectedWorker ? null : (
+              <>
+                <Text style={s.modalTitle}>Worker Profile</Text>
+                <Text style={s.profileName}>{selectedWorker.name}</Text>
+                <Text style={s.profileMeta}>{ROLE_LABELS[selectedWorker.role] || selectedWorker.role}</Text>
+                <Text style={s.profileMeta}>{selectedWorker.phone}</Text>
+                {selectedWorker.email ? <Text style={s.profileMeta}>{selectedWorker.email}</Text> : null}
+
+                <View style={s.profileStatsGrid}>
+                  <View style={s.profileStatCard}><Text style={s.profileStatLabel}>Active</Text><Text style={s.profileStatValue}>{selectedWorker.activeItems}</Text></View>
+                  <View style={s.profileStatCard}><Text style={s.profileStatLabel}>Done Today</Text><Text style={s.profileStatValue}>{selectedWorker.completedToday}</Text></View>
+                  <View style={s.profileStatCard}><Text style={s.profileStatLabel}>Today Earn</Text><Text style={s.profileStatValue}>Rs {Math.round(Number(selectedWorker.earningsToday || 0))}</Text></View>
+                  <View style={s.profileStatCard}><Text style={s.profileStatLabel}>Week Earn</Text><Text style={s.profileStatValue}>Rs {Math.round(Number(selectedWorker.earningsWeek || 0))}</Text></View>
+                  <View style={s.profileStatCard}><Text style={s.profileStatLabel}>Productivity</Text><Text style={s.profileStatValue}>{Math.round(Number(selectedWorker.productivityScore || 0))}%</Text></View>
+                  <View style={s.profileStatCard}><Text style={s.profileStatLabel}>Avg Lead</Text><Text style={s.profileStatValue}>{Number(selectedWorker.averageLeadHours || 0).toFixed(1)}h</Text></View>
+                </View>
+
+                <Text style={s.profileSectionTitle}>7-Day Earnings Trend</Text>
+                <WorkerTrendChart series={selectedWorker.dailySeries || []} />
+
+                <Text style={s.profileSectionTitle}>Recent Items</Text>
+                <ScrollView style={s.profileItemsList} contentContainerStyle={{ gap: 8 }}>
+                  {selectedWorkerItems.length ? selectedWorkerItems.map((item) => (
+                    <View key={item.id} style={s.profileItemRow}>
+                      <Text style={s.profileItemTitle}>{item.productName}</Text>
+                      <Text style={s.profileItemMeta}>{item.orderNumber} • {item.currentStage}</Text>
+                      <Text style={s.profileItemMeta}>Due {item.dueDate || 'n/a'} • SKU {item.sku}</Text>
+                    </View>
+                  )) : <Text style={s.wTrendEmpty}>No recent item activity found.</Text>}
+                </ScrollView>
+
+                <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => setSelectedWorker(null)}>
+                  <Text style={s.mCancelText}>Close Profile</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
@@ -861,6 +944,24 @@ const TabItem = ({ label, active, onPress, badge }: any) => (
   </TouchableOpacity>
 );
 
+const WorkerTrendChart = ({ series }: { series: Array<{ date: string; completedItems: number; earnings: number }> }) => {
+  if (!series.length) return <Text style={s.wTrendEmpty}>No trend yet</Text>;
+  const max = Math.max(1, ...series.map(row => row.earnings));
+  return (
+    <View style={s.wTrendWrap}>
+      {series.map((row) => {
+        const height = Math.max(6, Math.round((row.earnings / max) * 32));
+        return (
+          <View key={row.date} style={s.wTrendCol}>
+            <View style={[s.wTrendBar, { height }]} />
+            <Text style={s.wTrendLabel}>{row.date.slice(5)}</Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+};
+
 const ManufacturingOverview = ({ stats, isAdmin, onOpenStage }: { stats: any, isAdmin: boolean, onOpenStage: (stage: string) => void }) => (
   <View style={s.overviewContainer}>
     {isAdmin && (
@@ -871,8 +972,12 @@ const ManufacturingOverview = ({ stats, isAdmin, onOpenStage }: { stats: any, is
           <StatCard label="Orders in Prod" value={stats?.ordersInProduction} color={Colors.brand} />
           <StatCard label="Daily Earnings" value={`₹${stats?.dailyEarnings || 0}`} color={Colors.success} />
           <StatCard label="Completed Orders" value={stats?.completedOrders} color={Colors.success} />
+          <StatCard label="Completed Items" value={stats?.completedItems} color={Colors.success} onPress={() => onOpenStage('readyForShipping')} />
+          <StatCard label="Ready to Ship" value={stats?.readyForShipping} color={Colors.info} onPress={() => onOpenStage('readyForShipping')} />
           <StatCard label="Delayed Orders" value={stats?.delayedOrders} color={Colors.danger} />
           <StatCard label="Delayed Items" value={stats?.delayedItems} color={Colors.danger} />
+          <StatCard label="Urgent Items" value={stats?.urgent} color={Colors.warning} />
+          <StatCard label="Team Size" value={stats?.workers} color={Colors.info} />
           <StatCard label="Tailor Prod." value={`${stats?.tailorProductivity}%`} color={Colors.success} />
           <StatCard label="Handwork Prod." value={`${stats?.handworkProductivity}%`} color={Colors.info} />
           <StatCard label="QC Rejections" value={`${stats?.qcRejectionRate}%`} color={Colors.warning} />
@@ -1076,10 +1181,17 @@ const s = StyleSheet.create({
   wInfo:         { flex: 1 },
   wName:         { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   wRole:         { ...Typography.sm, color: Colors.textSecondary, marginTop: 2 },
+  wTrendWrap:    { flexDirection: 'row', alignItems: 'flex-end', gap: 6, marginTop: 10, paddingVertical: 6, paddingHorizontal: 8, backgroundColor: Colors.bg0, borderRadius: Radius.md },
+  wTrendCol:     { flex: 1, alignItems: 'center' },
+  wTrendBar:     { width: '75%', borderRadius: Radius.sm, backgroundColor: Colors.brand },
+  wTrendLabel:   { ...Typography.xs, color: Colors.textMuted, marginTop: 3 },
+  wTrendEmpty:   { ...Typography.xs, color: Colors.textMuted, marginTop: 8 },
   wActions:      { alignItems: 'flex-end', gap: 6, paddingLeft: 8 },
   wLoad:         { alignItems: 'flex-end' },
   wLoadVal:      { ...Typography.lg, color: Colors.info, fontWeight: '900' },
   wLoadLabel:    { ...Typography.xs, color: Colors.textMuted },
+  profileBtn:    { paddingVertical: 8, paddingHorizontal: 12, backgroundColor: Colors.bg2, borderRadius: Radius.sm },
+  profileBtnText:{ color: Colors.textPrimary, fontWeight: '700', ...Typography.xs },
   callBtn:       { paddingVertical: 8, paddingHorizontal: 12, backgroundColor: Colors.successDim, borderRadius: Radius.sm },
   callBtnText:   { color: Colors.success, fontWeight: '800', ...Typography.xs },
   editBtn:       { padding: 8, backgroundColor: Colors.infoDim, borderRadius: Radius.sm },
@@ -1106,5 +1218,17 @@ const s = StyleSheet.create({
   mSaveBtn:      { backgroundColor: Colors.brand },
   mCancelText:   { color: Colors.textPrimary, fontWeight: '700', ...Typography.base },
   mSaveText:     { color: Colors.white, fontWeight: '800', ...Typography.base },
+  profileModalContent: { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.xl, maxHeight: '88%', ...shadow },
+  profileName: { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
+  profileMeta: { ...Typography.sm, color: Colors.textSecondary, marginTop: 2 },
+  profileStatsGrid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', marginTop: 14, marginBottom: 10 },
+  profileStatCard: { width: '48%', backgroundColor: Colors.bg0, borderRadius: Radius.md, padding: 10, marginBottom: 8 },
+  profileStatLabel: { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
+  profileStatValue: { ...Typography.base, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
+  profileSectionTitle: { ...Typography.base, color: Colors.textPrimary, fontWeight: '800', marginTop: 8, marginBottom: 6 },
+  profileItemsList: { maxHeight: 180, marginBottom: 10 },
+  profileItemRow: { backgroundColor: Colors.bg0, borderRadius: Radius.md, padding: 10 },
+  profileItemTitle: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
+  profileItemMeta: { ...Typography.xs, color: Colors.textSecondary, marginTop: 2 },
 });
 

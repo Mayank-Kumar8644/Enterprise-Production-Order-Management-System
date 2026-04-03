@@ -9,7 +9,7 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
-import type { ManufacturingItem } from '../../../types';
+import type { ManufacturingItem, Worker } from '../../../types';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 
@@ -36,12 +36,35 @@ function PriorityBar({ priority }: { priority: string }) {
   return <View style={[s.priorityBar, { backgroundColor: color }]} />;
 }
 
+function TrendBars({ dailySeries }: { dailySeries: Array<{ date: string; completedItems: number; earnings: number }> }) {
+  if (!dailySeries.length) {
+    return <Text style={s.trendEmpty}>No earnings trend yet.</Text>;
+  }
+
+  const maxEarnings = Math.max(1, ...dailySeries.map((row) => row.earnings));
+  return (
+    <View style={s.trendWrap}>
+      {dailySeries.map((row) => {
+        const barHeight = Math.max(6, Math.round((row.earnings / maxEarnings) * 52));
+        return (
+          <View key={row.date} style={s.trendCol}>
+            <View style={[s.trendBar, { height: barHeight }]} />
+            <Text style={s.trendValue}>₹{row.earnings}</Text>
+            <Text style={s.trendLabel}>{row.date.slice(5)}</Text>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 export const WorkerDashboard = () => {
   const { user, logout } = useAuthStore();
   const navigation = useNavigation<any>();
   const [allItems, setAllItems] = useState<ManufacturingItem[]>([]);
   const [filtered, setFiltered]   = useState<ManufacturingItem[]>([]);
   const [myEarnings, setMyEarnings] = useState(0);
+  const [myProfile, setMyProfile] = useState<Worker | null>(null);
   const [search, setSearch]       = useState('');
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -53,7 +76,7 @@ export const WorkerDashboard = () => {
       const results = await Promise.all(
         stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
       );
-      const workerRes = await apiClient.get<any[]>('/workers').catch(() => ({ data: [] }));
+      const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] as Worker[] }));
       const merged = results.flatMap(r => r.data);
       const unique = merged.filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
       // Sort: assigned-to-me first, then by priority
@@ -67,8 +90,9 @@ export const WorkerDashboard = () => {
       setAllItems(unique);
       setFiltered(unique);
       void prefetchItemsMedia(unique);
-      const workerRow = (workerRes.data || []).find((entry: any) => entry.id === user?.id);
+      const workerRow = (workerRes.data || []).find((entry) => entry.id === user?.id) || null;
       setMyEarnings(Number(workerRow?.earningsToday || 0));
+      setMyProfile(workerRow);
     } catch (e) {
       console.log('Queue fetch error', e);
     } finally {
@@ -168,6 +192,25 @@ export const WorkerDashboard = () => {
         <Text style={s.earningsValue}>₹{myEarnings.toFixed(0)}</Text>
       </View>
 
+      <View style={s.profileCard}>
+        <Text style={s.profileTitle}>My Productivity Profile</Text>
+        <View style={s.profileStatsRow}>
+          <View style={s.profileStat}>
+            <Text style={s.profileStatLabel}>Weekly Earnings</Text>
+            <Text style={s.profileStatValue}>₹{Number(myProfile?.earningsWeek || 0).toFixed(0)}</Text>
+          </View>
+          <View style={s.profileStat}>
+            <Text style={s.profileStatLabel}>Productivity</Text>
+            <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.productivityScore || 0))}%</Text>
+          </View>
+          <View style={s.profileStat}>
+            <Text style={s.profileStatLabel}>Completed</Text>
+            <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.totalCompleted || 0))}</Text>
+          </View>
+        </View>
+        <TrendBars dailySeries={myProfile?.dailySeries || []} />
+      </View>
+
       {/* Search */}
       <View style={s.searchBar}>
         <TextInput
@@ -236,6 +279,18 @@ const s = StyleSheet.create({
   earningsCard:  { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.brandDim, borderWidth: 1, borderColor: Colors.brandBorder },
   earningsLabel: { ...Typography.xs, color: Colors.brand, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1 },
   earningsValue: { ...Typography.h1, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
+  profileCard:   { marginHorizontal: Spacing.xl, marginBottom: Spacing.md, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
+  profileTitle:  { ...Typography.sm, color: Colors.textPrimary, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10 },
+  profileStatsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
+  profileStat:   { flex: 1, backgroundColor: Colors.bg0, borderRadius: Radius.md, paddingVertical: 10, paddingHorizontal: 8 },
+  profileStatLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.7, fontWeight: '700' },
+  profileStatValue: { ...Typography.base, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
+  trendWrap:     { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 6, paddingTop: 6 },
+  trendCol:      { flex: 1, alignItems: 'center' },
+  trendBar:      { width: '68%', borderRadius: Radius.sm, backgroundColor: Colors.info },
+  trendValue:    { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
+  trendLabel:    { ...Typography.xs, color: Colors.textDisabled, marginTop: 2 },
+  trendEmpty:    { ...Typography.sm, color: Colors.textMuted },
 
   centered:      { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingText:   { ...Typography.sm, color: Colors.textMuted },

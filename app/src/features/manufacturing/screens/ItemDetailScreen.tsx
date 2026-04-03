@@ -11,7 +11,7 @@ import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
-import type { ManufacturingItem, InventoryMatch, Worker, UserRole } from '../../../types';
+import type { ManufacturingItem, InventoryMatch, StageTimestamp, Worker, UserRole } from '../../../types';
 import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
@@ -113,6 +113,26 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
       { label: 'Unassign', kind: 'unassign' },
     ],
   },
+};
+
+const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
+
+const formatTimelineStamp = (entry: StageTimestamp) => {
+  const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : null;
+  const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : null;
+  if (started && completed) return `${started} to ${completed}`;
+  return completed || started || 'Time unavailable';
+};
+
+const mapTimelineRows = (item: ManufacturingItem) => {
+  return [...(item.stageTimeline || [])]
+    .sort((a, b) => new Date(timelineStamp(a)).getTime() - new Date(timelineStamp(b)).getTime())
+    .map((entry) => ({
+      ...entry,
+      stageLabel: STAGE_LABELS[entry.stage] || entry.stage,
+      timeLabel: formatTimelineStamp(entry),
+      actorLabel: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+    }));
 };
 
 export const ItemDetailScreen = () => {
@@ -484,6 +504,21 @@ export const ItemDetailScreen = () => {
             <Meta label="Priority" value={item.priority.toUpperCase()} color={(Colors.priority as any)[item.priority]} />
             <Meta label="Handwork" value={item.handworkRequired ? 'REQUIRED' : 'NO'} />
           </View>
+
+          <View style={s.timelineCard}>
+            <Text style={s.timelineTitle}>Product Status History</Text>
+            <Text style={s.timelineSubtitle}>Every stage transition with date/time and actor.</Text>
+            {mapTimelineRows(item).map((entry, index) => (
+              <View key={`${entry.stage}-${index}`} style={s.timelineRow}>
+                <View style={s.timelineDot} />
+                <View style={s.timelineContent}>
+                  <Text style={s.timelineStage}>{entry.stageLabel}</Text>
+                  <Text style={s.timelineMeta}>{entry.timeLabel}</Text>
+                  <Text style={s.timelineActor}>{entry.actorLabel}</Text>
+                </View>
+              </View>
+            ))}
+          </View>
         </View>
 
         {canManageAssignment && (
@@ -714,6 +749,15 @@ const s = StyleSheet.create({
   metaCell:      { width: '45%' },
   metaLabel:     { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 },
   metaValue:     { ...Typography.lg, color: Colors.textPrimary, fontWeight: '700' },
+  timelineCard:  { marginTop: Spacing.lg, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.lg, padding: Spacing.md, gap: 8 },
+  timelineTitle: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1 },
+  timelineSubtitle: { ...Typography.xs, color: Colors.textMuted, marginBottom: 2 },
+  timelineRow:   { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  timelineDot:   { width: 10, height: 10, borderRadius: Radius.full, backgroundColor: Colors.brand, marginTop: 6 },
+  timelineContent: { flex: 1, borderLeftWidth: 1, borderLeftColor: Colors.border, paddingLeft: 10, paddingBottom: 8 },
+  timelineStage: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
+  timelineMeta:  { ...Typography.xs, color: Colors.textMuted, marginTop: 2 },
+  timelineActor: { ...Typography.xs, color: Colors.info, marginTop: 2, fontWeight: '700' },
   actionSection: { padding: Spacing.xl, backgroundColor: Colors.bg1, marginBottom: Spacing.lg, ...shadow },
   sectionTitle:  { ...Typography.sm, color: Colors.textSecondary, fontWeight: '800', textTransform: 'uppercase', marginBottom: 12, letterSpacing: 1 },
   helperText:    { ...Typography.sm, color: Colors.textMuted, marginBottom: 16, lineHeight: 20 },

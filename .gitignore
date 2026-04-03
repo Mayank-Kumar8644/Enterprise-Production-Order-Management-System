@@ -21,4 +21,6 @@ google-services (1).json
 **/*.tsbuildinfo
 **/*.orig.*
 mock-server/.env
+mock-server/.env.real
+mock-server/.env.test
 .idea/

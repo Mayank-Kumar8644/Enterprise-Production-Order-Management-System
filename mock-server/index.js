@@ -449,6 +449,14 @@ const sortItemsByPriority = (a, b) => {
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 
+const formatAddress = (...parts) => {
+  const value = parts
+    .map((entry) => String(entry || '').trim())
+    .filter(Boolean)
+    .join(', ');
+  return value || undefined;
+};
+
 const getShopifyConfig = () => {
   const shopDomain = String(process.env.SHOPIFY_SHOP_DOMAIN || process.env.SHOPIFY_STORE_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
   const accessToken = String(process.env.SHOPIFY_ADMIN_ACCESS_TOKEN || process.env.SHOPIFY_ACCESS_TOKEN || '').trim();
@@ -1185,7 +1193,56 @@ app.get('/shopify/preview', async (req, res) => {
   }
 });
 
-app.post('/shopify/webhooks/:topic', (req, res) => {
+const normalizeWebhookOrderId = (payload) => {
+  const orderName = String(payload?.name || payload?.order_name || '').trim();
+  if (orderName) {
+    const number = orderName.replace('#', '').trim();
+    if (number) return `O-${number}`;
+  }
+
+  const orderNumber = String(payload?.order_number || '').trim();
+  if (orderNumber) return `O-${orderNumber}`;
+
+  const fallbackId = String(payload?.id || payload?.admin_graphql_api_id || '').trim();
+  const digits = fallbackId.match(/(\d+)$/)?.[1];
+  if (digits) return `O-${digits.slice(-6)}`;
+
+  return `O-${Date.now()}`;
+};
+
+const nextWebhookItemId = (state) => {
+  const max = state.items.reduce((top, item) => {
+    const match = String(item.id || '').match(/MI-(\d+)/i);
+    if (!match) return top;
+    return Math.max(top, Number(match[1] || 0));
+  }, 0);
+  return `MI-${String(max + 1).padStart(3, '0')}`;
+};
+
+const findWebhookOrder = (state, payload) => {
+  const byId = normalizeWebhookOrderId(payload);
+  return state.orders.find((entry) => String(entry.id || '').toUpperCase() === byId.toUpperCase())
+    || state.orders.find((entry) => String(entry.orderNumber || '').replace(/^#/, '') === byId.replace(/^O-/, ''));
+};
+
+const webhookPaymentType = (payload) => {
+  const gateways = Array.isArray(payload?.payment_gateway_names) ? payload.payment_gateway_names.join(' ').toLowerCase() : '';
+  const financial = String(payload?.financial_status || payload?.displayFinancialStatus || '').toLowerCase();
+  if (gateways.includes('cod') || financial === 'pending') return 'cod';
+  return 'prepaid';
+};
+
+const appendTimeline = (item, stage, workerId, workerName) => {
+  item.stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+  item.stageTimeline.push({
+    stage,
+    completedAt: new Date().toISOString(),
+    workerId: workerId || undefined,
+    workerName: workerName || undefined,
+  });
+};
+
+app.post('/shopify/webhooks/:topic', async (req, res) => {
   try {
     if (!verifyShopifyWebhook(req)) {
       return res.status(401).json({
@@ -1194,12 +1251,146 @@ app.post('/shopify/webhooks/:topic', (req, res) => {
       });
     }
 
+    const rawTopic = String(req.get('x-shopify-topic') || req.params.topic || '').trim();
+    const topic = decodeURIComponent(rawTopic).trim().toLowerCase();
+    const payload = req.body && typeof req.body === 'object' ? req.body : {};
+    const baseState = await loadModeStateFromSupabase('shopify').catch(() => null);
+    const state = baseState
+      ? cloneDeep(baseState)
+      : {
+        users: cloneDeep(users),
+        inventory: cloneDeep(inventory),
+        items: cloneDeep(items),
+        orders: cloneDeep(orders),
+        otps: {},
+      };
+
+    let order = findWebhookOrder(state, payload);
+    let changed = false;
+
+    if (topic === 'orders/create') {
+      const nextOrderId = normalizeWebhookOrderId(payload);
+      const paymentType = webhookPaymentType(payload);
+      const baseStatus = paymentType === 'cod' ? 'pendingConfirmation' : 'confirmed';
+
+      if (!order) {
+        order = {
+          id: nextOrderId,
+          shopifyOrderId: String(payload.id || payload.admin_graphql_api_id || '').trim() || undefined,
+          orderNumber: String(payload.name || '').trim() || `#${nextOrderId.replace(/^O-/, '')}`,
+          customer: String(payload.customer?.first_name || payload.customer?.name || 'Shopify Customer').trim(),
+          phone: String(payload.phone || payload.customer?.phone || '').trim() || undefined,
+          customerEmail: String(payload.email || payload.customer?.email || '').trim() || undefined,
+          address: formatAddress(payload.shipping_address?.address1, payload.shipping_address?.address2, payload.shipping_address?.city, payload.shipping_address?.province, payload.shipping_address?.country),
+          pincode: String(payload.shipping_address?.zip || '').trim() || undefined,
+          paymentType,
+          orderValue: Number(payload.total_price || 0) || 0,
+          status: baseStatus,
+          totalItems: 0,
+          createdAt: String(payload.created_at || todayKey()).slice(0, 10),
+          dueDate: String(payload.created_at || todayKey()).slice(0, 10),
+          shippingMethod: String(payload.shipping_lines?.[0]?.title || '').trim() || 'Shopify',
+          sizeVerified: paymentType === 'prepaid',
+        };
+        state.orders.push(order);
+      }
+
+      const lineItems = Array.isArray(payload.line_items) ? payload.line_items : [];
+      lineItems.forEach((lineItem) => {
+        const qty = Math.max(1, Number(lineItem.quantity || 1));
+        for (let index = 0; index < qty; index += 1) {
+          const itemId = nextWebhookItemId(state);
+          const barcode = buildCanonicalBarcode(order.id, itemId);
+          state.items.push({
+            id: itemId,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            productName: String(lineItem.title || `Item ${itemId}`).trim(),
+            productImage: String(lineItem.image?.src || '').trim() || undefined,
+            sku: String(lineItem.sku || `SKU-${itemId}`).trim(),
+            size: String(lineItem.variant_title || 'M').split('/')[0].trim() || 'M',
+            quantity: 1,
+            barcode,
+            currentStage: baseStatus,
+            handworkRequired: false,
+            inventoryAvailable: false,
+            assignedWorkerId: null,
+            assignedWorkerName: null,
+            priority: 'medium',
+            customer: order.customer,
+            customerPhone: order.phone,
+            customerEmail: order.customerEmail,
+            dueDate: order.dueDate,
+            createdAt: order.createdAt,
+            stageTimeline: [{ stage: baseStatus, startedAt: new Date().toISOString() }],
+            qcDecision: null,
+            rejectionReason: null,
+          });
+        }
+      });
+
+      order.totalItems = state.items.filter((item) => item.orderId === order.id).length;
+      changed = true;
+    }
+
+    if (topic === 'orders/updated' && order) {
+      order.customer = String(payload.customer?.first_name || payload.customer?.name || order.customer || '').trim() || order.customer;
+      order.phone = String(payload.phone || payload.customer?.phone || order.phone || '').trim() || order.phone;
+      order.customerEmail = String(payload.email || payload.customer?.email || order.customerEmail || '').trim() || order.customerEmail;
+      order.address = formatAddress(payload.shipping_address?.address1, payload.shipping_address?.address2, payload.shipping_address?.city, payload.shipping_address?.province, payload.shipping_address?.country) || order.address;
+      order.pincode = String(payload.shipping_address?.zip || order.pincode || '').trim() || order.pincode;
+      order.orderValue = Number(payload.total_price || order.orderValue || 0) || 0;
+      changed = true;
+    }
+
+    if (topic === 'orders/cancelled' && order) {
+      order.status = 'cancelled';
+      state.items.filter((item) => item.orderId === order.id).forEach((item) => {
+        if (item.currentStage !== 'cancelled') {
+          appendTimeline(item, 'cancelled');
+        }
+        item.currentStage = 'cancelled';
+        item.assignedWorkerId = null;
+        item.assignedWorkerName = null;
+      });
+      changed = true;
+    }
+
+    if ((topic === 'fulfillments/create' || topic === 'orders/fulfilled') && order) {
+      const tracking = String(payload.tracking_number || payload.tracking_numbers?.[0] || '').trim();
+      const carrier = String(payload.tracking_company || payload.shipping_lines?.[0]?.title || order.shippingMethod || 'Shopify').trim() || 'Shopify';
+      order.shippingMethod = carrier;
+      if (tracking) order.awbNumber = tracking;
+      order.status = 'shipped';
+
+      state.items
+        .filter((item) => item.orderId === order.id && item.currentStage !== 'cancelled' && item.currentStage !== 'delivered')
+        .forEach((item) => {
+          if (item.currentStage !== 'readyForShipping') {
+            appendTimeline(item, 'readyForShipping');
+            item.currentStage = 'readyForShipping';
+          }
+          appendTimeline(item, 'shipped');
+          item.currentStage = 'shipped';
+        });
+
+      changed = true;
+    }
+
+    if (changed) {
+      state.orders.forEach((entry) => {
+        entry.totalItems = state.items.filter((item) => item.orderId === entry.id).length;
+      });
+      await persistModeStateToSupabase('shopify', state).catch(() => undefined);
+    }
+
     return res.json({
       ok: true,
-      topic: req.params.topic,
+      topic,
       receivedAt: new Date().toISOString(),
       payloadFormat: 'json',
       payloadKeys: req.body && typeof req.body === 'object' ? Object.keys(req.body) : [],
+      changed,
     });
   } catch (error) {
     return res.status(503).json({
@@ -1335,6 +1526,96 @@ app.post('/orders/:id/cancel', async (req, res) => {
   }
 
   res.json(normalizeOrderForState(o, modeOrders, modeItems));
+});
+
+app.post('/orders/:id/ship-label', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
+  const order = findOrderInCollection(req.params.id, modeOrders);
+  if (!order) return res.status(404).json({ message: 'Order not found' });
+  if (order.status === 'cancelled') return res.status(409).json({ message: 'Cancelled order cannot be shipped.' });
+
+  const now = new Date().toISOString();
+  const shippingMethod = String(req.body.shippingMethod || order.shippingMethod || 'Shiprocket').trim() || 'Shiprocket';
+  const awbSeed = String(Math.floor(10000 + Math.random() * 90000));
+  const awbNumber = String(req.body.awbNumber || '').trim() || `${shippingMethod.slice(0, 2).toUpperCase()}-${awbSeed}`;
+
+  const orderItems = modeItems.filter((item) => item.orderId === order.id && item.currentStage !== 'cancelled');
+  if (!orderItems.length) return res.status(409).json({ message: 'No shippable items found for this order.' });
+
+  orderItems.forEach((item) => {
+    if (item.currentStage === 'delivered' || item.currentStage === 'shipped') return;
+    if (item.currentStage === 'readyForPackaging' || item.currentStage === 'inPackaging') {
+      item.stageTimeline.push({
+        stage: 'readyForShipping',
+        completedAt: now,
+        workerId: req.body.workerId,
+        workerName: req.body.workerName,
+      });
+      item.currentStage = 'readyForShipping';
+    }
+    if (item.currentStage === 'readyForShipping') {
+      item.stageTimeline.push({
+        stage: 'shipped',
+        completedAt: now,
+        workerId: req.body.workerId,
+        workerName: req.body.workerName,
+      });
+      item.currentStage = 'shipped';
+    }
+  });
+
+  order.shippingMethod = shippingMethod;
+  order.awbNumber = awbNumber;
+  order.status = 'shipped';
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify shipping update.', error: error.message });
+    }
+  }
+
+  res.json(normalizeOrderForState(order, modeOrders, modeItems));
+});
+
+app.post('/orders/:id/deliver', async (req, res) => {
+  const modeState = await getModeState(req);
+  const modeOrders = modeState.state.orders;
+  const modeItems = modeState.state.items;
+
+  const order = findOrderInCollection(req.params.id, modeOrders);
+  if (!order) return res.status(404).json({ message: 'Order not found' });
+  if (order.status === 'cancelled') return res.status(409).json({ message: 'Cancelled order cannot be delivered.' });
+
+  const now = new Date().toISOString();
+  modeItems
+    .filter((item) => item.orderId === order.id && item.currentStage !== 'cancelled')
+    .forEach((item) => {
+      if (item.currentStage === 'delivered') return;
+      item.stageTimeline.push({
+        stage: 'delivered',
+        completedAt: now,
+        workerId: req.body.workerId,
+        workerName: req.body.workerName,
+      });
+      item.currentStage = 'delivered';
+    });
+
+  order.status = 'delivered';
+
+  if (modeState.mode === 'shopify') {
+    try {
+      await persistShopifyModeStateIfNeeded(modeState);
+    } catch (error) {
+      return res.status(503).json({ message: 'Could not persist Shopify delivery update.', error: error.message });
+    }
+  }
+
+  res.json(normalizeOrderForState(order, modeOrders, modeItems));
 });
 
 // ============================================================
@@ -1639,20 +1920,88 @@ app.get('/inventory', async (req, res) => {
   res.json(result);
 });
 
+const ROLE_EARNING_RATE = {
+  cutting: 140,
+  tailor: 180,
+  handwork: 160,
+  qc: 110,
+  packing: 90,
+};
+
+const getRecentDateKeys = (days = 7) => {
+  const keys = [];
+  const now = new Date();
+  for (let index = days - 1; index >= 0; index -= 1) {
+    const stamp = new Date(now);
+    stamp.setDate(now.getDate() - index);
+    keys.push(stamp.toISOString().slice(0, 10));
+  }
+  return keys;
+};
+
+const buildWorkerRowsForState = (modeUsers, modeItems) => {
+  const today = todayKey();
+  const keys = getRecentDateKeys(7);
+
+  return modeUsers.filter(user => user.role !== 'admin').map((worker) => {
+    const workerItems = modeItems.filter((item) => item.assignedWorkerId === worker.id || item.stageTimeline.some((stage) => stage.workerId === worker.id));
+    const completedItems = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage)).length;
+    const delayedItems = workerItems.filter((item) => {
+      const due = String(item.dueDate || '').slice(0, 10);
+      return due < today && !['shipped', 'delivered', 'cancelled'].includes(item.currentStage);
+    }).length;
+    const productivityBase = completedItems + delayedItems;
+    const productivityScore = productivityBase ? Math.round((completedItems / productivityBase) * 100) : 0;
+
+    const leadHours = workerItems
+      .map((item) => {
+        const first = item.stageTimeline.find((stage) => stage.workerId === worker.id && stage.startedAt);
+        const last = [...item.stageTimeline].reverse().find((stage) => stage.workerId === worker.id && (stage.completedAt || stage.startedAt));
+        if (!first || !last) return 0;
+        const firstStamp = first.startedAt || first.completedAt || '';
+        const lastStamp = last.completedAt || last.startedAt || firstStamp;
+        if (!firstStamp || !lastStamp) return 0;
+        return (new Date(lastStamp).getTime() - new Date(firstStamp).getTime()) / (1000 * 60 * 60);
+      })
+      .filter((value) => Number.isFinite(value) && value > 0);
+    const averageLeadHours = leadHours.length ? Math.round((leadHours.reduce((sum, value) => sum + value, 0) / leadHours.length) * 10) / 10 : 0;
+
+    const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+    modeItems.forEach((item) => {
+      item.stageTimeline.forEach((stage) => {
+        if (stage.workerId !== worker.id || !stage.completedAt) return;
+        const day = String(stage.completedAt).slice(0, 10);
+        const row = seed[day];
+        if (!row) return;
+        row.completedItems += 1;
+        row.earnings += ROLE_EARNING_RATE[worker.role] || 0;
+      });
+    });
+
+    const dailySeries = keys.map((date) => seed[date]);
+    const earningsToday = dailySeries[dailySeries.length - 1]?.earnings || 0;
+    const earningsWeek = dailySeries.reduce((sum, row) => sum + row.earnings, 0);
+
+    return {
+      ...worker,
+      activeItems: modeItems.filter(i => i.assignedWorkerId === worker.id).length,
+      completedToday: dailySeries[dailySeries.length - 1]?.completedItems || 0,
+      earningsToday,
+      earningsWeek,
+      productivityScore,
+      totalCompleted: completedItems,
+      averageLeadHours,
+      dailySeries,
+    };
+  });
+};
+
 app.get('/workers', async (req, res) => {
   const modeState = await getModeState(req);
   const modeUsers = modeState.state.users;
   const modeItems = modeState.state.items;
 
-  res.json(modeUsers.filter(u => u.role !== 'admin').map(u => {
-    // Keep parity with existing behavior while reading from the active mode state.
-    const completed = modeItems.filter(i => i.stageTimeline.some(t => t.workerId === u.id && t.completedAt)).length;
-    return {
-      ...u,
-      activeItems: modeItems.filter(i => i.assignedWorkerId === u.id).length,
-      completedToday: completed
-    };
-  }));
+  res.json(buildWorkerRowsForState(modeUsers, modeItems));
 });
 
 app.get('/stats', async (req, res) => {

@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node index.js",
     "dev": "nodemon index.js",
-    "tunnel": "bash ../scripts/cloudflare-tunnel.sh"
+    "tunnel": "bash ../scripts/cloudflare-tunnel.sh",
+    "smoke:test": "node scripts/smoke-webhook-shipping.js"
   },
   "keywords": [],
   "author": "",

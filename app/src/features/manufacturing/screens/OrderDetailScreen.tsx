@@ -9,8 +9,28 @@ import { apiClient } from '../../../api/client';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS } from '../../../theme';
-import type { Order, ManufacturingItem, InventoryMatch } from '../../../types';
+import type { Order, ManufacturingItem, InventoryMatch, StageTimestamp } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
+
+const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
+
+const formatTimeline = (entry: StageTimestamp) => {
+  const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : null;
+  const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : null;
+  if (started && completed) return `${started} to ${completed}`;
+  return completed || started || 'Time unavailable';
+};
+
+const getTimelineRows = (item: ManufacturingItem) => {
+  return [...(item.stageTimeline || [])]
+    .sort((a, b) => new Date(timelineStamp(a)).getTime() - new Date(timelineStamp(b)).getTime())
+    .map((entry) => ({
+      ...entry,
+      label: STAGE_LABELS[entry.stage] || entry.stage,
+      timeLabel: formatTimeline(entry),
+      actor: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+    }));
+};
 
 export const OrderDetailScreen = () => {
   const navigation = useNavigation<any>();
@@ -129,18 +149,50 @@ export const OrderDetailScreen = () => {
 
   // ---- Section 14 PDF: Shipping Actions ----
   const handleGenerateLabel = () => {
-    Alert.alert('Generate Label', 'Create AWB and Shipping Label via Shiprocket?', [
+    Alert.alert('Generate Label', 'Create AWB and update all ready items to shipped?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Generate', onPress: async () => {
-        setActionLoading('shipping');
-        // Mock shipping API call
-        setTimeout(() => {
-          setActionLoading(null);
-          Alert.alert('Success', 'AWB Created: SR-55291. Label sent to printer.');
-          fetchOrder();
-        }, 1500);
-      }}
+      {
+        text: 'Generate',
+        onPress: async () => {
+          if (!order) return;
+          setActionLoading('shipping');
+          try {
+            const response = await apiClient.post<Order>(`/orders/${order.id}/ship-label`, {
+              shippingMethod: order.shippingMethod || 'Shiprocket',
+              workerId: user?.id,
+              workerName: user?.name,
+              actorRole: user?.role,
+            });
+            setOrder(response.data);
+            Alert.alert('Success', `AWB created: ${response.data.awbNumber || 'Generated'} (${response.data.shippingMethod || 'Shiprocket'})`);
+            await fetchOrder();
+          } catch (error: any) {
+            Alert.alert('Shipping failed', error?.response?.data?.message || 'Could not generate shipping label.');
+          } finally {
+            setActionLoading(null);
+          }
+        },
+      },
     ]);
+  };
+
+  const handleMarkDelivered = async () => {
+    if (!order) return;
+    setActionLoading('deliver');
+    try {
+      const response = await apiClient.post<Order>(`/orders/${order.id}/deliver`, {
+        workerId: user?.id,
+        workerName: user?.name,
+        actorRole: user?.role,
+      });
+      setOrder(response.data);
+      await fetchOrder();
+      Alert.alert('Delivered', 'Order marked as delivered.');
+    } catch (error: any) {
+      Alert.alert('Update failed', error?.response?.data?.message || 'Could not mark this order as delivered.');
+    } finally {
+      setActionLoading(null);
+    }
   };
 
   if (loading || !order) {
@@ -203,17 +255,27 @@ export const OrderDetailScreen = () => {
         </View>
 
         {/* Section 14: Shipping Controls */}
-        {allItemsReady && order.status !== 'shipped' && (
+        {allItemsReady && order.status !== 'delivered' && (
           <View style={[s.card, s.shippingCard]}>
             <Text style={s.shippingTitle}>Ready for Shipping</Text>
-            <Text style={s.shippingText}>All items have cleared QC and are packed. You can now generate the shipping label.</Text>
-            <TouchableOpacity 
-              style={s.shippingBtn} 
-              onPress={handleGenerateLabel}
-              disabled={!!actionLoading}
-            >
-              {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Generate Shipping Label</Text>}
-            </TouchableOpacity>
+            <Text style={s.shippingText}>All items have cleared QC and are packed. Generate label, then mark delivered after dispatch completion.</Text>
+            <Text style={s.shippingMeta}>Carrier: {order.shippingMethod || 'Not set'} · AWB: {order.awbNumber || 'Pending'}</Text>
+            <View style={s.shippingActionsRow}>
+              <TouchableOpacity
+                style={s.shippingBtn}
+                onPress={handleGenerateLabel}
+                disabled={!!actionLoading || order.status === 'shipped'}
+              >
+                {actionLoading === 'shipping' ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Generate Shipping Label</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.shippingBtn, s.shippingBtnSecondary]}
+                onPress={handleMarkDelivered}
+                disabled={!!actionLoading || order.status !== 'shipped'}
+              >
+                {actionLoading === 'deliver' ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Mark Delivered</Text>}
+              </TouchableOpacity>
+            </View>
           </View>
         )}
 
@@ -248,6 +310,16 @@ export const OrderDetailScreen = () => {
                     </Text>
                   </View>
                   {item.priority === 'urgent' && <Text style={s.urgentTag}>URGENT</Text>}
+                </View>
+                <View style={s.historyWrap}>
+                  <Text style={s.historyTitle}>Status History</Text>
+                  {getTimelineRows(item).map((entry, index) => (
+                    <View key={`${item.id}-${entry.stage}-${index}`} style={s.historyRow}>
+                      <Text style={s.historyStage}>{entry.label}</Text>
+                      <Text style={s.historyText}>{entry.timeLabel}</Text>
+                      <Text style={s.historyActor}>{entry.actor}</Text>
+                    </View>
+                  ))}
                 </View>
               </View>
             </TouchableOpacity>
@@ -326,7 +398,10 @@ const s = StyleSheet.create({
   shippingCard:  { backgroundColor: Colors.successDim, borderWidth: 1, borderColor: Colors.success + '30' },
   shippingTitle: { ...Typography.xl, color: Colors.success, fontWeight: '800', marginBottom: 8 },
   shippingText:  { ...Typography.sm, color: Colors.textSecondary, marginBottom: 20 },
+  shippingMeta:  { ...Typography.xs, color: Colors.textMuted, fontWeight: '700', marginBottom: 12 },
+  shippingActionsRow: { gap: 10 },
   shippingBtn:   { backgroundColor: Colors.success, borderRadius: Radius.md, paddingVertical: 14, alignItems: 'center' },
+  shippingBtnSecondary: { backgroundColor: Colors.info },
   shippingBtnText: { ...Typography.base, color: Colors.white, fontWeight: '800' },
 
   itemsHeader:   { marginBottom: 12 },
@@ -343,6 +418,12 @@ const s = StyleSheet.create({
   itemStageBadge:{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm },
   itemStageText: { ...Typography.xs, fontWeight: '800' },
   urgentTag:     { ...Typography.xs, color: Colors.danger, fontWeight: '800' },
+  historyWrap:   { marginTop: 10, borderTopWidth: 1, borderTopColor: Colors.border, paddingTop: 8, gap: 6 },
+  historyTitle:  { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '700' },
+  historyRow:    { backgroundColor: Colors.bg0, borderRadius: Radius.sm, padding: 8 },
+  historyStage:  { ...Typography.xs, color: Colors.textPrimary, fontWeight: '800' },
+  historyText:   { ...Typography.xs, color: Colors.textMuted, marginTop: 2 },
+  historyActor:  { ...Typography.xs, color: Colors.info, marginTop: 2, fontWeight: '700' },
   chevron:       { ...Typography.xl, color: Colors.textDisabled, marginLeft: 10 },
   managerActions:{ width: '100%', marginTop: 14, flexDirection: 'row', gap: 10 },
   managerBtn:    { flex: 1, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },

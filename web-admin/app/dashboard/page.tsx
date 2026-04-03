@@ -25,6 +25,20 @@ type Worker = {
   role: string;
   activeItems: number;
   completedToday: number;
+  earningsToday?: number;
+  earningsWeek?: number;
+  productivityScore?: number;
+  totalCompleted?: number;
+  averageLeadHours?: number;
+  dailySeries?: Array<{ date: string; completedItems: number; earnings: number }>;
+};
+
+type StageTimelineEntry = {
+  stage: string;
+  startedAt?: string;
+  completedAt?: string;
+  workerId?: number;
+  workerName?: string;
 };
 
 type TeamUser = {
@@ -37,6 +51,12 @@ type TeamUser = {
   isActive?: boolean;
   activeItems: number;
   completedToday: number;
+  earningsToday?: number;
+  earningsWeek?: number;
+  productivityScore?: number;
+  totalCompleted?: number;
+  averageLeadHours?: number;
+  dailySeries?: Array<{ date: string; completedItems: number; earnings: number }>;
 };
 
 type FabricRow = {
@@ -86,6 +106,7 @@ type ItemRow = {
   inventoryUsed?: boolean;
   inventorySource?: string;
   qcDecision?: QcDecision;
+  stageTimeline?: StageTimelineEntry[];
 };
 
 type OrderRow = {
@@ -241,6 +262,7 @@ export default function DashboardPage() {
     fabricId: '',
     metersPerUnit: '',
   });
+  const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
 
   const isAdminView = currentUser?.interface === 'admin';
 
@@ -257,6 +279,28 @@ export default function DashboardPage() {
     if (currentUser?.role === 'manufacturing_manager') return MANUFACTURING_TEAM_ROLES.includes(user.role);
     return false;
   }, [currentUser?.role]);
+
+  const openWorkerProfile = useCallback((worker: TeamUser | Worker) => {
+    const teamMatch = teamUsers.find((member) => member.id === worker.id);
+    const profile: TeamUser = {
+      id: worker.id,
+      name: worker.name,
+      role: teamMatch?.role || worker.role,
+      phone: teamMatch?.phone || ('phone' in worker ? String(worker.phone || '') : ''),
+      email: teamMatch?.email || ('email' in worker ? String(worker.email || '') : ''),
+      employeeId: teamMatch?.employeeId || ('employeeId' in worker ? String(worker.employeeId || '') : ''),
+      isActive: teamMatch?.isActive,
+      activeItems: Number(worker.activeItems || teamMatch?.activeItems || 0),
+      completedToday: Number(worker.completedToday || teamMatch?.completedToday || 0),
+      earningsToday: Number(worker.earningsToday || teamMatch?.earningsToday || 0),
+      earningsWeek: Number(worker.earningsWeek || teamMatch?.earningsWeek || 0),
+      productivityScore: Number(worker.productivityScore || teamMatch?.productivityScore || 0),
+      totalCompleted: Number(worker.totalCompleted || teamMatch?.totalCompleted || 0),
+      averageLeadHours: Number(worker.averageLeadHours || teamMatch?.averageLeadHours || 0),
+      dailySeries: (worker.dailySeries && worker.dailySeries.length ? worker.dailySeries : teamMatch?.dailySeries) || [],
+    };
+    setWorkerProfile(profile);
+  }, [teamUsers]);
 
   const redirectToLogin = useCallback(() => {
     router.replace('/login');
@@ -616,6 +660,35 @@ export default function DashboardPage() {
     };
   }, [payload]);
 
+  const formatTimelineEntry = useCallback((entry: StageTimelineEntry) => {
+    const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : '';
+    const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : '';
+    if (started && completed) return `${started} -> ${completed}`;
+    return completed || started || 'Time unavailable';
+  }, []);
+
+  const renderWorkerTrend = useCallback((series: Array<{ date: string; completedItems: number; earnings: number }> | undefined) => {
+    if (!series || !series.length) {
+      return <p className="trend-empty">No trend data yet.</p>;
+    }
+
+    const maxValue = Math.max(1, ...series.map((entry) => Number(entry.earnings || 0)));
+
+    return (
+      <div className="worker-trend-mini">
+        {series.map((entry) => {
+          const height = Math.max(6, Math.round((Number(entry.earnings || 0) / maxValue) * 34));
+          return (
+            <div key={entry.date} className="worker-trend-col">
+              <div className="worker-trend-bar" style={{ height }} />
+              <span>{entry.date.slice(5)}</span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }, []);
+
   const reviewItems = useMemo(() => {
     if (!payload) return [];
     const token = reviewSearch.trim().toLowerCase();
@@ -820,6 +893,114 @@ export default function DashboardPage() {
     setFilterStatus(status);
     setTab('all');
   };
+
+  const downloadWorkerTrendCsv = useCallback(() => {
+    if (!payload?.workers?.length) {
+      setError('No worker trend data available to download.');
+      return;
+    }
+
+    const rows: string[][] = [[
+      'workerId',
+      'workerName',
+      'role',
+      'activeItems',
+      'completedToday',
+      'earningsToday',
+      'earningsWeek',
+      'productivityScore',
+      'averageLeadHours',
+      'date',
+      'dailyCompletedItems',
+      'dailyEarnings',
+    ]];
+
+    payload.workers.forEach((worker) => {
+      const base = [
+        String(worker.id),
+        worker.name,
+        worker.role,
+        String(worker.activeItems || 0),
+        String(worker.completedToday || 0),
+        String(worker.earningsToday || 0),
+        String(worker.earningsWeek || 0),
+        String(worker.productivityScore || 0),
+        String(worker.averageLeadHours || 0),
+      ];
+
+      const series = worker.dailySeries || [];
+      if (!series.length) {
+        rows.push([...base, '', '0', '0']);
+        return;
+      }
+
+      series.forEach((entry) => {
+        rows.push([
+          ...base,
+          entry.date,
+          String(entry.completedItems || 0),
+          String(entry.earnings || 0),
+        ]);
+      });
+    });
+
+    const escapeCell = (value: string) => `"${String(value || '').replace(/"/g, '""')}"`;
+    const csv = rows.map((row) => row.map(escapeCell).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = window.URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `worker-trends-${stateId}-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.URL.revokeObjectURL(url);
+  }, [payload, stateId]);
+
+  const workerProfileActivity = useMemo(() => {
+    if (!payload || !workerProfile) return [];
+    const rows: Array<{
+      itemId: string;
+      orderNumber: string;
+      productName: string;
+      currentStage: string;
+      dueDate: string;
+      lastWorkedAt: string;
+    }> = [];
+
+    payload.allOrders.forEach((order) => {
+      order.items.forEach((item) => {
+        const hasWorkerTouch =
+          Number(item.assignedWorkerId) === workerProfile.id ||
+          (item.stageTimeline || []).some((entry) => Number(entry.workerId) === workerProfile.id);
+        if (!hasWorkerTouch) return;
+
+        const lastWorkedAt = (item.stageTimeline || [])
+          .filter((entry) => Number(entry.workerId) === workerProfile.id)
+          .map((entry) => entry.completedAt || entry.startedAt || '')
+          .filter(Boolean)
+          .sort()
+          .pop() || '';
+
+        rows.push({
+          itemId: item.id,
+          orderNumber: order.orderNumber,
+          productName: item.productName,
+          currentStage: item.currentStage,
+          dueDate: order.dueDate,
+          lastWorkedAt,
+        });
+      });
+    });
+
+    return rows
+      .sort((a, b) => {
+        const ad = new Date(a.lastWorkedAt || a.dueDate || 0).getTime();
+        const bd = new Date(b.lastWorkedAt || b.dueDate || 0).getTime();
+        return bd - ad;
+      })
+      .slice(0, 12);
+  }, [payload, workerProfile]);
 
   const canOpenUserModal = manageableRoles.length > 0;
 
@@ -1080,6 +1261,13 @@ export default function DashboardPage() {
                 </section>
               ) : null}
 
+              <section className="history-grid">
+                <div className="mini-row"><strong>Total Products</strong><span>{activeOrder.items.length}</span></div>
+                <div className="mini-row"><strong>Completed Products</strong><span>{activeOrder.items.filter((entry) => ['shipped', 'delivered'].includes(entry.currentStage)).length}</span></div>
+                <div className="mini-row"><strong>Rework Products</strong><span>{activeOrder.items.filter((entry) => entry.currentStage === 'rework').length}</span></div>
+                <div className="mini-row"><strong>Ready to Ship</strong><span>{activeOrder.items.filter((entry) => entry.currentStage === 'readyForShipping').length}</span></div>
+              </section>
+
               <h3 className="section-title">Order Items</h3>
               <div className="items-grid">
                 {activeOrder.items.map((item) => (
@@ -1090,6 +1278,21 @@ export default function DashboardPage() {
                     </div>
                     <p className="item-meta">SKU {item.sku} • Size {item.size} • Barcode {item.barcode}</p>
                     <p className="item-meta">Worker {item.assignedWorkerName || 'Unassigned'} • Inventory {item.inventoryUsed ? `Used (${item.inventorySource || 'n/a'})` : 'Not used'}</p>
+
+                    <div className="item-history">
+                      <strong>Product Status History</strong>
+                      {(item.stageTimeline || []).slice().sort((a, b) => {
+                        const as = new Date(a.completedAt || a.startedAt || 0).getTime();
+                        const bs = new Date(b.completedAt || b.startedAt || 0).getTime();
+                        return as - bs;
+                      }).map((entry, index) => (
+                        <div key={`${item.id}-${entry.stage}-${index}`} className="item-history-row">
+                          <span className="item-history-stage">{entry.stage}</span>
+                          <span className="item-history-time">{formatTimelineEntry(entry)}</span>
+                          <span className="item-history-actor">{entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System')}</span>
+                        </div>
+                      ))}
+                    </div>
 
                     <div className={isAdminView ? 'item-form-grid' : 'item-form-grid manager-grid'}>
                       <label>
@@ -1331,7 +1534,10 @@ export default function DashboardPage() {
         <section className="panel team-panel">
           <div className="team-header">
             <h3>Team Management</h3>
+            <div className="action-row">
+              <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
               <button className="solid-btn" onClick={openCreateUser} disabled={saving || !canOpenUserModal}>Add User</button>
+            </div>
           </div>
             <div className="control-row two-col">
               <input
@@ -1372,7 +1578,15 @@ export default function DashboardPage() {
                 <p>{member.phone || 'No phone'} • {member.email || 'No email'}</p>
                 <p>Employee ID: {member.employeeId || 'N/A'}</p>
                 <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
+                <p>
+                  Earnings today Rs {member.earningsToday || 0} • Weekly Rs {member.earningsWeek || 0}
+                </p>
+                <p>
+                  Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
+                </p>
+                {renderWorkerTrend(member.dailySeries)}
                 <div className="action-row">
+                  <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
                     <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || !canManageMember(member)}>Edit</button>
                     <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || !canManageMember(member)}>Remove</button>
                 </div>
@@ -1414,14 +1628,61 @@ export default function DashboardPage() {
             <h3>Worker Productivity</h3>
             <div className="stack-list">
               {payload.workers.map((worker) => (
-                <div key={worker.id} className="mini-row clickable" onClick={() => { setViewTab('workbench'); setSearch(worker.name); }}>
+                <div key={worker.id} className="mini-row clickable" onClick={() => { setViewTab('team'); setTeamSearch(worker.name); }}>
                   <strong>{worker.name}</strong>
-                  <span>{worker.role} • active {worker.activeItems} • done {worker.completedToday}</span>
+                  <span>{worker.role} • active {worker.activeItems} • done {worker.completedToday} • productivity {worker.productivityScore || 0}%</span>
+                  <span>Earnings today Rs {worker.earningsToday || 0} • week Rs {worker.earningsWeek || 0}</span>
+                  {renderWorkerTrend(worker.dailySeries)}
+                  <button className="ghost-btn" onClick={(event) => { event.stopPropagation(); openWorkerProfile(worker); }}>Open Profile</button>
                 </div>
               ))}
             </div>
           </article>
         </section>
+      ) : null}
+
+      {workerProfile ? (
+        <div className="modal-overlay" onClick={() => setWorkerProfile(null)}>
+          <div className="modal-card worker-profile-modal" onClick={(event) => event.stopPropagation()}>
+            <h3>Worker Profile</h3>
+            <div className="worker-profile-head">
+              <strong>{workerProfile.name}</strong>
+              <span className="status-pill status-confirmed">{workerProfile.role}</span>
+            </div>
+            <p>{workerProfile.phone || 'No phone'} • {workerProfile.email || 'No email'} • Employee ID {workerProfile.employeeId || 'N/A'}</p>
+
+            <div className="worker-profile-stats">
+              <div><strong>Active</strong><span>{workerProfile.activeItems}</span></div>
+              <div><strong>Done Today</strong><span>{workerProfile.completedToday}</span></div>
+              <div><strong>Earnings Today</strong><span>Rs {workerProfile.earningsToday || 0}</span></div>
+              <div><strong>Earnings Week</strong><span>Rs {workerProfile.earningsWeek || 0}</span></div>
+              <div><strong>Productivity</strong><span>{workerProfile.productivityScore || 0}%</span></div>
+              <div><strong>Avg Lead</strong><span>{workerProfile.averageLeadHours || 0}h</span></div>
+            </div>
+
+            <div>
+              <strong>7-Day Earnings Trend</strong>
+              {renderWorkerTrend(workerProfile.dailySeries)}
+            </div>
+
+            <div className="worker-profile-activity">
+              <strong>Recent Item Activity</strong>
+              <div className="worker-profile-activity-list">
+                {workerProfileActivity.length ? workerProfileActivity.map((entry) => (
+                  <div key={entry.itemId} className="worker-profile-activity-row">
+                    <strong>{entry.productName}</strong>
+                    <span>{entry.orderNumber} • {entry.currentStage}</span>
+                    <span>Due {entry.dueDate || 'n/a'} • Last touch {entry.lastWorkedAt ? new Date(entry.lastWorkedAt).toLocaleString() : 'n/a'}</span>
+                  </div>
+                )) : <p className="trend-empty">No recent activity found for this worker.</p>}
+              </div>
+            </div>
+
+            <div className="action-row">
+              <button className="ghost-btn" onClick={() => setWorkerProfile(null)}>Close</button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {showUserModal ? (

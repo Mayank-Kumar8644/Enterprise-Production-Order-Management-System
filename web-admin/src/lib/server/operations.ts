@@ -26,6 +26,14 @@ const PAYMENT_RANK: Record<string, number> = {
   cod: 1,
 };
 
+const ROLE_EARNING_RATE: Record<string, number> = {
+  cutting: 140,
+  tailor: 180,
+  handwork: 160,
+  qc: 110,
+  packing: 90,
+};
+
 const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
 
@@ -167,6 +175,7 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
 
   const action = String(payload.action || '').trim();
   const relatedItems = state.items.filter((entry) => entry.orderId === order.id);
+  const now = new Date().toISOString();
 
   if (action === 'confirm') {
     order.status = 'confirmed';
@@ -193,6 +202,12 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
     order.status = 'shipped';
     relatedItems.forEach((item) => {
       if ((item.currentStage || item.workflowStatus) !== 'cancelled' && (item.currentStage || item.workflowStatus) !== 'delivered') {
+        item.stageTimeline.push({
+          stage: 'shipped',
+          completedAt: now,
+          workerId: payload.workerId ? Number(payload.workerId) : undefined,
+          workerName: payload.workerName ? String(payload.workerName) : undefined,
+        });
         item.currentStage = 'shipped';
         item.workflowStatus = 'shipped';
       }
@@ -201,6 +216,12 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
     order.status = 'delivered';
     relatedItems.forEach((item) => {
       if ((item.currentStage || item.workflowStatus) !== 'cancelled') {
+        item.stageTimeline.push({
+          stage: 'delivered',
+          completedAt: now,
+          workerId: payload.workerId ? Number(payload.workerId) : undefined,
+          workerName: payload.workerName ? String(payload.workerName) : undefined,
+        });
         item.currentStage = 'delivered';
         item.workflowStatus = 'delivered';
       }
@@ -330,6 +351,36 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 
 export function listWorkers(state: AppState) {
   const workers = state.users.filter((user) => user.role !== 'admin' && user.role !== 'manager');
+  const today = new Date().toISOString().slice(0, 10);
+
+  const buildDateKeys = (days = 7) => {
+    const keys: string[] = [];
+    const now = new Date();
+    for (let i = days - 1; i >= 0; i -= 1) {
+      const stamp = new Date(now);
+      stamp.setDate(now.getDate() - i);
+      keys.push(stamp.toISOString().slice(0, 10));
+    }
+    return keys;
+  };
+
+  const buildDailySeries = (worker: User, days = 7) => {
+    const keys = buildDateKeys(days);
+    const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+
+    state.items.forEach((item) => {
+      item.stageTimeline.forEach((stage) => {
+        if (stage.workerId !== worker.id || !stage.completedAt) return;
+        const day = String(stage.completedAt).slice(0, 10);
+        const row = seed[day];
+        if (!row) return;
+        row.completedItems += 1;
+        row.earnings += ROLE_EARNING_RATE[worker.role] || 0;
+      });
+    });
+
+    return keys.map((date) => seed[date]);
+  };
 
   return workers.map((worker) => {
     const activeItems = state.items.filter((item) => item.assignedWorkerId === worker.id && !TERMINAL_STAGES.has(item.currentStage || item.workflowStatus));
@@ -337,14 +388,47 @@ export function listWorkers(state: AppState) {
       item.stageTimeline.some((stage) =>
         stage.workerId === worker.id
         && stage.completedAt
-        && String(stage.completedAt).slice(0, 10) === new Date().toISOString().slice(0, 10)
+        && String(stage.completedAt).slice(0, 10) === today
       )
     ).length;
+
+    const workerItems = state.items.filter((item) => item.assignedWorkerId === worker.id || item.stageTimeline.some((stage) => stage.workerId === worker.id));
+    const completedItems = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage || item.workflowStatus)).length;
+    const delayedItems = workerItems.filter((item) => {
+      const due = String(item.dueDate || '').slice(0, 10);
+      const stage = item.currentStage || item.workflowStatus;
+      return due < today && !['shipped', 'delivered', 'cancelled'].includes(stage);
+    }).length;
+    const productivityBase = completedItems + delayedItems;
+    const productivityScore = productivityBase ? Math.round((completedItems / productivityBase) * 100) : 0;
+
+    const leadHours = workerItems
+      .map((item) => {
+        const first = item.stageTimeline.find((stage) => stage.workerId === worker.id && stage.startedAt);
+        const last = [...item.stageTimeline].reverse().find((stage) => stage.workerId === worker.id && (stage.completedAt || stage.startedAt));
+        if (!first || !last) return 0;
+        const firstStamp = first.startedAt || first.completedAt || '';
+        const lastStamp = last.completedAt || last.startedAt || firstStamp;
+        if (!firstStamp || !lastStamp) return 0;
+        return (new Date(lastStamp).getTime() - new Date(firstStamp).getTime()) / (1000 * 60 * 60);
+      })
+      .filter((value) => Number.isFinite(value) && value > 0);
+    const averageLeadHours = leadHours.length ? Math.round((leadHours.reduce((sum, value) => sum + value, 0) / leadHours.length) * 10) / 10 : 0;
+
+    const dailySeries = buildDailySeries(worker, 7);
+    const earningsToday = dailySeries[dailySeries.length - 1]?.earnings || 0;
+    const earningsWeek = dailySeries.reduce((sum, row) => sum + row.earnings, 0);
 
     return {
       ...worker,
       activeItems: activeItems.length,
       completedToday,
+      earningsToday,
+      earningsWeek,
+      productivityScore,
+      totalCompleted: completedItems,
+      averageLeadHours,
+      dailySeries,
     };
   });
 }
@@ -377,10 +461,22 @@ const generateEmployeeId = (role: User['role'], userId: number) => {
 export function listTeamUsers(state: AppState) {
   const users = state.users.filter((entry) => entry.role !== 'admin');
   const today = new Date().toISOString().slice(0, 10);
+  const buildDateKeys = (days = 7) => {
+    const keys: string[] = [];
+    const now = new Date();
+    for (let index = days - 1; index >= 0; index -= 1) {
+      const stamp = new Date(now);
+      stamp.setDate(now.getDate() - index);
+      keys.push(stamp.toISOString().slice(0, 10));
+    }
+    return keys;
+  };
+  const keys = buildDateKeys(7);
 
   return users
     .map((user) => {
       const activeItems = state.items.filter((item) => item.assignedWorkerId === user.id && !TERMINAL_STAGES.has(item.currentStage || item.workflowStatus));
+      const workerItems = state.items.filter((item) => item.assignedWorkerId === user.id || item.stageTimeline.some((stage) => stage.workerId === user.id));
       const completedToday = state.items.filter((item) =>
         item.stageTimeline.some((stage) =>
           stage.workerId === user.id
@@ -389,10 +485,54 @@ export function listTeamUsers(state: AppState) {
         )
       ).length;
 
+      const completedItems = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage || item.workflowStatus)).length;
+      const delayedItems = workerItems.filter((item) => {
+        const due = String(item.dueDate || '').slice(0, 10);
+        const stage = item.currentStage || item.workflowStatus;
+        return due < today && !['shipped', 'delivered', 'cancelled'].includes(stage);
+      }).length;
+      const productivityBase = completedItems + delayedItems;
+      const productivityScore = productivityBase ? Math.round((completedItems / productivityBase) * 100) : 0;
+
+      const leadHours = workerItems
+        .map((item) => {
+          const first = item.stageTimeline.find((stage) => stage.workerId === user.id && stage.startedAt);
+          const last = [...item.stageTimeline].reverse().find((stage) => stage.workerId === user.id && (stage.completedAt || stage.startedAt));
+          if (!first || !last) return 0;
+          const firstStamp = first.startedAt || first.completedAt || '';
+          const lastStamp = last.completedAt || last.startedAt || firstStamp;
+          if (!firstStamp || !lastStamp) return 0;
+          return (new Date(lastStamp).getTime() - new Date(firstStamp).getTime()) / (1000 * 60 * 60);
+        })
+        .filter((value) => Number.isFinite(value) && value > 0);
+      const averageLeadHours = leadHours.length ? Math.round((leadHours.reduce((sum, value) => sum + value, 0) / leadHours.length) * 10) / 10 : 0;
+
+      const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+      state.items.forEach((item) => {
+        item.stageTimeline.forEach((stage) => {
+          if (stage.workerId !== user.id || !stage.completedAt) return;
+          const day = String(stage.completedAt).slice(0, 10);
+          const row = seed[day];
+          if (!row) return;
+          row.completedItems += 1;
+          row.earnings += ROLE_EARNING_RATE[user.role] || 0;
+        });
+      });
+
+      const dailySeries = keys.map((date) => seed[date]);
+      const earningsToday = dailySeries[dailySeries.length - 1]?.earnings || 0;
+      const earningsWeek = dailySeries.reduce((sum, row) => sum + row.earnings, 0);
+
       return {
         ...user,
         activeItems: activeItems.length,
         completedToday,
+        earningsToday,
+        earningsWeek,
+        productivityScore,
+        totalCompleted: completedItems,
+        averageLeadHours,
+        dailySeries,
       };
     })
     .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));

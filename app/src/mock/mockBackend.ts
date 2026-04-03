@@ -288,6 +288,33 @@ const getWorkerEarningsToday = (db: MockDatabase, worker: User) => {
   return events.reduce((total) => total + getWorkerRoleEarningRate(worker.role), 0);
 };
 
+const getRecentDateKeys = (days = 7) => {
+  const keys: string[] = [];
+  const now = new Date();
+  for (let index = days - 1; index >= 0; index -= 1) {
+    const stamp = new Date(now);
+    stamp.setDate(now.getDate() - index);
+    keys.push(stamp.toISOString().slice(0, 10));
+  }
+  return keys;
+};
+
+const buildWorkerDailySeries = (db: MockDatabase, worker: User, days = 7) => {
+  const keys = getRecentDateKeys(days);
+  const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+  const events = getWorkerWorkEvents(db, worker.id);
+
+  events.forEach(({ stage }) => {
+    const day = String(stage.completedAt || '').slice(0, 10);
+    const row = seed[day];
+    if (!row) return;
+    row.completedItems += 1;
+    row.earnings += getWorkerRoleEarningRate(worker.role);
+  });
+
+  return keys.map((date) => seed[date]);
+};
+
 const getFabricLowStockCount = (db: MockDatabase) => db.fabricInventory.filter(entry => entry.stockMeters <= entry.lowStockThreshold).length;
 
 const pushNotification = (db: MockDatabase, notification: Omit<FactoryNotification, 'id' | 'createdAt'>) => {
@@ -1085,13 +1112,6 @@ const createError = (config: AxiosRequestConfig, status: number, message: string
   return new AxiosError(message, String(status), config as any, undefined, response as any);
 };
 
-const getWorkerRows = (db: MockDatabase): Worker[] => db.users.filter(user => user.role !== 'admin').map(user => ({
-  ...user,
-  activeItems: db.items.filter(item => isWorkerBusyWithItem(user, item)).length,
-  completedToday: db.items.filter(item => item.stageTimeline.some(stage => stage.workerId === user.id && stage.completedAt && isSameDay(stage.completedAt))).length,
-  earningsToday: getWorkerEarningsToday(db, user),
-}));
-
 const countDelayedItems = (db: MockDatabase) => db.items.filter(item => {
   const overdue = new Date(item.dueDate) < new Date(todayKey());
   return overdue && ACTIVE_STAGES.has(item.currentStage) && item.currentStage !== 'shipped' && item.currentStage !== 'delivered';
@@ -1123,6 +1143,26 @@ const calcWorkerPerformance = (db: MockDatabase, worker: User) => {
     averageLeadHours: avgLead,
   };
 };
+
+const getWorkerRows = (db: MockDatabase): Worker[] => db.users.filter(user => user.role !== 'admin').map(user => {
+  const dailySeries = buildWorkerDailySeries(db, user, 7);
+  const earningsWeek = dailySeries.reduce((total, row) => total + row.earnings, 0);
+  const performance = calcWorkerPerformance(db, user);
+  const productivityBase = performance.completedItems + performance.delayedItems;
+  const productivityScore = productivityBase ? Math.round((performance.completedItems / productivityBase) * 100) : 0;
+
+  return {
+    ...user,
+    activeItems: db.items.filter(item => isWorkerBusyWithItem(user, item)).length,
+    completedToday: db.items.filter(item => item.stageTimeline.some(stage => stage.workerId === user.id && stage.completedAt && isSameDay(stage.completedAt))).length,
+    earningsToday: getWorkerEarningsToday(db, user),
+    earningsWeek,
+    productivityScore,
+    totalCompleted: performance.completedItems,
+    averageLeadHours: performance.averageLeadHours,
+    dailySeries,
+  };
+});
 
 const buildStats = (db: MockDatabase): FactoryStats => {
   const completedItems = db.items.filter(item => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage)).length;
@@ -1181,6 +1221,58 @@ const applyOrderConfirm = (db: MockDatabase, orderId: string) => {
       item.currentStage = 'confirmed';
     }
   });
+  syncOrderStatusFromItems(db, order.id);
+  return order;
+};
+
+const applyOrderShipLabel = (db: MockDatabase, orderLookup: string, body: Record<string, any>) => {
+  const order = getOrderByLookup(db, orderLookup);
+  if (!order) throw new Error('Order not found');
+  if (order.status === 'cancelled') throw new Error('Cancelled order cannot be shipped.');
+
+  const items = db.items.filter(item => item.orderId === order.id && item.currentStage !== 'cancelled');
+  if (!items.length) throw new Error('No shippable items found for this order.');
+
+  const now = new Date().toISOString();
+  const shippingMethod = String(body.shippingMethod || order.shippingMethod || 'Shiprocket').trim() || 'Shiprocket';
+  const awbSeed = String(Math.floor(10000 + Math.random() * 90000));
+  const awb = String(body.awbNumber || '').trim() || `${shippingMethod.slice(0, 2).toUpperCase()}-${awbSeed}`;
+
+  items.forEach(item => {
+    if (item.currentStage === 'delivered' || item.currentStage === 'shipped') return;
+
+    if (item.currentStage === 'readyForPackaging' || item.currentStage === 'inPackaging') {
+      item.stageTimeline.push({ stage: 'readyForShipping', completedAt: now, workerId: body.workerId, workerName: body.workerName });
+      item.currentStage = 'readyForShipping';
+    }
+
+    if (item.currentStage === 'readyForShipping') {
+      item.stageTimeline.push({ stage: 'shipped', completedAt: now, workerId: body.workerId, workerName: body.workerName });
+      item.currentStage = 'shipped';
+    }
+  });
+
+  order.shippingMethod = shippingMethod;
+  order.awbNumber = awb;
+  syncOrderStatusFromItems(db, order.id);
+
+  return order;
+};
+
+const applyOrderDeliver = (db: MockDatabase, orderLookup: string, body: Record<string, any>) => {
+  const order = getOrderByLookup(db, orderLookup);
+  if (!order) throw new Error('Order not found');
+  if (order.status === 'cancelled') throw new Error('Cancelled order cannot be delivered.');
+
+  const now = new Date().toISOString();
+  db.items
+    .filter(item => item.orderId === order.id && item.currentStage !== 'cancelled')
+    .forEach(item => {
+      if (item.currentStage === 'delivered') return;
+      item.stageTimeline.push({ stage: 'delivered', completedAt: now, workerId: body.workerId, workerName: body.workerName });
+      item.currentStage = 'delivered';
+    });
+
   syncOrderStatusFromItems(db, order.id);
   return order;
 };
@@ -1518,6 +1610,22 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
       entry.assignedWorkerName = undefined;
     });
     return createResponse(config, 200, order);
+  }
+  if (parts[0] === 'orders' && parts[2] === 'ship-label') {
+    const order = applyOrderShipLabel(db, parts[1], {
+      ...body,
+      workerId: body.workerId || undefined,
+      workerName: body.workerName || undefined,
+    });
+    return createResponse(config, 200, normalizeOrder(db, order));
+  }
+  if (parts[0] === 'orders' && parts[2] === 'deliver') {
+    const order = applyOrderDeliver(db, parts[1], {
+      ...body,
+      workerId: body.workerId || undefined,
+      workerName: body.workerName || undefined,
+    });
+    return createResponse(config, 200, normalizeOrder(db, order));
   }
   if (parts[0] === 'items' && parts[2] === 'transition') {
     return createResponse(config, 200, normalizeItem(db, applyTransition(db, config, parts[1], body)));

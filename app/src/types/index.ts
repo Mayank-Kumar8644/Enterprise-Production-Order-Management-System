@@ -183,6 +183,12 @@ export interface WorkerPerformance {
   averageLeadHours: number;
 }
 
+export interface WorkerDailyMetric {
+  date: string;
+  completedItems: number;
+  earnings: number;
+}
+
 export interface FactoryStats {
   totalOrders: number;
   totalItems: number;
@@ -223,6 +229,11 @@ export interface Worker {
   activeItems: number;
   completedToday: number;
   earningsToday?: number;
+  earningsWeek?: number;
+  productivityScore?: number;
+  totalCompleted?: number;
+  averageLeadHours?: number;
+  dailySeries?: WorkerDailyMetric[];
 }
 
 export interface ApiError {
