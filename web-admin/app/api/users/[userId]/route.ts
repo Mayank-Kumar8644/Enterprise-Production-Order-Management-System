@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { listTeamUsers, removeTeamUser, updateTeamUser } from '@/lib/server/operations';
-import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, isReadOnlyStateId, mutateState } from '@/lib/server/state';
 import { assertCanMutateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
 
 const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
@@ -27,6 +27,10 @@ export async function PATCH(
   try {
     const payload = await request.json().catch(() => ({}));
     const stateId = getStateIdFromRequest(request);
+    if (isReadOnlyStateId(stateId)) {
+      return fail('shopify-cache is read-only. Switch to factory mode to manage users.', 403);
+    }
+
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
       if (!target) throw new Error('User not found.');
@@ -59,6 +63,10 @@ export async function DELETE(
 
   try {
     const stateId = getStateIdFromRequest(request);
+    if (isReadOnlyStateId(stateId)) {
+      return fail('shopify-cache is read-only. Switch to factory mode to manage users.', 403);
+    }
+
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
       if (!target) throw new Error('User not found.');

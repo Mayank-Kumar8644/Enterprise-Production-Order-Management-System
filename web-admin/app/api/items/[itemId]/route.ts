@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { updateItem } from '@/lib/server/operations';
-import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, isReadOnlyStateId, mutateState } from '@/lib/server/state';
 
 export async function PATCH(
   request: Request,
@@ -33,6 +33,10 @@ export async function PATCH(
     }
 
     const stateId = getStateIdFromRequest(request);
+    if (isReadOnlyStateId(stateId)) {
+      return fail('shopify-cache is read-only. Switch to factory mode to update items.', 403);
+    }
+
     const nextState = await mutateState(async (state) => {
       updateItem(state, itemId, payload as Record<string, any>);
     }, { stateId });

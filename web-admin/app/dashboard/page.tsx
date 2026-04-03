@@ -62,19 +62,15 @@ type TeamUser = {
 type FabricRow = {
   id: string;
   fabricName: string;
-  sku: string;
-  color?: string;
-  stockMeters: number;
-  reservedMeters?: number;
-  lowStockThreshold: number;
+  code: string;
+  amountLeft: number;
 };
 
 type ProductFabricRule = {
   id: string;
-  sku?: string;
+  skuPrefix?: string;
   productName?: string;
-  fabricId: string;
-  metersPerUnit: number;
+  amountPerUnit: number;
   updatedAt: string;
 };
 
@@ -171,10 +167,9 @@ type UserFormState = {
 };
 
 type FabricRuleForm = {
-  sku: string;
+  skuPrefix: string;
   productName: string;
-  fabricId: string;
-  metersPerUnit: string;
+  amountPerUnit: string;
 };
 
 const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
@@ -214,7 +209,7 @@ export default function DashboardPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
-  const [stateId, setStateId] = useState<WebStateId>('factory');
+  const [stateId, setStateId] = useState<WebStateId>('shopify-cache');
   const [viewTab, setViewTab] = useState<ViewTab>('workbench');
   const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
@@ -257,14 +252,14 @@ export default function DashboardPage() {
   });
   const [fabricRules, setFabricRules] = useState<ProductFabricRule[]>([]);
   const [fabricRuleForm, setFabricRuleForm] = useState<FabricRuleForm>({
-    sku: '',
+    skuPrefix: '',
     productName: '',
-    fabricId: '',
-    metersPerUnit: '',
+    amountPerUnit: '',
   });
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
 
   const isAdminView = currentUser?.interface === 'admin';
+  const isShopifyReadOnly = stateId === 'shopify-cache';
 
   const manageableRoles = useMemo(() => {
     if (currentUser?.role === 'admin') return ['manager', 'manufacturing_manager', ...MANAGER_TEAM_ROLES];
@@ -368,6 +363,12 @@ export default function DashboardPage() {
     }
   };
 
+  const ensureWritableState = () => {
+    if (!isShopifyReadOnly) return true;
+    setError('shopify-cache is read-only. Switch to factory mode for manual updates.');
+    return false;
+  };
+
   const currentOrders = useMemo(() => {
     if (!payload) return [];
     const base = tab === 'cod' ? payload.codPendingOrders : tab === 'prepaid' ? payload.prepaidPendingOrders : payload.allOrders;
@@ -439,6 +440,8 @@ export default function DashboardPage() {
     orderId: string,
     action: 'confirm' | 'cancel' | 'verify-size' | 'ship' | 'deliver'
   ) => {
+    if (!ensureWritableState()) return;
+
     if (!isAdminView && action === 'cancel') {
       setError('Only admin can cancel orders from web dashboard.');
       return;
@@ -459,6 +462,8 @@ export default function DashboardPage() {
 
   const saveOrderDetails = async () => {
     if (!activeOrder) return;
+    if (!ensureWritableState()) return;
+
     setSaving(true);
     setError(null);
     try {
@@ -480,6 +485,8 @@ export default function DashboardPage() {
   };
 
   const saveItem = async (item: ItemRow) => {
+    if (!ensureWritableState()) return;
+
     setSaving(true);
     setError(null);
     try {
@@ -523,6 +530,8 @@ export default function DashboardPage() {
 
   const decideInventory = async (item: ItemRow, useInventory: boolean) => {
     if (!payload) return;
+    if (!ensureWritableState()) return;
+
     setSaving(true);
     setError(null);
     try {
@@ -545,6 +554,8 @@ export default function DashboardPage() {
   };
 
   const runQc = async (item: ItemRow, approved: boolean) => {
+    if (!ensureWritableState()) return;
+
     setSaving(true);
     setError(null);
     try {
@@ -570,6 +581,8 @@ export default function DashboardPage() {
   };
 
   const advancePacking = async (item: ItemRow) => {
+    if (!ensureWritableState()) return;
+
     let nextStage = 'readyForPackaging';
     if (item.currentStage === 'readyForPackaging') nextStage = 'inPackaging';
     else if (item.currentStage === 'inPackaging') nextStage = 'readyForShipping';
@@ -818,6 +831,8 @@ export default function DashboardPage() {
   };
 
   const saveUser = async () => {
+    if (!ensureWritableState()) return;
+
     const cleanName = String(userForm.name || '').trim();
     const cleanPhone = String(userForm.phone || '').replace(/\D/g, '').slice(-10);
     const cleanEmail = String(userForm.email || '').trim().toLowerCase();
@@ -867,6 +882,8 @@ export default function DashboardPage() {
   };
 
   const removeUser = async (userId: number) => {
+    if (!ensureWritableState()) return;
+
     const target = teamUsers.find((member) => member.id === userId);
     if (!target || !canManageMember(target)) {
       setError('You do not have permission to remove this user.');
@@ -1002,22 +1019,23 @@ export default function DashboardPage() {
       .slice(0, 12);
   }, [payload, workerProfile]);
 
-  const canOpenUserModal = manageableRoles.length > 0;
+  const canOpenUserModal = manageableRoles.length > 0 && !isShopifyReadOnly;
 
   const fabricHealth = (fabric: FabricRow) => {
-    if (fabric.stockMeters <= fabric.lowStockThreshold) return 'red';
-    if (fabric.stockMeters <= fabric.lowStockThreshold * 1.5) return 'yellow';
+    if (fabric.amountLeft <= 5) return 'red';
+    if (fabric.amountLeft <= 10) return 'yellow';
     return 'green';
   };
 
   const saveFabricRule = async () => {
-    const sku = String(fabricRuleForm.sku || '').trim();
-    const productName = String(fabricRuleForm.productName || '').trim();
-    const fabricId = String(fabricRuleForm.fabricId || '').trim();
-    const metersPerUnit = Number(fabricRuleForm.metersPerUnit || 0);
+    if (!ensureWritableState()) return;
 
-    if ((!sku && !productName) || !fabricId || metersPerUnit <= 0) {
-      setError('Please enter SKU or product name, select fabric, and set a valid usage in meters.');
+    const skuPrefix = String(fabricRuleForm.skuPrefix || '').trim();
+    const productName = String(fabricRuleForm.productName || '').trim();
+    const amountPerUnit = Number(fabricRuleForm.amountPerUnit || 0);
+
+    if ((!skuPrefix && !productName) || amountPerUnit <= 0) {
+      setError('Please enter SKU prefix or product name and set a valid usage amount.');
       return;
     }
 
@@ -1029,16 +1047,15 @@ export default function DashboardPage() {
           ...fabricRules,
           {
             id: `rule-${Date.now()}`,
-            sku: sku || undefined,
+            skuPrefix: skuPrefix || undefined,
             productName: productName || undefined,
-            fabricId,
-            metersPerUnit,
+            amountPerUnit,
             updatedAt: new Date().toISOString(),
           },
         ],
       });
       setFabricRules(nextRules);
-      setFabricRuleForm({ sku: '', productName: '', fabricId: '', metersPerUnit: '' });
+      setFabricRuleForm({ skuPrefix: '', productName: '', amountPerUnit: '' });
     } catch (err) {
       setError((err as Error).message || 'Unable to save fabric usage rule.');
     } finally {
@@ -1047,6 +1064,8 @@ export default function DashboardPage() {
   };
 
   const removeFabricRule = async (ruleId: string) => {
+    if (!ensureWritableState()) return;
+
     setSaving(true);
     setError(null);
     try {
@@ -1109,6 +1128,10 @@ export default function DashboardPage() {
         <StatCard label="Ready to Ship" value={payload.stats.readyToShip} />
         <StatCard label="Low Fabric Alerts" value={payload.stats.lowFabricAlerts} />
       </section>
+
+      {isShopifyReadOnly ? (
+        <p className="error-banner">shopify-cache mode is read-only. Operational edits are disabled.</p>
+      ) : null}
 
       {error ? <p className="error-banner">{error}</p> : null}
 
@@ -1191,12 +1214,12 @@ export default function DashboardPage() {
                   <p>{activeOrder.customerEmail || 'No email'} • {activeOrder.phone || 'No phone'} • {activeOrder.paymentType.toUpperCase()}</p>
                 </div>
                 <div className="action-row">
-                  <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving}>Confirm</button>
-                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'verify-size')} disabled={saving}>Verify Size</button>
-                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving}>Mark Shipped</button>
-                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving}>Mark Delivered</button>
+                  <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || isShopifyReadOnly}>Confirm</button>
+                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'verify-size')} disabled={saving || isShopifyReadOnly}>Verify Size</button>
+                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || isShopifyReadOnly}>Mark Shipped</button>
+                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving || isShopifyReadOnly}>Mark Delivered</button>
                   {isAdminView ? (
-                    <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving}>Cancel</button>
+                    <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving || isShopifyReadOnly}>Cancel</button>
                   ) : null}
                 </div>
               </div>
@@ -1229,7 +1252,7 @@ export default function DashboardPage() {
               </div>
 
               <div className="action-row">
-                <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
+                <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving || isShopifyReadOnly}>Save Order Details</button>
                 <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'Load Customer History'}</button>
               </div>
 
@@ -1331,12 +1354,12 @@ export default function DashboardPage() {
                     </div>
 
                     <div className="action-row">
-                      <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving}>Save Item</button>
-                      <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving}>Use Inventory</button>
-                      <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving}>Ignore Inventory</button>
-                      <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving}>QC Approve</button>
-                      <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving}>QC Reject</button>
-                      <button className="ghost-btn" onClick={() => void advancePacking(item)} disabled={saving}>Advance Packing/Shipping</button>
+                      <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving || isShopifyReadOnly}>Save Item</button>
+                      <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving || isShopifyReadOnly}>Use Inventory</button>
+                      <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving || isShopifyReadOnly}>Ignore Inventory</button>
+                      <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving || isShopifyReadOnly}>QC Approve</button>
+                      <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving || isShopifyReadOnly}>QC Reject</button>
+                      <button className="ghost-btn" onClick={() => void advancePacking(item)} disabled={saving || isShopifyReadOnly}>Advance Packing/Shipping</button>
                     </div>
                   </article>
                 ))}
@@ -1361,7 +1384,7 @@ export default function DashboardPage() {
               {payload.fabricInventory.map((fabric) => (
                 <div key={fabric.id} className="mini-row">
                   <strong>{fabric.fabricName}</strong>
-                  <span>{fabric.stockMeters}m / threshold {fabric.lowStockThreshold}m</span>
+                  <span>Code {fabric.code} • Left {fabric.amountLeft} m</span>
                 </div>
               ))}
             </div>
@@ -1406,7 +1429,7 @@ export default function DashboardPage() {
             <div className="stack-list">
               <div className="mini-row"><strong>Daily Orders</strong><span>{payload.allOrders.filter((order) => String(order.createdAt || '').slice(0, 10) === new Date().toISOString().slice(0, 10)).length}</span></div>
               <div className="mini-row"><strong>Production Active</strong><span>{payload.allOrders.flatMap((order) => order.items).filter((item) => !['delivered', 'cancelled'].includes(item.currentStage)).length}</span></div>
-              <div className="mini-row"><strong>Inventory Low Count</strong><span>{payload.fabricInventory.filter((f) => f.stockMeters <= f.lowStockThreshold).length}</span></div>
+              <div className="mini-row"><strong>Inventory Low Count</strong><span>{payload.fabricInventory.filter((f) => f.amountLeft <= 5).length}</span></div>
             </div>
           </aside>
         ) : null}
@@ -1445,8 +1468,8 @@ export default function DashboardPage() {
                 <p>{item.productName} • {item.sku} • {item.currentStage}</p>
                 <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? 'In Inventory' : 'Not In Inventory') : 'Pending'}</p>
                 <div className="action-row">
-                  <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, true); }} disabled={saving}>In Inventory</button>
-                  <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, false); }} disabled={saving}>Not In Inventory</button>
+                  <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, true); }} disabled={saving || isShopifyReadOnly}>In Inventory</button>
+                  <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, false); }} disabled={saving || isShopifyReadOnly}>Not In Inventory</button>
                 </div>
               </article>
             )) : <p className="empty-text">No review items found.</p>}
@@ -1467,7 +1490,7 @@ export default function DashboardPage() {
               {payload.fabricInventory.map((fabric) => (
                 <div key={fabric.id} className={`mini-row clickable fabric-${fabricHealth(fabric)}`} onClick={() => setViewTab('reports')}>
                   <strong>{fabric.fabricName}</strong>
-                  <span>{fabric.stockMeters}m / threshold {fabric.lowStockThreshold}m • reserved {Number(fabric.reservedMeters || 0).toFixed(1)}m</span>
+                  <span>Code {fabric.code} • Left {fabric.amountLeft} m</span>
                 </div>
               ))}
             </div>
@@ -1485,43 +1508,33 @@ export default function DashboardPage() {
           </article>
           <article className="panel inventory-panel inventory-rules-panel">
             <h3>Product Fabric Usage Rules</h3>
-            <p className="rules-help">Set how much fabric is consumed when an item moves to cutting.</p>
+            <p className="rules-help">Set consumption per product type. Fabric is auto-selected by matching code suffix in SKU.</p>
             <div className="control-row">
               <input
-                placeholder="SKU (preferred)"
-                value={fabricRuleForm.sku}
-                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, sku: event.target.value }))}
+                placeholder="SKU prefix (optional)"
+                value={fabricRuleForm.skuPrefix}
+                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, skuPrefix: event.target.value }))}
               />
               <input
-                placeholder="Product Name (fallback match)"
+                placeholder="Product name contains"
                 value={fabricRuleForm.productName}
                 onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, productName: event.target.value }))}
               />
-              <select
-                value={fabricRuleForm.fabricId}
-                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, fabricId: event.target.value }))}
-              >
-                <option value="">Select fabric</option>
-                {payload.fabricInventory.map((fabric) => (
-                  <option key={fabric.id} value={fabric.id}>{fabric.fabricName} ({fabric.sku})</option>
-                ))}
-              </select>
               <input
-                placeholder="Meters per unit"
-                value={fabricRuleForm.metersPerUnit}
-                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, metersPerUnit: event.target.value }))}
+                placeholder="Amount per unit (m)"
+                value={fabricRuleForm.amountPerUnit}
+                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, amountPerUnit: event.target.value }))}
               />
-              <button className="solid-btn" onClick={() => void saveFabricRule()} disabled={saving}>Add Rule</button>
+              <button className="solid-btn" onClick={() => void saveFabricRule()} disabled={saving || isShopifyReadOnly}>Add Rule</button>
             </div>
 
             <div className="stack-list">
               {fabricRules.length ? fabricRules.map((rule) => {
-                const mappedFabric = payload.fabricInventory.find((entry) => entry.id === rule.fabricId);
                 return (
                   <div key={rule.id} className="mini-row">
-                    <strong>{rule.sku || rule.productName}</strong>
-                    <span>{mappedFabric?.fabricName || rule.fabricId} • {rule.metersPerUnit}m per unit</span>
-                    <button className="danger-btn" onClick={() => void removeFabricRule(rule.id)} disabled={saving}>Remove</button>
+                    <strong>{rule.skuPrefix || rule.productName}</strong>
+                    <span>{rule.amountPerUnit}m per unit</span>
+                    <button className="danger-btn" onClick={() => void removeFabricRule(rule.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
                   </div>
                 );
               }) : <p className="empty-text">No fabric usage rules configured.</p>}
@@ -1587,8 +1600,8 @@ export default function DashboardPage() {
                 {renderWorkerTrend(member.dailySeries)}
                 <div className="action-row">
                   <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
-                    <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || !canManageMember(member)}>Edit</button>
-                    <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || !canManageMember(member)}>Remove</button>
+                    <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Edit</button>
+                    <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Remove</button>
                 </div>
               </article>
               )) : <p className="empty-text">No team users found.</p>}
@@ -1703,7 +1716,7 @@ export default function DashboardPage() {
             <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
             <div className="action-row">
               <button className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
-              <button className="solid-btn" onClick={() => void saveUser()} disabled={saving}>{editingUserId ? 'Save Changes' : 'Add User'}</button>
+              <button className="solid-btn" onClick={() => void saveUser()} disabled={saving || isShopifyReadOnly}>{editingUserId ? 'Save Changes' : 'Add User'}</button>
             </div>
           </div>
         </div>

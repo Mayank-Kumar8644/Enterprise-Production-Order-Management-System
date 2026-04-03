@@ -144,8 +144,10 @@ export interface Order {
 export interface FabricInventory {
   id: string;
   fabricName: string;
-  sku: string;
-  color: string;
+  code?: string;
+  amountLeft?: number;
+  sku?: string;
+  color?: string;
   stockMeters: number;
   reservedMeters?: number;
   lowStockThreshold: number;
@@ -154,10 +156,12 @@ export interface FabricInventory {
 
 export interface ProductFabricRule {
   id: string;
+  skuPrefix?: string;
   sku?: string;
   productName?: string;
-  fabricId: string;
-  metersPerUnit: number;
+  amountPerUnit?: number;
+  fabricId?: string;
+  metersPerUnit?: number;
   updatedAt: string;
 }
 

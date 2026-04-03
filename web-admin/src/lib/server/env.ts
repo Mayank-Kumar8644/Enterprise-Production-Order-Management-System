@@ -97,3 +97,23 @@ export const SHOPIFY_SYNC_INTERVAL_MS = Math.max(
   10_000,
   Number(process.env.SHOPIFY_SYNC_INTERVAL_MS || 60_000)
 );
+
+export const SHOPIFY_LOOKBACK_DAYS = Math.max(
+  1,
+  Number(process.env.SHOPIFY_LOOKBACK_DAYS || 30)
+);
+
+export const SHOPIFY_PREVIEW_ORDERS_FIRST = Math.max(
+  10,
+  Math.min(250, Number(process.env.SHOPIFY_PREVIEW_ORDERS_FIRST || 100))
+);
+
+export const SHOPIFY_PREVIEW_PRODUCTS_FIRST = Math.max(
+  5,
+  Math.min(100, Number(process.env.SHOPIFY_PREVIEW_PRODUCTS_FIRST || 40))
+);
+
+export const SHOPIFY_EXCLUDE_TERMINAL_ORDERS = toBool(
+  process.env.SHOPIFY_EXCLUDE_TERMINAL_ORDERS,
+  true
+);

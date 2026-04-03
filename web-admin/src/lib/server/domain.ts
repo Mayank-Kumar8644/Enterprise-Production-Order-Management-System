@@ -72,20 +72,15 @@ export type ReadyInventory = {
 export type FabricInventory = {
   id: string;
   fabricName: string;
-  sku: string;
-  color: string;
-  stockMeters: number;
-  reservedMeters: number;
-  lowStockThreshold: number;
-  unit: 'meters';
+  code: string;
+  amountLeft: number;
 };
 
 export type ProductFabricRule = {
   id: string;
-  sku?: string;
+  skuPrefix?: string;
   productName?: string;
-  fabricId: string;
-  metersPerUnit: number;
+  amountPerUnit: number;
   updatedAt: string;
 };
 

@@ -225,6 +225,10 @@ let orders = [
 const otps = {};
 const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80';
 const SHOPIFY_API_VERSION = process.env.SHOPIFY_API_VERSION || '2026-01';
+const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.SHOPIFY_LOOKBACK_DAYS || 30));
+const SHOPIFY_EXCLUDE_TERMINAL_ORDERS = ['1', 'true', 'yes', 'on'].includes(
+  String(process.env.SHOPIFY_EXCLUDE_TERMINAL_ORDERS || '1').trim().toLowerCase()
+);
 const SUPABASE_URL = String(process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
 const SUPABASE_ANON_KEY = String(process.env.SUPABASE_ANON_KEY || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 const SUPABASE_STATE_TABLE = String(process.env.SUPABASE_STATE_TABLE || 'indubindu_app_state').trim();
@@ -557,7 +561,9 @@ const normalizeShopifyOrder = (order) => ({
   name: order.name,
   email: order.email,
   financialStatus: order.displayFinancialStatus,
-    billingAddress: order.billingAddress || null,
+  fulfillmentStatus: order.displayFulfillmentStatus,
+  cancelledAt: order.cancelledAt || null,
+  billingAddress: order.billingAddress || null,
   createdAt: order.createdAt,
   updatedAt: order.updatedAt,
   totalPrice: order.totalPriceSet?.shopMoney || null,
@@ -637,8 +643,8 @@ const PRODUCTS_QUERY = `#graphql
 `;
 
 const ORDERS_QUERY = `#graphql
-  query ShopifyPreviewOrders($first: Int!) {
-    orders(first: $first, sortKey: PROCESSED_AT, reverse: true) {
+  query ShopifyPreviewOrders($first: Int!, $query: String) {
+    orders(first: $first, query: $query, sortKey: PROCESSED_AT, reverse: true) {
       nodes {
         id
         name
@@ -647,6 +653,7 @@ const ORDERS_QUERY = `#graphql
         displayFulfillmentStatus
         createdAt
         updatedAt
+        cancelledAt
         totalPriceSet {
           shopMoney {
             amount
@@ -679,6 +686,9 @@ const ORDERS_QUERY = `#graphql
             zip
             country
           }
+      }
+      pageInfo {
+        hasNextPage
         hasPreviousPage
       }
     }
@@ -687,8 +697,30 @@ const ORDERS_QUERY = `#graphql
 
 const parsePreviewLimit = (value, fallback) => {
   const parsed = Number.parseInt(String(value || ''), 10);
-  if (Number.isFinite(parsed) && parsed > 0) return Math.min(parsed, 25);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.min(parsed, 250);
   return fallback;
+};
+
+const parsePreviewLookbackDays = (value) => {
+  const parsed = Number.parseInt(String(value || ''), 10);
+  if (Number.isFinite(parsed) && parsed > 0) return Math.min(parsed, 180);
+  return SHOPIFY_LOOKBACK_DAYS;
+};
+
+const parsePreviewBoolean = (value, fallback) => {
+  const token = String(value || '').trim().toLowerCase();
+  if (!token) return fallback;
+  if (['1', 'true', 'yes', 'on'].includes(token)) return true;
+  if (['0', 'false', 'no', 'off'].includes(token)) return false;
+  return fallback;
+};
+
+const isTerminalShopifyOrder = (order) => {
+  if (order?.cancelledAt) return true;
+  const fulfillment = String(order?.displayFulfillmentStatus || order?.fulfillmentStatus || '').toLowerCase();
+  if (fulfillment.includes('fulfilled')) return true;
+  const financial = String(order?.displayFinancialStatus || order?.financialStatus || '').toLowerCase();
+  return financial.includes('voided') || financial.includes('refunded');
 };
 
 const normalizeItem = (item) => {
@@ -949,6 +981,14 @@ const getModeState = async (req) => {
   };
 };
 
+const rejectShopifyWrite = (modeState, res, actionLabel) => {
+  if (modeState.mode !== 'shopify') return false;
+  res.status(403).json({
+    message: `Shopify mode is read-only. ${actionLabel} is only allowed in factory mode.`,
+  });
+  return true;
+};
+
 const findItemInCollection = (idOrBarcode, itemCollection) => {
   const token = normalizeUpperToken(idOrBarcode);
   if (!token) return undefined;
@@ -1144,19 +1184,30 @@ app.get('/shopify/preview', async (req, res) => {
     });
   }
 
-  const productsFirst = parsePreviewLimit(req.query.productsFirst, 5);
-  const ordersFirst = parsePreviewLimit(req.query.ordersFirst, 5);
+  const productsFirst = parsePreviewLimit(req.query.productsFirst, 40);
+  const ordersFirst = parsePreviewLimit(req.query.ordersFirst, 100);
+  const lookbackDays = parsePreviewLookbackDays(req.query.lookbackDays);
+  const excludeTerminal = parsePreviewBoolean(req.query.excludeTerminal, SHOPIFY_EXCLUDE_TERMINAL_ORDERS);
+
+  const lookbackDate = new Date();
+  lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
+  const lookbackKey = lookbackDate.toISOString().slice(0, 10);
+  const ordersQuery = `created_at:>=${lookbackKey}`;
 
   try {
     const [shopResult, productsResult, ordersResult] = await Promise.all([
       shopifyGraphQL(SHOP_QUERY),
       shopifyGraphQL(PRODUCTS_QUERY, { first: productsFirst }),
-      shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst }),
+      shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst, query: ordersQuery }),
     ]);
 
     const shop = normalizeShopifyShop(shopResult.data.shop);
     const products = (productsResult.data.products?.nodes || []).map(normalizeShopifyProduct);
-    const orders = (ordersResult.data.orders?.nodes || []).map(normalizeShopifyOrder);
+    const allOrders = (ordersResult.data.orders?.nodes || []).map(normalizeShopifyOrder);
+    const orders = allOrders
+      .filter((order) => String(order.createdAt || '').slice(0, 10) >= lookbackKey)
+      .filter((order) => (excludeTerminal ? !isTerminalShopifyOrder(order) : true));
+
     const payload = {
       ok: true,
       format: 'json',
@@ -1164,6 +1215,10 @@ app.get('/shopify/preview', async (req, res) => {
       shop,
       products,
       orders,
+      filters: {
+        lookbackDays,
+        excludeTerminal,
+      },
       pageInfo: {
         products: productsResult.data.products?.pageInfo || null,
         orders: ordersResult.data.orders?.pageInfo || null,
@@ -1464,6 +1519,7 @@ app.post('/auth/firebase-login', (req, res) => {
 
 app.post('/orders/:id/confirm', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Order confirmation')) return;
   const modeOrders = modeState.state.orders;
   const modeItems = modeState.state.items;
 
@@ -1488,6 +1544,7 @@ app.post('/orders/:id/confirm', async (req, res) => {
 
 app.post('/orders/:id/verify-size', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Size verification')) return;
   const modeOrders = modeState.state.orders;
   const modeItems = modeState.state.items;
 
@@ -1509,6 +1566,7 @@ app.post('/orders/:id/verify-size', async (req, res) => {
 
 app.post('/orders/:id/cancel', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Order cancellation')) return;
   const modeOrders = modeState.state.orders;
   const modeItems = modeState.state.items;
 
@@ -1530,6 +1588,7 @@ app.post('/orders/:id/cancel', async (req, res) => {
 
 app.post('/orders/:id/ship-label', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Shipping updates')) return;
   const modeOrders = modeState.state.orders;
   const modeItems = modeState.state.items;
 
@@ -1584,6 +1643,7 @@ app.post('/orders/:id/ship-label', async (req, res) => {
 
 app.post('/orders/:id/deliver', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Delivery updates')) return;
   const modeOrders = modeState.state.orders;
   const modeItems = modeState.state.items;
 
@@ -1655,6 +1715,7 @@ app.get('/items/:id', async (req, res) => {
 
 app.post('/items/:id/transition', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Item transition')) return;
   const modeItems = modeState.state.items;
   const modeOrders = modeState.state.orders;
 
@@ -1712,6 +1773,7 @@ app.post('/items/:id/transition', async (req, res) => {
 
 app.post('/items/:id/qc', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'QC decisions')) return;
   const modeItems = modeState.state.items;
   const modeOrders = modeState.state.orders;
 
@@ -1745,6 +1807,7 @@ app.post('/items/:id/qc', async (req, res) => {
 
 app.post('/items/:id/inventory-decision', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Inventory decisions')) return;
   const mode = modeState.mode;
   const modeItems = modeState.state.items;
   const modeOrders = modeState.state.orders;
@@ -1785,6 +1848,7 @@ app.post('/items/:id/inventory-decision', async (req, res) => {
 
 app.post('/items/:id/assign', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Worker assignment')) return;
   const modeItems = modeState.state.items;
   const modeOrders = modeState.state.orders;
   const modeUsers = modeState.state.users;
@@ -1819,6 +1883,7 @@ app.post('/items/:id/assign', async (req, res) => {
 
 app.post('/items/:id/unassign', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Worker unassignment')) return;
   const modeItems = modeState.state.items;
   const modeOrders = modeState.state.orders;
 
@@ -1844,6 +1909,7 @@ app.post('/items/:id/unassign', async (req, res) => {
 
 app.post('/items/:id/update', async (req, res) => {
   const modeState = await getModeState(req);
+  if (rejectShopifyWrite(modeState, res, 'Item updates')) return;
   const modeItems = modeState.state.items;
   const modeOrders = modeState.state.orders;
 

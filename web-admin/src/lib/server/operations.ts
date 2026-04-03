@@ -34,52 +34,76 @@ const ROLE_EARNING_RATE: Record<string, number> = {
   packing: 90,
 };
 
+const LOW_FABRIC_ALERT_AMOUNT = 5;
+
 const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
 
-const getApplicableFabricRules = (state: AppState, item: OrderItem) => {
+const getApplicableFabricRule = (state: AppState, item: OrderItem) => {
   const sku = normalizeSku(item.sku);
   const productName = normalizeName(item.productName);
 
-  const bySku = state.productFabricRules.filter((rule) => normalizeSku(rule.sku) === sku);
-  if (bySku.length) return bySku;
+  const bySkuPrefix = state.productFabricRules.find((rule) => {
+    const prefix = normalizeSku(rule.skuPrefix);
+    return !!prefix && sku.startsWith(prefix);
+  });
+  if (bySkuPrefix) return bySkuPrefix;
 
-  return state.productFabricRules.filter((rule) => normalizeName(rule.productName) === productName);
+  const byProductName = state.productFabricRules.find((rule) => {
+    const token = normalizeName(rule.productName);
+    return !!token && productName.includes(token);
+  });
+  if (byProductName) return byProductName;
+
+  return undefined;
+};
+
+const findFabricBySkuSuffix = (state: AppState, item: OrderItem) => {
+  const sku = normalizeSku(item.sku).replace(/\s+/g, '');
+  if (!sku) return undefined;
+
+  return [...state.fabricInventory]
+    .filter((entry) => !!String(entry.code || '').trim())
+    .sort((a, b) => String(b.code).length - String(a.code).length)
+    .find((entry) => sku.endsWith(normalizeSku(entry.code)));
+};
+
+const pushFabricWarning = (state: AppState, title: string, message: string) => {
+  state.notifications.unshift({
+    id: `note-${Date.now().toString(36)}`,
+    title,
+    message,
+    level: 'warning',
+    createdAt: new Date().toISOString(),
+  });
+  state.notifications = state.notifications.slice(0, 50);
 };
 
 const deductFabricForItem = (state: AppState, item: OrderItem) => {
   const qty = Math.max(1, Number(item.quantity || 1));
-  const now = new Date().toISOString();
-  const applicableRules = getApplicableFabricRules(state, item);
-
-  if (applicableRules.length) {
-    applicableRules.forEach((rule) => {
-      const fabric = state.fabricInventory.find((entry) => entry.id === rule.fabricId);
-      if (!fabric) return;
-
-      const requiredMeters = Math.max(0, Number(rule.metersPerUnit || 0)) * qty;
-      if (requiredMeters <= 0) return;
-
-      fabric.stockMeters = Math.max(0, Number((fabric.stockMeters - requiredMeters).toFixed(2)));
-      fabric.reservedMeters = Math.max(0, Number(((fabric.reservedMeters || 0) - requiredMeters).toFixed(2)));
-    });
+  const fabric = findFabricBySkuSuffix(state, item);
+  if (!fabric) {
+    pushFabricWarning(
+      state,
+      'Fabric code not matched from SKU',
+      `No fabric code suffix matched for SKU ${item.sku || 'N/A'}.`
+    );
     return;
   }
 
-  const fallbackFabric = state.fabricInventory[0];
-  if (!fallbackFabric) return;
-  const fallbackMeters = Math.max(0.1, Number((item as any).fabricConsumptionMeters || 1.5) * qty);
-  fallbackFabric.stockMeters = Math.max(0, Number((fallbackFabric.stockMeters - fallbackMeters).toFixed(2)));
-  fallbackFabric.reservedMeters = Math.max(0, Number(((fallbackFabric.reservedMeters || 0) - fallbackMeters).toFixed(2)));
+  const rule = getApplicableFabricRule(state, item);
+  const usagePerUnit = Math.max(0, Number(rule?.amountPerUnit || 0));
+  const requiredAmount = Math.max(usagePerUnit || 1, 0.1) * qty;
 
-  state.notifications.unshift({
-    id: `note-${Date.now().toString(36)}`,
-    title: 'Fabric deducted with fallback rule',
-    message: `No fabric rule found for ${item.sku || item.productName}. Used fallback consumption.`,
-    level: 'warning',
-    createdAt: now,
-  });
-  state.notifications = state.notifications.slice(0, 50);
+  if (!rule) {
+    pushFabricWarning(
+      state,
+      'Fabric usage rule missing',
+      `No product rule found for ${item.productName}. Used default 1 meter per unit.`
+    );
+  }
+
+  fabric.amountLeft = Math.max(0, Number((fabric.amountLeft - requiredAmount).toFixed(2)));
 };
 
 const sortOrders = (a: Order, b: Order) => {
@@ -130,7 +154,7 @@ export function getDashboardStats(state: AppState): DashboardStats {
     delivered: state.orders.filter((o) => o.status === 'delivered').length,
     cancelled: state.orders.filter((o) => o.status === 'cancelled').length,
     delayedOrders: state.orders.filter((o) => o.status !== 'delivered' && o.status !== 'cancelled' && o.dueDate < today).length,
-    lowFabricAlerts: state.fabricInventory.filter((f) => f.stockMeters <= f.lowStockThreshold).length,
+    lowFabricAlerts: state.fabricInventory.filter((f) => Number(f.amountLeft || 0) <= LOW_FABRIC_ALERT_AMOUNT).length,
   };
 }
 
@@ -655,13 +679,12 @@ export function setProductFabricRules(state: AppState, rules: ProductFabricRule[
   state.productFabricRules = rules
     .map((rule, index) => ({
       id: String(rule.id || `rule-${index + 1}`).trim(),
-      sku: String(rule.sku || '').trim() || undefined,
+      skuPrefix: String(rule.skuPrefix || '').trim() || undefined,
       productName: String(rule.productName || '').trim() || undefined,
-      fabricId: String(rule.fabricId || '').trim(),
-      metersPerUnit: Number(rule.metersPerUnit || 0),
+      amountPerUnit: Number(rule.amountPerUnit || 0),
       updatedAt: String(rule.updatedAt || now),
     }))
-    .filter((rule) => !!rule.fabricId && rule.metersPerUnit > 0 && (rule.sku || rule.productName));
+    .filter((rule) => rule.amountPerUnit > 0 && (rule.skuPrefix || rule.productName));
 }
 
 export function normalizeRole(role: string | undefined | null): User['role'] {
