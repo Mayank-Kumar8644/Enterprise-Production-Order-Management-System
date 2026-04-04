@@ -855,25 +855,42 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   let payload: AppState;
   if (!data?.payload) {
-    if (stateId !== SHOPIFY_CACHE_STATE_ID) {
-      throw new Error(
-        `No state payload found in Supabase table ${SUPABASE_STATE_TABLE} for id ${stateId}.`
-      );
+    const fallbackState = normalizeState({
+      users: [],
+      inventory: [],
+      fabricInventory: [],
+      productFabricRules: [],
+      items: [],
+      orders: [],
+      notifications: [],
+      otps: {},
+    });
+
+    if (stateId === SHOPIFY_CACHE_STATE_ID) {
+      const { data: fallbackData } = await supabaseClient
+        .from(SUPABASE_STATE_TABLE)
+        .select('payload')
+        .eq('id', FACTORY_STATE_ID)
+        .maybeSingle();
+
+      payload = fallbackData?.payload
+        ? buildShopifyShellState(normalizeState(fallbackData.payload))
+        : fallbackState;
+    } else {
+      payload = fallbackState;
     }
 
-    const { data: fallbackData, error: fallbackError } = await supabaseClient
+    const { error: bootstrapError } = await supabaseClient
       .from(SUPABASE_STATE_TABLE)
-      .select('payload')
-      .eq('id', FACTORY_STATE_ID)
-      .maybeSingle();
+      .upsert({
+        id: stateId,
+        payload,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'id' });
 
-    if (fallbackError || !fallbackData?.payload) {
-      throw new Error(
-        `No state payload found in Supabase table ${SUPABASE_STATE_TABLE} for id ${stateId}.`
-      );
+    if (bootstrapError) {
+      throw new Error(`Failed to bootstrap state in Supabase: ${bootstrapError.message}`);
     }
-
-    payload = buildShopifyShellState(normalizeState(fallbackData.payload));
   } else {
     payload = normalizeState(data.payload);
   }

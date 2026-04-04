@@ -148,6 +148,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
 
 type InventoryGroupedRow = {
   sku: string;
+  productName?: string;
   quantity: number;
   image?: string;
   sizes: Array<{ size: string; quantity: number }>;
@@ -820,6 +821,7 @@ export default function DashboardPage() {
       imageBySku.set(sku, item.productImage);
     });
 
+    const productNameBySku = new Map<string, string>();
     const grouped = new Map<string, { quantity: number; sizes: Map<string, number>; sources: Set<string> }>();
 
     payload.readyInventory.forEach((inv) => {
@@ -828,6 +830,13 @@ export default function DashboardPage() {
       const size = String(inv.size || 'N/A').trim() || 'N/A';
       const qty = Math.max(0, Math.floor(Number(inv.quantity || 0)));
       if (qty <= 0) return;
+
+      const relatedItem = payload.allOrders
+        .flatMap((order) => order.items)
+        .find((item) => String(item.sku || '').trim() === sku);
+      if (relatedItem && !productNameBySku.has(sku)) {
+        productNameBySku.set(sku, relatedItem.productName);
+      }
 
       if (!grouped.has(sku)) {
         grouped.set(sku, { quantity: 0, sizes: new Map<string, number>(), sources: new Set<string>() });
@@ -842,6 +851,7 @@ export default function DashboardPage() {
     return Array.from(grouped.entries())
       .map(([sku, row]) => ({
         sku,
+        productName: productNameBySku.get(sku),
         quantity: row.quantity,
         image: imageBySku.get(sku),
         sizes: Array.from(row.sizes.entries())
@@ -1808,6 +1818,7 @@ export default function DashboardPage() {
                   {inv.image ? <img src={inv.image} alt={inv.sku} className="inventory-product-thumb" loading="lazy" /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
                   <div className="inventory-product-copy">
                     <strong>{inv.sku}</strong>
+                    <span>{inv.productName || 'Product name unavailable'}</span>
                     <span>Total qty {inv.quantity}</span>
                     <span>Sizes: {inv.sizes.map((sizeRow) => `${sizeRow.size} (${sizeRow.quantity})`).join(', ')}</span>
                     <span>Sources: {inv.sources.join(', ')}</span>
