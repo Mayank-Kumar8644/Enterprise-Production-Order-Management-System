@@ -4,7 +4,7 @@ import {
   Image, StyleSheet, RefreshControl, Alert, Platform, Modal, TextInput, Linking
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
@@ -152,6 +152,13 @@ export const AdminDashboard = () => {
   }, []);
 
   useEffect(() => { fetchData(); }, [fetchData]);
+  useFocusEffect(
+    useCallback(() => {
+      void fetchData();
+      return undefined;
+    }, [fetchData])
+  );
+
   const onRefresh = async () => {
     setRefreshing(true);
     await refreshActiveDatabase().catch(() => undefined);
@@ -523,6 +530,9 @@ export const AdminDashboard = () => {
             </TouchableOpacity>
           </View>
           <View style={s.headerPrimaryActions}>
+            <TouchableOpacity style={[s.scanBtn, s.reloadBtn]} onPress={() => { void onRefresh(); }}>
+              <Text style={s.scanBtnText}>Reload</Text>
+            </TouchableOpacity>
             <TouchableOpacity style={s.scanBtn} onPress={openScanner}>
               <Text style={s.scanBtnText}>Scan QR</Text>
             </TouchableOpacity>
@@ -624,6 +634,12 @@ export const AdminDashboard = () => {
                       <Text style={s.itemName}>{item.productName}</Text>
                       <Text style={s.itemMeta}>{item.barcode} · {item.orderNumber} · {item.currentStage}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
                       <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'} · {item.priority}</Text>
+                      {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
+                        <View style={s.itemNoteWrap}>
+                          <Text style={s.itemNoteText} numberOfLines={1}>Customer: {item.customerNote || 'No note'}</Text>
+                          <Text style={s.itemNoteText} numberOfLines={1}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
+                        </View>
+                      ) : null}
                       {isAdmin && (
                         <Text style={s.itemMeta}>
                           Inventory: {!item.inventoryReviewed ? 'Pending review' : (item.inventoryAvailable ? 'In stock' : 'Not in stock')}
@@ -1093,6 +1109,7 @@ const s = StyleSheet.create({
   logoutBtn:     { alignSelf: 'flex-end', paddingVertical: 8, paddingHorizontal: 14, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
   logoutText:    { ...Typography.sm, color: Colors.brand, fontWeight: '700' },
   scanBtn:       { paddingVertical: 8, paddingHorizontal: 12, borderRadius: Radius.md, backgroundColor: Colors.brand },
+  reloadBtn:     { backgroundColor: Colors.bg0 },
   exportBtn:     { backgroundColor: Colors.info },
   scanBtnText:   { color: Colors.white, ...Typography.sm, fontWeight: '800' },
   
@@ -1190,6 +1207,8 @@ const s = StyleSheet.create({
   itemThumb:     { width: 64, height: 64, borderRadius: Radius.md, backgroundColor: Colors.bg2 },
   itemName:      { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   itemMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  itemNoteWrap:  { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: Colors.border },
+  itemNoteText:  { ...Typography.xs, color: Colors.textSecondary, fontWeight: '600' },
 
   invCard:       { flexDirection: 'row', backgroundColor: Colors.bg1, padding: Spacing.lg, borderRadius: Radius.lg, marginBottom: 12, alignItems: 'center', ...shadow },
   invInfo:       { flex: 1 },

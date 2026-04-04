@@ -810,6 +810,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     rawOrderId: string,
     orderName: string,
     orderCustomerName: string,
+    orderNote: string,
     lineItems: any[],
     createdAt: string,
     status: Order['status']
@@ -819,6 +820,16 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     lineItems.forEach((item: any, itemIndex: number) => {
       const quantity = Math.max(1, Number(item.quantity || 1));
       const itemImages = resolveItemImages(item);
+      const itemNotes = Array.isArray(item.customAttributes)
+        ? item.customAttributes
+          .map((attribute: any) => {
+            const key = String(attribute?.key || '').trim();
+            const value = String(attribute?.value || '').trim();
+            return key && value ? `${key}: ${value}` : value || key;
+          })
+          .filter(Boolean)
+          .join(' | ')
+        : '';
       for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
         const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
         const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${itemIndex + 1}-${bundleIndex + 1}`;
@@ -829,6 +840,8 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           id: itemId,
           orderId,
           orderNumber: String(orderName || orderId),
+          customerNote: itemNotes || String(orderNote || '').trim() || undefined,
+          adminNote: undefined,
           productName: String(item.title || 'Shopify Item'),
           productImage: itemImages[0],
           productImages: itemImages,
@@ -892,7 +905,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     const shopifyCustomerPhone = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(order.customer?.phone || order.shippingAddress?.phone || order.billingAddress?.phone || order.phone || '').trim()
       : '';
-    const items = expandLineItems(rawOrderId, orderNumber, customerName, lineItems, createdAt, status).map(item => ({
+    const items = expandLineItems(rawOrderId, orderNumber, customerName, String(order.note || '').trim(), lineItems, createdAt, status).map(item => ({
       ...item,
       customer: factoryPatch?.itemCustomer || customerName,
       customerPhone: factoryPatch?.itemCustomerPhone || shopifyCustomerPhone || String(item.customerPhone || ''),
@@ -1512,21 +1525,30 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be QC processed.');
+  if (item.currentStage !== 'readyForQc') throw createError(config, 409, 'QC can only be performed from the ready-for-QC stage.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before QC.');
-  if (!body.approved && !(body.rejectionReason || '').trim()) throw createError(config, 400, 'Rejection reason is required when rejecting during QC.');
+  const approved = !!body.approved;
+  const trimmedReason = String(body.rejectionReason || '').trim();
+  if (!approved && !trimmedReason) throw createError(config, 400, 'Rejection reason is required when rejecting during QC.');
   item.qcDecision = {
-    approved: !!body.approved,
-    rejectionReason: body.approved ? undefined : (body.rejectionReason || undefined),
+    approved,
+    rejectionReason: approved ? undefined : trimmedReason,
     inspectedAt: new Date().toISOString(),
     inspectorId: body.inspectorId || undefined,
   };
-  item.rejectionReason = body.approved ? undefined : (body.rejectionReason || undefined);
-  item.currentStage = body.approved ? 'readyForPackaging' : 'rework';
+  item.rejectionReason = approved ? undefined : trimmedReason;
+  item.currentStage = approved ? 'readyForPackaging' : 'rework';
+  item.assignedWorkerId = undefined;
+  item.assignedWorkerName = undefined;
   item.stageTimeline.push({
     stage: 'readyForQc',
     completedAt: item.qcDecision.inspectedAt,
     workerId: body.inspectorId,
     workerName: db.users.find(user => user.id === Number(body.inspectorId))?.name,
+  });
+  item.stageTimeline.push({
+    stage: item.currentStage,
+    startedAt: item.qcDecision.inspectedAt,
   });
   const order = getOrderForItem(db, item);
   if (order) syncOrderStatusFromItems(db, order.id);

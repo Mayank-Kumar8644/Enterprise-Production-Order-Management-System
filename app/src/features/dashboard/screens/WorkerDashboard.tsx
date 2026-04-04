@@ -4,7 +4,7 @@ import {
   Image, StyleSheet, RefreshControl, TextInput, Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
@@ -104,6 +104,13 @@ export const WorkerDashboard = () => {
 
   useEffect(() => { fetchQueue(); }, []);
 
+  useFocusEffect(
+    useCallback(() => {
+      void fetchQueue();
+      return undefined;
+    }, [fetchQueue])
+  );
+
   const onRefresh = async () => {
     setRefreshing(true);
     await refreshActiveDatabase().catch(() => undefined);
@@ -157,6 +164,12 @@ export const WorkerDashboard = () => {
             {item.rejectionReason && (
               <Text style={s.reworkReason} numberOfLines={1}>Rework: {item.rejectionReason}</Text>
             )}
+            {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
+              <View style={s.notePreviewWrap}>
+                <Text style={s.notePreviewText} numberOfLines={1}>Customer: {item.customerNote || 'No note'}</Text>
+                <Text style={s.notePreviewText} numberOfLines={1}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
+              </View>
+            ) : null}
           </View>
         </View>
       </TouchableOpacity>
@@ -172,6 +185,9 @@ export const WorkerDashboard = () => {
           <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']}</Text>
         </View>
         <View style={s.headerRight}>
+          <TouchableOpacity style={s.reloadBtn} onPress={onRefresh}>
+            <Text style={s.reloadBtnText}>Reload</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={s.scanBtn} onPress={() => navigation.navigate('ScannerScreen')}>
             <Text style={s.scanBtnText}>Scan Code</Text>
           </TouchableOpacity>
@@ -265,6 +281,8 @@ const s = StyleSheet.create({
   brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
   userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
   headerRight:   { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', alignItems: 'center' },
+  reloadBtn:     { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
+  reloadBtnText: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
   scanBtn:       { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.brand },
   scanBtnText:   { ...Typography.sm, color: Colors.white, fontWeight: '800' },
   logoutBtn:     { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
@@ -316,6 +334,8 @@ const s = StyleSheet.create({
   productName:   { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   orderId:       { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
   customer:      { ...Typography.xs, color: Colors.textSecondary, marginTop: 6, fontWeight: '500' },
+  notePreviewWrap: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: Colors.border },
+  notePreviewText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '600' },
   assignedTag:   { alignSelf: 'flex-start', backgroundColor: Colors.brandDim, paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm, marginTop: 8 },
   assignedTagText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
   reworkReason:  { ...Typography.xs, color: Colors.danger, marginTop: 6, fontWeight: '600' },

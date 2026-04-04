@@ -268,14 +268,6 @@ export const ItemDetailScreen = () => {
     if (!orderConfirmed) return [];
     if (isPrivileged) return TRANSITIONS[user?.role || '']?.[item.currentStage] || [];
     if (assignedToAnother) return [];
-    if (user?.role === 'tailor' && item.currentStage === 'inStitching') {
-      return item.handworkRequired
-        ? WORKER_ACTIONS.tailor.inStitching
-        : [
-            { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
-            { label: 'Unassign', kind: 'unassign' },
-          ];
-    }
     return WORKER_ACTIONS[user?.role || '']?.[item.currentStage] || [];
   }, [assignedToAnother, item, isPrivileged, orderConfirmed, user?.role]);
 
@@ -337,7 +329,7 @@ export const ItemDetailScreen = () => {
     }
   };
 
-  const handleAction = async (nextStage: string, confirmFirst?: boolean) => {
+  const handleAction = async (nextStage: string, actionLabel?: string) => {
     if (!item || !orderConfirmed || !canAct) {
       Alert.alert('Scan required', 'Scan the item QR before starting work.');
       return;
@@ -363,14 +355,10 @@ export const ItemDetailScreen = () => {
       }
     };
 
-    if (confirmFirst) {
-      Alert.alert('Confirm Status Change', `Move to ${STAGE_LABELS[nextStage] || nextStage}?`, [
+    Alert.alert('Confirm Status Change', `${actionLabel || 'Proceed with this stage action'}?`, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Yes', onPress: run },
       ]);
-      return;
-    }
-    run();
   };
 
   const handleQc = async (approved: boolean) => {
@@ -383,24 +371,37 @@ export const ItemDetailScreen = () => {
       Alert.alert('Required', 'Rejection reason is required before rejecting.');
       return;
     }
-    setActionLoading(true);
-    try {
-      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/qc`, {
-        approved,
-        rejectionReason: trimmedReason,
-        inspectorId: user?.id,
-        actorRole: user?.role,
-        scanBarcode: item.barcode,
-      });
-      setItem(res.data);
-      await fetchData();
-      setShowQcModal(false);
-      Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'Sent to packaging.' : 'Sent to rework queue.');
-    } catch (err: any) {
-      Alert.alert('QC blocked', err.response?.data?.message || 'Could not complete QC.');
-    } finally {
-      setActionLoading(false);
+
+    const run = async () => {
+      setActionLoading(true);
+      try {
+        const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/qc`, {
+          approved,
+          rejectionReason: trimmedReason,
+          inspectorId: user?.id,
+          actorRole: user?.role,
+          scanBarcode: item.barcode,
+        });
+        setItem(res.data);
+        await fetchData();
+        setShowQcModal(false);
+        Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'Sent to packaging.' : 'Sent to rework queue.');
+      } catch (err: any) {
+        Alert.alert('QC blocked', err.response?.data?.message || 'Could not complete QC.');
+      } finally {
+        setActionLoading(false);
+      }
+    };
+
+    if (approved) {
+      Alert.alert('Confirm QC Approval', 'Approve this item and move it to packaging?', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Approve', onPress: () => { void run(); } },
+      ]);
+      return;
     }
+
+    await run();
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
@@ -712,7 +713,7 @@ export const ItemDetailScreen = () => {
               <TouchableOpacity
                 key={i}
                 style={[s.actionBtn, !canAct && s.actionBtnDisabled]}
-                onPress={() => handleAction(a.nextStage || '', a.requiresConfirm)}
+                onPress={() => handleAction(a.nextStage || '', a.label)}
                 disabled={actionLoading || !canAct}
               >
                 {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}

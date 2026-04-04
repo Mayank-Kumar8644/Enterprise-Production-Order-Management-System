@@ -346,7 +346,12 @@ export const OrderDetailScreen = () => {
                 <Text style={s.itemName}>{item.productName}</Text>
                 <Text style={s.itemMeta}>{item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
                 <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
-                {item.sharedInstructions ? <Text style={s.sharedInstructions} numberOfLines={2}>Note: {item.sharedInstructions}</Text> : null}
+                {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
+                  <View style={s.itemNotesWrap}>
+                    <Text style={s.sharedInstructions} numberOfLines={2}>Customer: {item.customerNote || 'No note'}</Text>
+                    <Text style={s.sharedInstructions} numberOfLines={2}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
+                  </View>
+                ) : null}
                 <View style={s.itemStageRow}>
                   <View style={[s.itemStageBadge, (Colors.stages as any)[item.currentStage] ? { backgroundColor: (Colors.stages as any)[item.currentStage].bg } : {}]}>
                     <Text style={[s.itemStageText, (Colors.stages as any)[item.currentStage] ? { color: (Colors.stages as any)[item.currentStage].text } : {}]}>
@@ -462,6 +467,7 @@ const s = StyleSheet.create({
   itemInfo:      { flex: 1 },
   itemName:      { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   itemMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  itemNotesWrap: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: Colors.border },
   sharedInstructions: { ...Typography.xs, color: Colors.info, marginTop: 6, fontWeight: '700' },
   itemStageRow:  { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 8 },
   itemStageBadge:{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm },

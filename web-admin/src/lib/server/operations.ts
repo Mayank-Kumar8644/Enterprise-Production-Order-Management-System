@@ -520,15 +520,33 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   if (action === 'qc') {
+    if ((item.currentStage || item.workflowStatus) !== 'readyForQc') {
+      throw new Error('QC can only be performed from the ready-for-QC stage.');
+    }
+
     const approved = !!payload.approved;
+    const rejectionReason = String(payload.rejectionReason || '').trim();
+    if (!approved && !rejectionReason) {
+      throw new Error('Rejection reason is required for QC rejection.');
+    }
+
+    const inspectedAt = new Date().toISOString();
     item.qcDecision = {
       approved,
-      rejectionReason: approved ? undefined : String(payload.rejectionReason || '').trim() || 'QC rejection',
-      inspectedAt: new Date().toISOString(),
+      rejectionReason: approved ? undefined : rejectionReason,
+      inspectedAt,
       inspectorId: payload.inspectorId ? Number(payload.inspectorId) : undefined,
     };
+    const currentQcEntry = item.stageTimeline.find((entry) => entry.stage === 'readyForQc' && !entry.completedAt);
+    if (currentQcEntry) {
+      currentQcEntry.completedAt = inspectedAt;
+    }
+
     item.currentStage = approved ? 'readyForPackaging' : 'rework';
     item.workflowStatus = approved ? 'readyForPackaging' : 'rework';
+    item.assignedWorkerId = undefined;
+    item.assignedWorkerName = undefined;
+    pushStageTimeline(item, item.currentStage);
   }
 
   if (payload.itemNotes !== undefined) {

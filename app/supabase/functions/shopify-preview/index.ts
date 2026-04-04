@@ -193,6 +193,7 @@ function mapShopifyOrder(order: any) {
   return {
     id: order.id,
     name: order.name,
+    note: order.note || null,
     financialStatus: order.displayFinancialStatus,
     fulfillmentStatus: order.displayFulfillmentStatus,
     createdAt: order.createdAt,
@@ -231,6 +232,14 @@ function mapShopifyOrder(order: any) {
       quantity: item.quantity,
       sku: item.sku,
       variantTitle: item.variantTitle,
+      customAttributes: Array.isArray(item.customAttributes)
+        ? item.customAttributes
+          .map((attribute: any) => ({
+            key: String(attribute?.key || '').trim(),
+            value: String(attribute?.value || '').trim(),
+          }))
+          .filter((attribute: any) => attribute.key || attribute.value)
+        : [],
       imageUrl: normalizeImageUrl(item.variant?.image?.url || item.variant?.product?.featuredImage?.url || item.variant?.product?.images?.nodes?.[0]?.url),
       altText: item.variant?.image?.altText || item.variant?.product?.featuredImage?.altText || null,
       productId: item.variant?.product?.id || null,
@@ -307,6 +316,7 @@ const ORDERS_QUERY = `#graphql
         name
         email
         phone
+        note
         displayFinancialStatus
         displayFulfillmentStatus
         createdAt
@@ -350,6 +360,10 @@ const ORDERS_QUERY = `#graphql
             quantity
             sku
             variantTitle
+            customAttributes {
+              key
+              value
+            }
             variant {
               id
               image {
@@ -387,6 +401,7 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
       nodes {
         id
         name
+        note
         displayFinancialStatus
         displayFulfillmentStatus
         createdAt
@@ -403,6 +418,10 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
             quantity
             sku
             variantTitle
+            customAttributes {
+              key
+              value
+            }
             variant {
               id
               image {
