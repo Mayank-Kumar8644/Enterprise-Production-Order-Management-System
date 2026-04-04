@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, ActivityIndicator,
   Image, StyleSheet, RefreshControl, TextInput, Platform
@@ -69,8 +69,12 @@ export const WorkerDashboard = () => {
   const [search, setSearch]       = useState('');
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'rework'>('all');
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
+  const stageFilterOptions = user?.role === 'tailor'
+    ? ['all', 'readyForStitching', 'inStitching', 'rework'] as const
+    : ([] as const);
 
   const fetchQueue = useCallback(async () => {
     try {
@@ -104,6 +108,10 @@ export const WorkerDashboard = () => {
 
   useEffect(() => { fetchQueue(); }, []);
 
+  useEffect(() => {
+    setStageFilter('all');
+  }, [user?.role]);
+
   useFocusEffect(
     useCallback(() => {
       void fetchQueue();
@@ -128,6 +136,10 @@ export const WorkerDashboard = () => {
       i.customer.toLowerCase().includes(q)
     ));
   };
+
+  const visibleItems = useMemo(() => {
+    return stageFilter === 'all' ? filtered : filtered.filter((item) => item.currentStage === stageFilter);
+  }, [filtered, stageFilter]);
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
     const isAssigned = item.assignedWorkerId === user?.id;
@@ -198,12 +210,31 @@ export const WorkerDashboard = () => {
       </View>
 
       {/* Queue info */}
-      <View style={s.queueBar}>
+        <View style={s.queueBar}>
         <Text style={s.queueTitle}>My Queue</Text>
         <View style={s.countChip}>
-          <Text style={s.countChipText}>{filtered.length} item{filtered.length !== 1 ? 's' : ''}</Text>
+          <Text style={s.countChipText}>{visibleItems.length} item{visibleItems.length !== 1 ? 's' : ''}</Text>
         </View>
       </View>
+
+      {stageFilterOptions.length > 0 && (
+        <View style={s.stageFilterWrap}>
+          <Text style={s.stageFilterLabel}>Tailor queue filters</Text>
+          <View style={s.stageFilterRow}>
+            {stageFilterOptions.map((stage) => (
+              <TouchableOpacity
+                key={stage}
+                style={[s.stageFilterChip, stageFilter === stage && s.stageFilterChipActive]}
+                onPress={() => setStageFilter(stage)}
+              >
+                <Text style={[s.stageFilterChipText, stageFilter === stage && s.stageFilterChipTextActive]}>
+                  {stage === 'all' ? 'All' : STAGE_LABELS[stage] || stage}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      )}
 
       <View style={s.earningsCard}>
         <Text style={s.earningsLabel}>Today&apos;s Earnings</Text>
@@ -245,11 +276,11 @@ export const WorkerDashboard = () => {
           <ActivityIndicator size="large" color={Colors.brand} />
           <Text style={s.loadingText}>Loading queue</Text>
         </View>
-      ) : filtered.length === 0 ? (
+      ) : visibleItems.length === 0 ? (
         <View style={s.empty}>
           <Text style={s.emptyTitle}>Queue is clear</Text>
           <Text style={s.emptyText}>
-            {search ? 'No items match your search.' : 'No items assigned to your stage right now.'}
+            {search ? 'No items match your search.' : stageFilter === 'all' ? 'No items assigned to your stage right now.' : 'No items match the selected stage.'}
           </Text>
           <TouchableOpacity style={s.scanBtn2} onPress={() => navigation.navigate('ScannerScreen')}>
             <Text style={s.scanBtn2Text}>Scan a barcode</Text>
@@ -257,7 +288,7 @@ export const WorkerDashboard = () => {
         </View>
       ) : (
         <FlatList
-          data={filtered}
+          data={visibleItems}
           keyExtractor={i => i.id}
           renderItem={renderItem}
           contentContainerStyle={s.list}
@@ -292,6 +323,13 @@ const s = StyleSheet.create({
   queueTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '800' },
   countChip:     { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.full, backgroundColor: Colors.brandDim },
   countChipText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
+  stageFilterWrap: { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.md, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, gap: 8 },
+  stageFilterLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '800' },
+  stageFilterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  stageFilterChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.full, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
+  stageFilterChipActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
+  stageFilterChipText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
+  stageFilterChipTextActive: { color: Colors.white },
 
   searchBar:     { marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },

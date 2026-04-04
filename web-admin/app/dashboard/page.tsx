@@ -175,8 +175,8 @@ const CodePreview = ({ mode, value }: { mode: CodeMode; value: string }) => {
             format: 'CODE128',
             displayValue: false,
             margin: 0,
-            width: 2,
-            height: 80,
+            width: 2.2,
+            height: 70,
             lineColor: '#111111',
             background: '#ffffff',
           });
@@ -213,7 +213,7 @@ const CodePreview = ({ mode, value }: { mode: CodeMode; value: string }) => {
     };
   }, [mode, value]);
 
-  return <canvas ref={canvasRef} width={160} height={160} className={`code-preview code-preview-${mode}`} />;
+  return <canvas ref={canvasRef} width={mode === 'barcode' ? 320 : 180} height={mode === 'barcode' ? 120 : 180} className={`code-preview code-preview-${mode}`} />;
 };
 
 const canvasToDataUrl = async (mode: CodeMode, value: string) => {

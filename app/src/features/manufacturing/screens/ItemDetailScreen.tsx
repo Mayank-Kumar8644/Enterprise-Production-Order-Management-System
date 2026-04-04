@@ -280,6 +280,7 @@ export const ItemDetailScreen = () => {
     !['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage);
   const canReviewInventoryDecision = isPrivileged && orderConfirmed;
   const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[item?.currentStage || ''] || [];
+  const qcRejectionReason = item?.rejectionReason || item?.qcDecision?.rejectionReason || '';
   const availableWorkers = workers.filter(w => {
     const roleMatch = workerFilter === 'all' ? true : w.role === workerFilter;
     const stageMatch = assignableRoles.length ? assignableRoles.includes(w.role as any) : true;
@@ -573,6 +574,19 @@ export const ItemDetailScreen = () => {
             </View>
           </View>
 
+          {!!item.qcDecision && (
+            <View style={s.qcSummaryCard}>
+              <Text style={s.qcSummaryLabel}>QC Decision</Text>
+              <Text style={[s.qcSummaryValue, item.qcDecision.approved ? s.qcApproved : s.qcRejected]}>
+                {item.qcDecision.approved ? 'Approved' : 'Rejected'}
+              </Text>
+              <Text style={s.qcSummaryMeta}>Inspected {new Date(item.qcDecision.inspectedAt).toLocaleString()}</Text>
+              {!item.qcDecision.approved && qcRejectionReason ? (
+                <Text style={s.qcSummaryReason}>Reason: {qcRejectionReason}</Text>
+              ) : null}
+            </View>
+          )}
+
           <View style={s.metaGrid}>
             <Meta label="Customer" value={item.customer} />
             <Meta label="Due Date" value={item.dueDate} color={item.priority === 'urgent' ? Colors.danger : undefined} />
@@ -657,16 +671,16 @@ export const ItemDetailScreen = () => {
           <View style={s.actionSection}>
             <Text style={s.sectionTitle}>Inventory Decision</Text>
             <Text style={s.helperText}>Mark this individual item as inventory or non-inventory.</Text>
-            <View style={{ flexDirection: 'row', gap: 12 }}>
+            <View style={s.inventoryDecisionRow}>
               <TouchableOpacity
-                style={[s.actionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
+                style={[s.actionBtn, s.inventoryDecisionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
                 onPress={() => handleInventoryUse(true)}
                 disabled={actionLoading || !canAct}
               >
                 {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>In Inventory</Text>}
               </TouchableOpacity>
               <TouchableOpacity
-                style={[s.actionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
+                style={[s.actionBtn, s.inventoryDecisionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
                 onPress={() => handleInventoryUse(false)}
                 disabled={actionLoading || !canAct}
               >
@@ -894,6 +908,13 @@ const s = StyleSheet.create({
   noteCard: { flex: 1, backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, ...shadow },
   noteLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
   noteText: { ...Typography.sm, color: Colors.textPrimary, lineHeight: 20, fontWeight: '600' },
+  qcSummaryCard: { backgroundColor: Colors.bg0, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border, gap: 6 },
+  qcSummaryLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '800' },
+  qcSummaryValue: { ...Typography.lg, fontWeight: '900' },
+  qcApproved: { color: Colors.success },
+  qcRejected: { color: Colors.danger },
+  qcSummaryMeta: { ...Typography.sm, color: Colors.textSecondary, fontWeight: '600' },
+  qcSummaryReason: { ...Typography.sm, color: Colors.danger, fontWeight: '700', lineHeight: 20 },
   metaGrid:      { flexDirection: 'row', flexWrap: 'wrap', gap: 20 },
   metaCell:      { width: '45%' },
   metaLabel:     { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 },
@@ -916,6 +937,8 @@ const s = StyleSheet.create({
   actionBtnDanger: { backgroundColor: Colors.danger },
   actionBtnDisabled: { opacity: 0.45 },
   actionBtnText: { color: Colors.white, fontWeight: '900', ...Typography.lg },
+  inventoryDecisionRow: { flexDirection: 'row', gap: 12 },
+  inventoryDecisionBtn: { flex: 1, minWidth: 140 },
   assignmentMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
   assignmentText: { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   assignmentBadge:{ ...Typography.xs, color: Colors.warning, fontWeight: '900', backgroundColor: Colors.warningDim, paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.full },
