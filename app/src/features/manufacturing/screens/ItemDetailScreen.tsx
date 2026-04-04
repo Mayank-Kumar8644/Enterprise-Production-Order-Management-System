@@ -278,6 +278,7 @@ export const ItemDetailScreen = () => {
     canManageAssignment &&
     !!item?.currentStage &&
     !['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage);
+  const canReviewInventoryDecision = isPrivileged && orderConfirmed;
   const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[item?.currentStage || ''] || [];
   const availableWorkers = workers.filter(w => {
     const roleMatch = workerFilter === 'all' ? true : w.role === workerFilter;
@@ -401,7 +402,10 @@ export const ItemDetailScreen = () => {
       return;
     }
 
-    await run();
+    Alert.alert('Confirm QC Rejection', 'Reject this item and move it to rework?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Reject', style: 'destructive', onPress: () => { void run(); } },
+    ]);
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
@@ -649,7 +653,7 @@ export const ItemDetailScreen = () => {
           </View>
         )}
 
-        {orderConfirmed && (
+        {canReviewInventoryDecision && (
           <View style={s.actionSection}>
             <Text style={s.sectionTitle}>Inventory Decision</Text>
             <Text style={s.helperText}>Mark this individual item as inventory or non-inventory.</Text>
