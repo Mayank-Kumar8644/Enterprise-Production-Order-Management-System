@@ -163,7 +163,6 @@ const canAutoRefreshCredential = (candidate: ResolvedShopifyCredentials) => (
   !!candidate.shopDomain
   && !!candidate.clientId
   && !!candidate.clientSecret
-  && !!candidate.refreshToken
 );
 
 const tokenNeedsRefresh = (candidate: ResolvedShopifyCredentials) => {
@@ -245,18 +244,18 @@ async function persistRefreshedCredential(candidate: ResolvedShopifyCredentials)
 async function refreshCredential(candidate: ResolvedShopifyCredentials): Promise<ResolvedShopifyCredentials | null> {
   if (!canAutoRefreshCredential(candidate)) return null;
 
+  const formBody = new URLSearchParams();
+  formBody.set('grant_type', 'client_credentials');
+  formBody.set('client_id', candidate.clientId);
+  formBody.set('client_secret', candidate.clientSecret);
+
   const response = await fetch(`https://${candidate.shopDomain}/admin/oauth/access_token`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json',
     },
-    body: JSON.stringify({
-      client_id: candidate.clientId,
-      client_secret: candidate.clientSecret,
-      grant_type: 'refresh_token',
-      refresh_token: candidate.refreshToken,
-    }),
+    body: formBody.toString(),
   });
 
   const text = await response.text().catch(() => '');
@@ -268,7 +267,7 @@ async function refreshCredential(candidate: ResolvedShopifyCredentials): Promise
   }
 
   if (!response.ok) {
-    const error = new Error(`Shopify token refresh failed (${response.status}).`);
+    const error = new Error(`Shopify token mint failed (${response.status}).`);
     (error as any).status = response.status;
     (error as any).details = payload;
     throw error;
@@ -276,16 +275,14 @@ async function refreshCredential(candidate: ResolvedShopifyCredentials): Promise
 
   const nextToken = String(payload?.access_token || '').trim();
   if (!nextToken) {
-    const error = new Error('Shopify token refresh response did not include access_token.');
+    const error = new Error('Shopify token mint response did not include access_token.');
     (error as any).details = payload;
     throw error;
   }
 
-  const nextRefreshToken = String(payload?.refresh_token || '').trim() || candidate.refreshToken;
   const refreshed = {
     ...candidate,
     accessToken: nextToken,
-    refreshToken: nextRefreshToken,
     tokenCreatedAt: new Date().toISOString(),
   };
 

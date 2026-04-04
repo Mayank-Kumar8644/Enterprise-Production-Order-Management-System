@@ -8,11 +8,10 @@ Set these Supabase function secrets:
 
 - `SHOPIFY_CLIENT_ID`
 - `SHOPIFY_CLIENT_SECRET`
-- `SHOPIFY_REFRESH_TOKEN`
 - `SHOPIFY_TOKEN_MAX_AGE_HOURS=24`
 - `SHOPIFY_TOKEN_AUTO_REFRESH=1`
 
-When enabled, `shopify-preview` checks token age and refreshes before use when older than max age.
+When enabled, `shopify-preview` checks token age and mints a new token via `grant_type=client_credentials` before use when older than max age.
 
 ## 1) Insert or rotate credentials
 
