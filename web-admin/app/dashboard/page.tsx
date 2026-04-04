@@ -435,7 +435,7 @@ export default function DashboardPage() {
   const changeStateId = (next: WebStateId) => {
     setWebStateId(next);
     setStateId(next);
-    void loadDashboard();
+    void loadDashboard(next);
   };
 
   const logout = async () => {
