@@ -95,32 +95,63 @@ async function fetchLatestSupabaseCredentials(): Promise<ShopifyCredentialRow | 
 }
 
 async function resolveShopifyCredentials(): Promise<ResolvedShopifyCredentials | null> {
+  const candidates = await resolveShopifyCredentialCandidates();
+  return candidates[0] || null;
+}
+
+async function resolveShopifyCredentialCandidates(): Promise<ResolvedShopifyCredentials[]> {
+  const candidates: ResolvedShopifyCredentials[] = [];
   const row = await fetchLatestSupabaseCredentials().catch(() => null);
   const tableDomain = normalizeDomain(row?.shop_domain);
   const tableToken = String(row?.admin_access_token || '').trim();
   const tableApiVersion = String(row?.api_version || '').trim() || envShopifyApiVersion;
 
   if (tableDomain && tableToken) {
-    return {
+    candidates.push({
       shopDomain: tableDomain,
       accessToken: tableToken,
       apiVersion: tableApiVersion,
       tokenCreatedAt: row?.token_created_at ? String(row.token_created_at) : null,
       source: 'supabase',
-    };
+    });
   }
 
   if (envShopDomain && envAccessToken) {
-    return {
-      shopDomain: envShopDomain,
-      accessToken: envAccessToken,
-      apiVersion: envShopifyApiVersion,
-      tokenCreatedAt: null,
-      source: 'env',
-    };
+    const isDuplicate = candidates.some((candidate) => (
+      candidate.shopDomain === envShopDomain && candidate.accessToken === envAccessToken
+    ));
+    if (!isDuplicate) {
+      candidates.push({
+        shopDomain: envShopDomain,
+        accessToken: envAccessToken,
+        apiVersion: envShopifyApiVersion,
+        tokenCreatedAt: null,
+        source: 'env',
+      });
+    }
   }
 
-  return null;
+  return candidates;
+}
+
+function isShopifyAuthFailure(error: unknown) {
+  const status = Number((error as any)?.status || 0);
+  if (status === 401 || status === 403) return true;
+
+  const message = String((error as any)?.message || '').toLowerCase();
+  const detailsRaw = (error as any)?.details;
+  const details = typeof detailsRaw === 'string'
+    ? detailsRaw.toLowerCase()
+    : JSON.stringify(detailsRaw || '').toLowerCase();
+
+  return [message, details].some((text) => (
+    text.includes('invalid api key')
+    || text.includes('access token')
+    || text.includes('unrecognized login')
+    || text.includes('wrong password')
+    || text.includes('access denied')
+    || text.includes('unauthorized')
+  ));
 }
 
 function normalizeImageUrl(value: unknown): string | null {
@@ -489,7 +520,8 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, message: 'Method not allowed' }, 405);
   }
 
-  const credentials = await resolveShopifyCredentials();
+  const credentialCandidates = await resolveShopifyCredentialCandidates();
+  const credentials = credentialCandidates[0] || null;
 
   const url = new URL(req.url);
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
@@ -509,6 +541,7 @@ Deno.serve(async (req: Request) => {
       ok: true,
       configured: true,
       credentialSource: credentials.source,
+      credentialSources: credentialCandidates.map((candidate) => candidate.source),
       shopDomain: credentials.shopDomain,
       apiVersion: credentials.apiVersion,
       tokenCreatedAt: credentials.tokenCreatedAt,
@@ -538,50 +571,66 @@ Deno.serve(async (req: Request) => {
   const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
 
   try {
-    const [shopResult, productsResult] = await Promise.all([
-      shopifyGraphQL(credentials, SHOP_QUERY),
-      shopifyGraphQL(credentials, PRODUCTS_QUERY, { first: productsFirst }),
-    ]);
+    let lastError: unknown = null;
 
-    let ordersResult;
-    let restricted = false;
-    if (includeCustomerDetails) {
+    for (let index = 0; index < credentialCandidates.length; index += 1) {
+      const candidate = credentialCandidates[index];
       try {
-        ordersResult = await shopifyGraphQL(credentials, ORDERS_QUERY, { first: ordersFirst });
-      } catch (error) {
-        const details = (error as any)?.details || [];
-        const accessDenied = Array.isArray(details)
-          && details.some((entry: any) => String(entry?.extensions?.code || '').toUpperCase() === 'ACCESS_DENIED');
-        if (!accessDenied) {
-          throw error;
+        const [shopResult, productsResult] = await Promise.all([
+          shopifyGraphQL(candidate, SHOP_QUERY),
+          shopifyGraphQL(candidate, PRODUCTS_QUERY, { first: productsFirst }),
+        ]);
+
+        let ordersResult;
+        let restricted = false;
+        if (includeCustomerDetails) {
+          try {
+            ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY, { first: ordersFirst });
+          } catch (error) {
+            const details = (error as any)?.details || [];
+            const accessDenied = Array.isArray(details)
+              && details.some((entry: any) => String(entry?.extensions?.code || '').toUpperCase() === 'ACCESS_DENIED');
+            if (!accessDenied) {
+              throw error;
+            }
+
+            restricted = true;
+            ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+          }
+        } else {
+          restricted = true;
+          ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
         }
 
-        restricted = true;
-        ordersResult = await shopifyGraphQL(credentials, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+        return jsonResponse({
+          ok: true,
+          format: 'json',
+          source: 'shopify-admin-graphql',
+          credentialSource: candidate.source,
+          credentialSources: credentialCandidates.map((entry) => entry.source),
+          tokenCreatedAt: candidate.tokenCreatedAt,
+          tokenAgeHours: calculateTokenAgeHours(candidate.tokenCreatedAt),
+          shop: mapShopifyShop(shopResult.data.shop),
+          products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
+          orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
+          restricted,
+          includeCustomerDetails,
+          pageInfo: {
+            products: productsResult.data.products?.pageInfo || null,
+            orders: ordersResult.data.orders?.pageInfo || null,
+          },
+          cachedAt: new Date().toISOString(),
+        });
+      } catch (error) {
+        lastError = error;
+        const hasNextCandidate = index < credentialCandidates.length - 1;
+        if (!(hasNextCandidate && isShopifyAuthFailure(error))) {
+          throw error;
+        }
       }
-    } else {
-      restricted = true;
-      ordersResult = await shopifyGraphQL(credentials, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
     }
 
-    return jsonResponse({
-      ok: true,
-      format: 'json',
-      source: 'shopify-admin-graphql',
-      credentialSource: credentials.source,
-      tokenCreatedAt: credentials.tokenCreatedAt,
-      tokenAgeHours: calculateTokenAgeHours(credentials.tokenCreatedAt),
-      shop: mapShopifyShop(shopResult.data.shop),
-      products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
-      orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
-      restricted,
-      includeCustomerDetails,
-      pageInfo: {
-        products: productsResult.data.products?.pageInfo || null,
-        orders: ordersResult.data.orders?.pageInfo || null,
-      },
-      cachedAt: new Date().toISOString(),
-    });
+    throw (lastError || new Error('Could not fetch Shopify preview data.'));
   } catch (error) {
     return jsonResponse({
       ok: false,

@@ -801,9 +801,18 @@ const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
     }
     url.searchParams.set('_ts', String(Date.now()));
 
+    const previewAuthToken = String(SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const previewHeaders: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (previewAuthToken) {
+      previewHeaders.apikey = previewAuthToken;
+      previewHeaders.Authorization = `Bearer ${previewAuthToken}`;
+    }
+
     const response = await fetch(url.toString(), {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: previewHeaders,
       cache: 'no-store',
     });
 
@@ -951,7 +960,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;
 
   if (stateId === SHOPIFY_CACHE_STATE_ID && SHOPIFY_SYNC_FROM_PREVIEW) {
-    const previewPayload = await fetchShopifyPreviewPayload() || await fetchDirectShopifyPreviewPayload();
+    const previewPayload = await fetchShopifyPreviewPayload();
     if (previewPayload) {
       let factoryState = getCachedState(FACTORY_STATE_ID);
       if (!factoryState) {
