@@ -22,6 +22,7 @@ import type {
   FabricInventory,
   InventorySource,
   Order,
+  OrderStatus,
   OrderItem,
   PaymentType,
   ReadyInventory,
