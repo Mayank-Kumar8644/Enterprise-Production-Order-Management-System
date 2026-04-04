@@ -13,16 +13,16 @@ export function setWebStateId(stateId: WebStateId) {
   window.localStorage.setItem(WEB_STATE_STORAGE_KEY, stateId);
 }
 
-function buildHeaders() {
+function buildHeaders(stateId?: WebStateId) {
   return {
-    'X-InduBindu-State-Id': getWebStateId(),
+    'X-InduBindu-State-Id': stateId || getWebStateId(),
   };
 }
 
-export async function apiGet<T>(url: string): Promise<T> {
+export async function apiGet<T>(url: string, stateId?: WebStateId): Promise<T> {
   const response = await fetch(url, {
     cache: 'no-store',
-    headers: buildHeaders(),
+    headers: buildHeaders(stateId),
   });
   const payload = await response.json();
   if (!response.ok || !payload?.ok) {
@@ -31,12 +31,12 @@ export async function apiGet<T>(url: string): Promise<T> {
   return payload.data as T;
 }
 
-export async function apiPatch<T>(url: string, body: Record<string, unknown>): Promise<T> {
+export async function apiPatch<T>(url: string, body: Record<string, unknown>, stateId?: WebStateId): Promise<T> {
   const response = await fetch(url, {
     method: 'PATCH',
     headers: {
       'Content-Type': 'application/json',
-      ...buildHeaders(),
+      ...buildHeaders(stateId),
     },
     body: JSON.stringify(body),
   });
@@ -47,12 +47,12 @@ export async function apiPatch<T>(url: string, body: Record<string, unknown>): P
   return payload.data as T;
 }
 
-export async function apiPost<T>(url: string, body: Record<string, unknown>): Promise<T> {
+export async function apiPost<T>(url: string, body: Record<string, unknown>, stateId?: WebStateId): Promise<T> {
   const response = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...buildHeaders(),
+      ...buildHeaders(stateId),
     },
     body: JSON.stringify(body),
   });
@@ -63,10 +63,10 @@ export async function apiPost<T>(url: string, body: Record<string, unknown>): Pr
   return payload.data as T;
 }
 
-export async function apiDelete<T>(url: string): Promise<T> {
+export async function apiDelete<T>(url: string, stateId?: WebStateId): Promise<T> {
   const response = await fetch(url, {
     method: 'DELETE',
-    headers: buildHeaders(),
+    headers: buildHeaders(stateId),
   });
   const payload = await response.json();
   if (!response.ok || !payload?.ok) {

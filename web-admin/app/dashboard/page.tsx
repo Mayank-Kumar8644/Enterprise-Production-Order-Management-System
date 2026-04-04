@@ -384,10 +384,10 @@ export default function DashboardPage() {
     router.replace('/login');
   }, [router]);
 
-  const loadTeamUsers = useCallback(async () => {
+  const loadTeamUsers = useCallback(async (selectedStateId: WebStateId) => {
     setTeamLoading(true);
     try {
-      const users = await apiGet<TeamUser[]>('/api/users');
+      const users = await apiGet<TeamUser[]>('/api/users', selectedStateId);
       setTeamUsers(users);
     } catch (err) {
       setError((err as Error).message || 'Unable to load team users.');
@@ -396,18 +396,19 @@ export default function DashboardPage() {
     }
   }, []);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (selectedStateId?: WebStateId) => {
+    const activeStateId = selectedStateId || getWebStateId();
     setLoading(true);
     setError(null);
     try {
-      const auth = await apiGet<{ user: SessionUser }>('/api/auth/me');
+      const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId);
       setCurrentUser(auth.user);
 
-      const data = await apiGet<DashboardPayload>('/api/dashboard');
+      const data = await apiGet<DashboardPayload>('/api/dashboard', activeStateId);
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
-      void loadTeamUsers();
+      void loadTeamUsers(activeStateId);
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
       setActiveOrderId((prev) => prev || firstOrder?.id || null);
@@ -521,14 +522,14 @@ export default function DashboardPage() {
       if (nextSize && nextSize !== item.size) {
         await apiPatch(`/api/items/${item.id}`, {
           size: nextSize,
-        });
+        }, stateId);
       }
 
       if (nextStage && nextStage !== item.currentStage) {
         await apiPatch(`/api/items/${item.id}`, {
           action: 'transition',
           nextStage,
-        });
+        }, stateId);
       }
 
       if (isAdminView) {
@@ -537,17 +538,17 @@ export default function DashboardPage() {
           await apiPatch(`/api/items/${item.id}`, {
             action: 'assign',
             workerId,
-          });
+          }, stateId);
         } else if (item.assignedWorkerId) {
           await apiPatch(`/api/items/${item.id}`, {
             action: 'unassign',
-          });
+          }, stateId);
         }
       }
 
       await apiPatch(`/api/items/${item.id}`, {
         itemNotes,
-      });
+      }, stateId);
 
       await loadDashboard();
       if (activeOrder) setActiveOrderId(activeOrder.id);
@@ -608,7 +609,7 @@ export default function DashboardPage() {
         useInventory,
         inventoryId,
         inventoryQuantityUsed,
-      });
+      }, stateId);
       await loadDashboard();
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
@@ -634,7 +635,7 @@ export default function DashboardPage() {
         approved,
         rejectionReason,
         inspectorId: currentUser?.id,
-      });
+      }, stateId);
 
       await loadDashboard();
       if (activeOrder) setActiveOrderId(activeOrder.id);
@@ -661,7 +662,7 @@ export default function DashboardPage() {
       await apiPatch(`/api/items/${item.id}`, {
         action: 'transition',
         nextStage,
-      });
+      }, stateId);
       await loadDashboard();
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
@@ -690,7 +691,7 @@ export default function DashboardPage() {
         payload.awbNumber = awbNumber || activeOrder?.awbNumber || undefined;
       }
 
-      await apiPatch(`/api/orders/${orderId}`, payload);
+      await apiPatch(`/api/orders/${orderId}`, payload, stateId);
       await loadDashboard();
       if (activeOrder) setActiveOrderId(activeOrder.id);
     } catch (err) {
@@ -714,7 +715,7 @@ export default function DashboardPage() {
         pincode,
         shippingMethod,
         awbNumber,
-      });
+      }, stateId);
       await loadDashboard();
       setActiveOrderId(activeOrder.id);
     } catch (err) {
@@ -733,7 +734,7 @@ export default function DashboardPage() {
     setError(null);
     try {
       const encoded = encodeURIComponent(key);
-      const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}`);
+      const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}`, stateId);
       setCustomerHistory(response);
     } catch (err) {
       setError((err as Error).message || 'Unable to load customer history');
@@ -1148,8 +1149,8 @@ export default function DashboardPage() {
       };
 
       const nextUsers = editingUserId
-        ? await apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload)
-        : await apiPost<TeamUser[]>('/api/users', payload);
+        ? await apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload, stateId)
+        : await apiPost<TeamUser[]>('/api/users', payload, stateId);
 
       setTeamUsers(nextUsers);
       setShowUserModal(false);
@@ -1176,7 +1177,7 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`);
+      const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
       setTeamUsers(nextUsers);
     } catch (err) {
       setError((err as Error).message || 'Could not remove user.');
@@ -1333,7 +1334,7 @@ export default function DashboardPage() {
             updatedAt: new Date().toISOString(),
           },
         ],
-      });
+      }, stateId);
       setFabricRules(nextRules);
       setFabricRuleForm({ skuPrefix: '', productName: '', amountPerUnit: '' });
     } catch (err) {
@@ -1351,7 +1352,7 @@ export default function DashboardPage() {
     try {
       const nextRules = await apiPatch<ProductFabricRule[]>('/api/fabric/config', {
         rules: fabricRules.filter((rule) => rule.id !== ruleId),
-      });
+      }, stateId);
       setFabricRules(nextRules);
     } catch (err) {
       setError((err as Error).message || 'Unable to remove fabric usage rule.');
