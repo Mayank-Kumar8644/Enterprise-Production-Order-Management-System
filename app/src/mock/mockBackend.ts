@@ -494,15 +494,22 @@ export const resetMockDatabase = async () => {
 };
 
 const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): Order['paymentType'] => {
-  const normalized = String(financialStatus || '').toLowerCase();
-  if (normalized.includes('paid') || normalized.includes('partially')) return 'prepaid';
+  const normalized = String(financialStatus || '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (normalized === 'paid' || normalized === 'partially_paid') return 'prepaid';
   return 'cod';
 };
 
-const mapShopifyFulfillmentStatusToOrderStatus = (fulfillmentStatus: string | null | undefined): Order['status'] => {
-  const normalized = String(fulfillmentStatus || '').toLowerCase();
-  if (normalized.includes('fulfilled')) return 'shipped';
-  if (normalized.includes('partial')) return 'inManufacturing';
+const mapShopifyFulfillmentStatusToOrderStatus = (
+  fulfillmentStatus: string | null | undefined,
+  cancelledAt?: string | null
+): Order['status'] => {
+  if (cancelledAt) return 'cancelled';
+
+  const normalized = String(fulfillmentStatus || '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (normalized === 'fulfilled') return 'shipped';
+  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'inManufacturing';
+  if (normalized === 'delivered') return 'delivered';
+  if (normalized === 'cancelled') return 'cancelled';
   return 'confirmed';
 };
 
@@ -821,7 +828,10 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     const orderNumber = String(order.name || orderId);
     const createdAt = String(order.createdAt || todayKey()).slice(0, 10);
     const paymentType = mapShopifyFinancialStatusToPaymentType(order.financialStatus || order.displayFinancialStatus);
-    const status = mapShopifyFulfillmentStatusToOrderStatus(order.fulfillmentStatus || order.displayFulfillmentStatus);
+    const status = mapShopifyFulfillmentStatusToOrderStatus(
+      order.fulfillmentStatus || order.displayFulfillmentStatus,
+      order.cancelledAt,
+    );
     const factoryPatch = getFactoryCustomerPatch(factoryDb, orderId, orderNumber);
     const customerName = factoryPatch?.customer || getShopifyCustomerName(order, index);
     const customerEmail = factoryPatch?.customerEmail || getShopifyCustomerEmail(order);
@@ -914,11 +924,16 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
 export const syncShopifyDatabase = async () => {
   const previewUrl = getShopifyPreviewUrl();
   if (previewUrl) {
+    let previewFailure: Error | null = null;
     try {
       const factoryDb = await loadDb('factory').catch(() => null);
       const syncUrl = new URL(previewUrl);
       if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '25');
       if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '25');
+      if (!syncUrl.searchParams.get('includeCustomerDetails')) {
+        syncUrl.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
+      }
+      syncUrl.searchParams.set('_ts', String(Date.now()));
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 12000); // 12s timeout to prevent freezing
@@ -944,8 +959,12 @@ export const syncShopifyDatabase = async () => {
       setMemoryDbForMode('shopify', incomingSnapshot);
       await persist('shopify');
       return incomingSnapshot;
-    } catch {
-      // fall back to a local snapshot if the preview bridge is not available
+    } catch (error) {
+      previewFailure = error as Error;
+    }
+
+    if (previewFailure) {
+      throw previewFailure;
     }
   }
 
@@ -1377,15 +1396,93 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
   if (!['admin', 'manager'].includes(actorRole) && !hasValidScan(config, item)) {
     throw createError(config, 403, 'Scan the item QR before making an inventory decision.');
   }
-  item.inventoryAvailable = !!body.useInventory;
-  item.inventoryReviewed = true;
-  item.inventorySource = body.useInventory ? 'readyStock' : undefined;
+  const useInventory = !!body.useInventory;
+  const totalQuantity = Math.max(1, Math.floor(Number(item.quantity || 1)));
 
-  if (order?.status !== 'pendingConfirmation') {
-    item.currentStage = body.useInventory ? 'readyForQc' : 'readyForCutting';
-    if (body.useInventory && body.inventoryId) {
-      const invItem = db.inventory.find(entry => entry.id === body.inventoryId);
-      if (invItem && invItem.quantity > 0) invItem.quantity -= 1;
+  item.inventoryAvailable = useInventory;
+  item.inventoryReviewed = true;
+  item.inventorySource = useInventory ? 'readyStock' : undefined;
+
+  if (!useInventory) {
+    item.inventoryQuantityUsed = 0;
+    if (order?.status !== 'pendingConfirmation') {
+      item.currentStage = 'readyForCutting';
+    }
+  } else {
+    const preferredInventory = body.inventoryId
+      ? db.inventory.find(entry => entry.id === body.inventoryId)
+      : undefined;
+    const fallbackInventory = db.inventory.find(entry => entry.sku === item.sku && entry.size === item.size && entry.quantity > 0);
+    const invItem = preferredInventory && Number(preferredInventory.quantity || 0) > 0
+      ? preferredInventory
+      : fallbackInventory;
+
+    if (!invItem || Number(invItem.quantity || 0) <= 0) {
+      throw createError(config, 409, 'No matching inventory is available for this SKU/size.');
+    }
+
+    const availableQuantity = Math.max(0, Math.floor(Number(invItem.quantity || 0)));
+    const requestedQuantity = Math.max(1, Math.floor(Number(body.inventoryQuantityUsed || body.quantityUsed || totalQuantity)));
+    const usedQuantity = Math.min(totalQuantity, availableQuantity, requestedQuantity);
+    if (usedQuantity <= 0) {
+      throw createError(config, 409, 'Requested inventory quantity is unavailable.');
+    }
+
+    invItem.quantity = Math.max(0, availableQuantity - usedQuantity);
+
+    const original = {
+      ...item,
+      stageTimeline: Array.isArray(item.stageTimeline) ? [...item.stageTimeline] : [],
+    };
+
+    item.quantity = usedQuantity;
+    item.inventoryQuantityUsed = usedQuantity;
+    item.inventorySource = invItem.source || 'readyStock';
+
+    if (order?.status !== 'pendingConfirmation') {
+      item.currentStage = 'readyForQc';
+    }
+
+    const remainingQuantity = totalQuantity - usedQuantity;
+    if (remainingQuantity > 0 && order?.status !== 'pendingConfirmation') {
+      const baseId = String(original.id || 'ITEM');
+      let splitIndex = 1;
+      let splitId = `${baseId}-S${splitIndex}`;
+      while (db.items.some(entry => entry.id === splitId)) {
+        splitIndex += 1;
+        splitId = `${baseId}-S${splitIndex}`;
+      }
+
+      const baseBarcode = String(original.barcode || splitId);
+      let barcodeIndex = 1;
+      let splitBarcode = `${baseBarcode}-S${barcodeIndex}`;
+      while (db.items.some(entry => entry.barcode === splitBarcode)) {
+        barcodeIndex += 1;
+        splitBarcode = `${baseBarcode}-S${barcodeIndex}`;
+      }
+
+      db.items.push({
+        ...original,
+        id: splitId,
+        barcode: splitBarcode,
+        quantity: remainingQuantity,
+        inventoryAvailable: false,
+        inventoryReviewed: true,
+        inventoryQuantityUsed: 0,
+        inventorySource: undefined,
+        assignedWorkerId: undefined,
+        assignedWorkerName: undefined,
+        qcDecision: undefined,
+        rejectionReason: undefined,
+        currentStage: 'readyForCutting',
+        stageTimeline: [
+          ...original.stageTimeline,
+          {
+            stage: 'readyForCutting',
+            startedAt: new Date().toISOString(),
+          },
+        ],
+      });
     }
   }
 

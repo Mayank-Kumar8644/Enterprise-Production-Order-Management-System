@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, TouchableOpacity, ActivityIndicator, Alert,
   ScrollView, Image, StyleSheet, TextInput, Modal, RefreshControl, Platform,
@@ -15,7 +15,7 @@ import type { ManufacturingItem, InventoryMatch, StageTimestamp, Worker, UserRol
 import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
-import { File, Paths } from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>> = {
   readyForCutting: ['cutting'],
@@ -124,6 +124,28 @@ const formatTimelineStamp = (entry: StageTimestamp) => {
   return completed || started || 'Time unavailable';
 };
 
+const normalizeLookupToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+
+const normalizeImageUri = (value: string) => {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (raw.startsWith('//')) return `https:${raw}`;
+  return raw;
+};
+
+const resolveItemFromList = (items: ManufacturingItem[], lookup: string) => {
+  const token = normalizeLookupToken(lookup);
+  if (!token) return null;
+
+  return items.find((item) => {
+    const itemId = normalizeLookupToken(item.id);
+    const barcode = normalizeLookupToken(item.barcode);
+    const legacyBarcodes = (item.legacyBarcodes || []).map(normalizeLookupToken);
+    const orderId = normalizeLookupToken(item.orderId);
+    return itemId === token || barcode === token || legacyBarcodes.includes(token) || orderId === token;
+  }) || null;
+};
+
 const mapTimelineRows = (item: ManufacturingItem) => {
   return [...(item.stageTimeline || [])]
     .sort((a, b) => new Date(timelineStamp(a)).getTime() - new Date(timelineStamp(b)).getTime())
@@ -133,6 +155,22 @@ const mapTimelineRows = (item: ManufacturingItem) => {
       timeLabel: formatTimelineStamp(entry),
       actorLabel: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
     }));
+};
+
+const clampZoom = (value: number) => Math.min(4, Math.max(1, value));
+
+const clampPan = (value: number, zoom: number, axisSize: number) => {
+  if (zoom <= 1) return 0;
+  const maxOffset = ((zoom - 1) * axisSize) / 2;
+  return Math.max(-maxOffset, Math.min(maxOffset, value));
+};
+
+const getTouchDistance = (touches: Array<{ pageX: number; pageY: number }>) => {
+  if (!touches || touches.length < 2) return null;
+  const [a, b] = touches;
+  const dx = b.pageX - a.pageX;
+  const dy = b.pageY - a.pageY;
+  return Math.sqrt(dx * dx + dy * dy);
 };
 
 export const ItemDetailScreen = () => {
@@ -153,8 +191,12 @@ export const ItemDetailScreen = () => {
   const [showImageViewer, setShowImageViewer] = useState(false);
   const [selectedImage, setSelectedImage] = useState('');
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const pinchStartDistanceRef = useRef<number | null>(null);
+  const pinchStartZoomRef = useRef(1);
+  const panStartPointRef = useRef<{ x: number; y: number } | null>(null);
+  const panStartOffsetRef = useRef({ x: 0, y: 0 });
   const [workerFilter, setWorkerFilter] = useState<'all' | 'admin' | 'manager' | 'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>('all');
-  const [scanSearchOpen, setScanSearchOpen] = useState(false);
 
   const fetchData = useCallback(async () => {
     if (!itemId) {
@@ -164,17 +206,26 @@ export const ItemDetailScreen = () => {
     }
 
     try {
-      const [itemRes, workerRes] = await Promise.all([
-        apiClient.get<ManufacturingItem>(`/items/${itemId}`),
-        apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] })),
-      ]);
+      const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] }));
+      let nextItem: ManufacturingItem | null = null;
 
-      const nextItem = itemRes.data;
+      try {
+        const itemRes = await apiClient.get<ManufacturingItem>(`/items/${itemId}`);
+        nextItem = itemRes.data;
+      } catch {
+        const itemsRes = await apiClient.get<ManufacturingItem[]>('/items').catch(() => ({ data: [] as ManufacturingItem[] }));
+        nextItem = resolveItemFromList(itemsRes.data || [], itemId);
+      }
+
+      if (!nextItem) {
+        throw new Error('Item not found');
+      }
+
       setItem(nextItem);
       setWorkers(workerRes.data || []);
       void prefetchItemMedia(nextItem);
 
-      if (nextItem.inventoryAvailable && (user?.role === 'manager' || user?.role === 'admin')) {
+      if (user?.role === 'manager' || user?.role === 'admin') {
         const invRes = await apiClient.get<InventoryMatch[]>(`/inventory?sku=${nextItem.sku}&size=${nextItem.size}`).catch(() => ({ data: [] }));
         setInventory(invRes.data || []);
       } else {
@@ -259,23 +310,34 @@ export const ItemDetailScreen = () => {
   const openImage = (uri: string) => {
     setSelectedImage(uri);
     setZoom(1);
+    setPan({ x: 0, y: 0 });
+    pinchStartDistanceRef.current = null;
+    pinchStartZoomRef.current = 1;
+    panStartPointRef.current = null;
+    panStartOffsetRef.current = { x: 0, y: 0 };
     setShowImageViewer(true);
   };
 
   const downloadImage = async (uri: string) => {
     try {
-      const ext = uri.split('.').pop()?.split('?')[0] || 'jpg';
-      const file = new File(Paths.cache, `indubindu-${Date.now()}.${ext}`);
-      const response = await fetch(uri);
-      const bytes = await response.arrayBuffer();
-      file.write(new Uint8Array(bytes));
+      const normalizedUri = normalizeImageUri(uri);
+      if (!normalizedUri) throw new Error('No image URL');
+      const ext = normalizedUri.split('.').pop()?.split('?')[0] || 'jpg';
+      const baseDir = FileSystem.documentDirectory || FileSystem.cacheDirectory;
+      if (!baseDir) throw new Error('No writable directory');
+      const fileUri = `${baseDir}indubindu-${Date.now()}.${ext}`;
+      const downloaded = await FileSystem.downloadAsync(normalizedUri, fileUri);
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(file.uri, { mimeType: 'image/*' });
+        await Sharing.shareAsync(downloaded.uri, { mimeType: 'image/*' });
       } else {
-        Alert.alert('Downloaded', file.uri);
+        Alert.alert('Downloaded', downloaded.uri);
       }
     } catch {
-      Alert.alert('Error', 'Could not download the image.');
+      const fallback = normalizeImageUri(uri);
+      if (fallback) {
+        await Linking.openURL(fallback).catch(() => undefined);
+      }
+      Alert.alert('Error', 'Could not download the image. Opened the image URL instead.');
     }
   };
 
@@ -350,10 +412,27 @@ export const ItemDetailScreen = () => {
       Alert.alert('Scan required', 'Scan the item QR before making an inventory decision.');
       return;
     }
+
+    const firstInventoryMatch = inventory[0];
+    if (useInventory && firstInventoryMatch && Number(firstInventoryMatch.quantity || 0) <= 0) {
+      Alert.alert('Inventory unavailable', 'Matching inventory exists but quantity is zero.');
+      return;
+    }
+
+    const totalQty = Math.max(1, Math.floor(Number(item.quantity || 1)));
+    const availableQty = firstInventoryMatch
+      ? Math.max(0, Math.floor(Number(firstInventoryMatch.quantity || 0)))
+      : totalQty;
+    const inventoryQuantityUsed = useInventory
+      ? Math.min(totalQty, Math.max(1, availableQty || totalQty))
+      : undefined;
+
     setActionLoading(true);
     try {
       const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/inventory-decision`, {
         useInventory,
+        inventoryId: firstInventoryMatch?.id,
+        inventoryQuantityUsed,
         actorRole: user?.role,
         scanBarcode: item.barcode,
       });
@@ -424,7 +503,6 @@ export const ItemDetailScreen = () => {
       <View style={s.header}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}><Text style={s.backText}>←  Back</Text></TouchableOpacity>
         <View style={s.headerRight}>
-          <Text style={s.barcodeText}>{item.barcode}</Text>
           <View style={[s.scanChip, isPrivileged ? s.scanChipOptional : canAct ? s.scanChipOn : s.scanChipOff]}>
             <Text style={[s.scanChipText, isPrivileged ? s.scanChipTextOptional : canAct ? s.scanChipTextOn : s.scanChipTextOff]}>{scanModeLabel}</Text>
           </View>
@@ -524,7 +602,7 @@ export const ItemDetailScreen = () => {
         {canManageAssignment && (
           <View style={s.actionSection}>
             <Text style={s.sectionTitle}>Assignment</Text>
-            <Text style={s.helperText}>Assign only after scanning the QR code. Unassign first if someone else is holding it.</Text>
+            <Text style={s.helperText}>Assign only after scanning the item. Unassign first if someone else is holding it.</Text>
             {assignableRoles.length === 0 ? (
               <Text style={s.helperText}>No worker assignment is allowed at this stage.</Text>
             ) : null}
@@ -629,19 +707,6 @@ export const ItemDetailScreen = () => {
         </View>
         )}
 
-        <Modal visible={scanSearchOpen} transparent animationType="fade" onRequestClose={() => setScanSearchOpen(false)}>
-          <View style={s.modalBackdrop}>
-            <View style={s.modalContent}>
-              <Text style={s.modalTitle}>Scan Search</Text>
-              <Text style={s.modalDesc}>Managers and admins can scan as a shortcut to jump to any item or order.</Text>
-              <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => { setScanSearchOpen(false); navigation.navigate('ScannerScreen'); }}>
-                <Text style={s.mBtnText}>Open Scanner</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={s.mCancel} onPress={() => setScanSearchOpen(false)}><Text style={s.mCancelText}>Close</Text></TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
-
         <View style={{ height: 60 }} />
       </ScrollView>
 
@@ -650,15 +715,76 @@ export const ItemDetailScreen = () => {
           <View style={s.viewerHeader}>
             <TouchableOpacity onPress={() => setShowImageViewer(false)} style={s.viewerBtn}><Text style={s.viewerBtnText}>Close</Text></TouchableOpacity>
             <View style={s.viewerActions}>
-              <TouchableOpacity onPress={() => setZoom(z => Math.max(0.5, Math.round((z - 0.25) * 100) / 100))} style={s.viewerBtn}><Text style={s.viewerBtnText}>-</Text></TouchableOpacity>
               <Text style={s.viewerZoom}>{Math.round(zoom * 100)}%</Text>
-              <TouchableOpacity onPress={() => setZoom(z => Math.min(3, Math.round((z + 0.25) * 100) / 100))} style={s.viewerBtn}><Text style={s.viewerBtnText}>+</Text></TouchableOpacity>
             </View>
             <TouchableOpacity onPress={() => downloadImage(selectedImage)} style={s.viewerBtn}><Text style={s.viewerBtnText}>Download</Text></TouchableOpacity>
           </View>
-          <ScrollView contentContainerStyle={s.viewerScroll} maximumZoomScale={3} minimumZoomScale={1}>
-            <Image source={{ uri: selectedImage }} style={[s.viewerImage, { transform: [{ scale: zoom }] }]} resizeMode="contain" />
-          </ScrollView>
+          <View
+            style={s.viewerGestureArea}
+            onStartShouldSetResponderCapture={() => true}
+            onMoveShouldSetResponderCapture={() => true}
+            onTouchStart={(event) => {
+              const touches = (event.nativeEvent.touches || event.nativeEvent.changedTouches || []) as Array<{ pageX: number; pageY: number }>;
+              if (touches.length === 1) {
+                panStartPointRef.current = { x: touches[0].pageX, y: touches[0].pageY };
+                panStartOffsetRef.current = { ...pan };
+              }
+              const distance = getTouchDistance(touches);
+              if (distance) {
+                pinchStartDistanceRef.current = distance;
+                pinchStartZoomRef.current = zoom;
+                panStartPointRef.current = null;
+              }
+            }}
+            onTouchMove={(event) => {
+              const touches = (event.nativeEvent.touches || event.nativeEvent.changedTouches || []) as Array<{ pageX: number; pageY: number }>;
+              if (touches.length === 1 && zoom > 1 && panStartPointRef.current) {
+                const dx = touches[0].pageX - panStartPointRef.current.x;
+                const dy = touches[0].pageY - panStartPointRef.current.y;
+                const nextX = clampPan(panStartOffsetRef.current.x + dx, zoom, 320);
+                const nextY = clampPan(panStartOffsetRef.current.y + dy, zoom, 540);
+                setPan({ x: nextX, y: nextY });
+                return;
+              }
+
+              const distance = getTouchDistance(touches);
+              if (!distance) return;
+
+              if (!pinchStartDistanceRef.current) {
+                pinchStartDistanceRef.current = distance;
+                pinchStartZoomRef.current = zoom;
+                return;
+              }
+
+              const ratio = distance / pinchStartDistanceRef.current;
+              const nextZoom = clampZoom(Math.round((pinchStartZoomRef.current * ratio) * 100) / 100);
+              setZoom(nextZoom);
+              if (nextZoom <= 1.02) {
+                setPan({ x: 0, y: 0 });
+              } else {
+                setPan((prev) => ({
+                  x: clampPan(prev.x, nextZoom, 320),
+                  y: clampPan(prev.y, nextZoom, 540),
+                }));
+              }
+            }}
+            onTouchEnd={() => {
+              pinchStartDistanceRef.current = null;
+              pinchStartZoomRef.current = zoom;
+              panStartPointRef.current = null;
+              panStartOffsetRef.current = pan;
+            }}
+            onTouchCancel={() => {
+              pinchStartDistanceRef.current = null;
+              pinchStartZoomRef.current = zoom;
+              panStartPointRef.current = null;
+              panStartOffsetRef.current = pan;
+            }}
+          >
+            <View style={s.viewerScroll}>
+              <Image source={{ uri: selectedImage }} style={[s.viewerImage, { transform: [{ scale: zoom }, { translateX: pan.x }, { translateY: pan.y }] }]} resizeMode="contain" />
+            </View>
+          </View>
         </View>
       </Modal>
 
@@ -712,7 +838,6 @@ const s = StyleSheet.create({
   backBtn:       { paddingVertical: 4 },
   backText:      { ...Typography.lg, color: Colors.brand, fontWeight: '800' },
   headerRight:   { alignItems: 'flex-end', gap: 8 },
-  barcodeText:   { ...Typography.sm, color: Colors.textMuted, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
   scanChip:      { paddingHorizontal: 10, paddingVertical: 4, borderRadius: Radius.full },
   scanChipOn:    { backgroundColor: Colors.successDim },
   scanChipOff:   { backgroundColor: Colors.warningDim },
@@ -809,6 +934,7 @@ const s = StyleSheet.create({
   viewerBtn:      { backgroundColor: 'rgba(255,255,255,0.14)', paddingHorizontal: 12, paddingVertical: 10, borderRadius: Radius.md },
   viewerBtnText:  { color: Colors.white, fontWeight: '800' },
   viewerZoom:     { color: Colors.white, fontWeight: '900' },
+  viewerGestureArea: { flex: 1 },
   viewerScroll:   { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing.xl },
   viewerImage:    { width: '100%', height: '100%' },
 });

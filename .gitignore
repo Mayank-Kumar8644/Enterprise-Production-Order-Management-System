@@ -24,3 +24,5 @@ mock-server/.env
 mock-server/.env.real
 mock-server/.env.test
 .idea/
+.vercel
+.env*.local

@@ -70,7 +70,7 @@ export interface InventoryMatch {
   sku: string;
   size: string;
   quantity: number;
-  source: 'rto' | 'exchange' | 'readyStock';
+  source: 'rto' | 'exchange' | 'readyStock' | 'cancelled' | 'shopify';
   warehouseLocation?: string;
 }
 
@@ -99,6 +99,7 @@ export interface ManufacturingItem {
   handworkRequired: boolean;
   inventoryAvailable: boolean;
   inventoryReviewed?: boolean;
+  inventoryQuantityUsed?: number;
   inventorySource?: string;
   assignedWorkerId?: number;
   assignedWorkerName?: string;

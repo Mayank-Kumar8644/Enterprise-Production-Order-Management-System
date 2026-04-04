@@ -163,6 +163,7 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     assignedWorkerId: entry?.assignedWorkerId ? Number(entry.assignedWorkerId) : undefined,
     assignedWorkerName: String(entry?.assignedWorkerName || '').trim() || undefined,
     inventoryUsed: !!entry?.inventoryUsed,
+    inventoryQuantityUsed: Math.max(0, Math.floor(Number(entry?.inventoryQuantityUsed || 0))) || undefined,
     inventorySource: entry?.inventorySource || undefined,
     itemNotes: String(entry?.itemNotes || entry?.sharedInstructions || '').trim() || undefined,
     customer: String(entry?.customer || '').trim() || undefined,
@@ -402,6 +403,7 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
           workflowStatus: currentStage,
           currentStage,
           inventoryUsed: false,
+          inventoryQuantityUsed: 0,
           inventorySource: undefined,
           itemNotes,
           customer: customerName,
@@ -705,10 +707,6 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
 const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
-  if (SHOPIFY_SHOP_DOMAIN && SHOPIFY_ADMIN_ACCESS_TOKEN) {
-    return fetchDirectShopifyPreviewPayload();
-  }
-
   if (!SHOPIFY_PREVIEW_URL) return null;
   try {
     const url = new URL(SHOPIFY_PREVIEW_URL);
@@ -721,6 +719,7 @@ const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
     }
+    url.searchParams.set('_ts', String(Date.now()));
 
     const response = await fetch(url.toString(), {
       method: 'GET',

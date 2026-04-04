@@ -121,5 +121,5 @@ export const SHOPIFY_PREVIEW_PRODUCTS_FIRST = Math.max(
 
 export const SHOPIFY_EXCLUDE_TERMINAL_ORDERS = toBool(
   process.env.SHOPIFY_EXCLUDE_TERMINAL_ORDERS,
-  true
+  false
 );

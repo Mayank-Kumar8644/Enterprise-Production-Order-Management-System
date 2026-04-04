@@ -7,6 +7,21 @@ type ShopifyShop = {
   primaryDomain: unknown;
 };
 
+type ShopifyCredentialRow = {
+  shop_domain?: string;
+  admin_access_token?: string;
+  api_version?: string;
+  token_created_at?: string;
+};
+
+type ResolvedShopifyCredentials = {
+  shopDomain: string;
+  accessToken: string;
+  apiVersion: string;
+  tokenCreatedAt: string | null;
+  source: 'supabase' | 'env';
+};
+
 declare const Deno: {
   env: {
     get: (key: string) => string | undefined;
@@ -19,9 +34,12 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
-const shopifyApiVersion = Deno.env.get('SHOPIFY_API_VERSION')?.trim() || '2026-01';
-const shopDomain = normalizeDomain(Deno.env.get('SHOPIFY_SHOP_DOMAIN'));
-const accessToken = Deno.env.get('SHOPIFY_ADMIN_ACCESS_TOKEN')?.trim() || '';
+const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
+const supabaseServiceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
+const credentialsTable = String(Deno.env.get('SHOPIFY_CREDENTIALS_TABLE') || 'indubindu_shopify_credentials').trim();
+const envShopifyApiVersion = Deno.env.get('SHOPIFY_API_VERSION')?.trim() || '2026-01';
+const envShopDomain = normalizeDomain(Deno.env.get('SHOPIFY_SHOP_DOMAIN'));
+const envAccessToken = Deno.env.get('SHOPIFY_ADMIN_ACCESS_TOKEN')?.trim() || '';
 const includeCustomerDetailsByDefault = String(Deno.env.get('SHOPIFY_INCLUDE_CUSTOMER_DETAILS') || '').trim() === '1';
 
 function normalizeDomain(value: string | undefined) {
@@ -41,6 +59,68 @@ function parseBoolean(value: string | null, fallback: boolean) {
   if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
   if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
   return fallback;
+}
+
+function calculateTokenAgeHours(tokenCreatedAt: string | null) {
+  if (!tokenCreatedAt) return null;
+  const stamp = new Date(tokenCreatedAt).getTime();
+  if (!Number.isFinite(stamp)) return null;
+  return Math.max(0, Math.floor((Date.now() - stamp) / (1000 * 60 * 60)));
+}
+
+async function fetchLatestSupabaseCredentials(): Promise<ShopifyCredentialRow | null> {
+  if (!supabaseUrl || !supabaseServiceKey || !credentialsTable) return null;
+
+  const endpoint = `${supabaseUrl}/rest/v1/${encodeURIComponent(credentialsTable)}?select=shop_domain,admin_access_token,api_version,token_created_at,is_active&is_active=eq.true&order=updated_at.desc,id.desc&limit=1`;
+  const response = await fetch(endpoint, {
+    method: 'GET',
+    headers: {
+      apikey: supabaseServiceKey,
+      Authorization: `Bearer ${supabaseServiceKey}`,
+      Accept: 'application/json',
+    },
+  });
+
+  if (!response.ok) {
+    const payload = await response.text().catch(() => '');
+    const error = new Error(`Could not read Shopify credentials from Supabase (${response.status}).`);
+    (error as any).status = response.status;
+    (error as any).details = payload;
+    throw error;
+  }
+
+  const rows = await response.json().catch(() => []);
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return (rows[0] || null) as ShopifyCredentialRow | null;
+}
+
+async function resolveShopifyCredentials(): Promise<ResolvedShopifyCredentials | null> {
+  const row = await fetchLatestSupabaseCredentials().catch(() => null);
+  const tableDomain = normalizeDomain(row?.shop_domain);
+  const tableToken = String(row?.admin_access_token || '').trim();
+  const tableApiVersion = String(row?.api_version || '').trim() || envShopifyApiVersion;
+
+  if (tableDomain && tableToken) {
+    return {
+      shopDomain: tableDomain,
+      accessToken: tableToken,
+      apiVersion: tableApiVersion,
+      tokenCreatedAt: row?.token_created_at ? String(row.token_created_at) : null,
+      source: 'supabase',
+    };
+  }
+
+  if (envShopDomain && envAccessToken) {
+    return {
+      shopDomain: envShopDomain,
+      accessToken: envAccessToken,
+      apiVersion: envShopifyApiVersion,
+      tokenCreatedAt: null,
+      source: 'env',
+    };
+  }
+
+  return null;
 }
 
 function normalizeImageUrl(value: unknown): string | null {
@@ -354,18 +434,18 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
   }
 `;
 
-async function shopifyGraphQL(query: string, variables: Record<string, unknown> = {}) {
-  if (!shopDomain || !accessToken) {
+async function shopifyGraphQL(credentials: ResolvedShopifyCredentials, query: string, variables: Record<string, unknown> = {}) {
+  if (!credentials.shopDomain || !credentials.accessToken) {
     const error = new Error('Missing Shopify configuration. Set SHOPIFY_SHOP_DOMAIN and SHOPIFY_ADMIN_ACCESS_TOKEN.');
     (error as any).code = 'SHOPIFY_CONFIG_MISSING';
     throw error;
   }
 
-  const response = await fetch(`https://${shopDomain}/admin/api/${shopifyApiVersion}/graphql.json`, {
+  const response = await fetch(`https://${credentials.shopDomain}/admin/api/${credentials.apiVersion}/graphql.json`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'X-Shopify-Access-Token': accessToken,
+      'X-Shopify-Access-Token': credentials.accessToken,
     },
     body: JSON.stringify({ query, variables }),
   });
@@ -390,37 +470,65 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, message: 'Method not allowed' }, 405);
   }
 
-  if (!shopDomain || !accessToken) {
+  const credentials = await resolveShopifyCredentials();
+
+  const url = new URL(req.url);
+  const checkMode = parseBoolean(url.searchParams.get('check'), false);
+
+  if (checkMode) {
+    if (!credentials) {
+      return jsonResponse({
+        ok: false,
+        configured: false,
+        message: 'Shopify credentials are missing in Supabase and env.',
+        required: ['shop_domain', 'admin_access_token'],
+        acceptedSources: ['public.indubindu_shopify_credentials (is_active=true latest row)', 'SHOPIFY_SHOP_DOMAIN + SHOPIFY_ADMIN_ACCESS_TOKEN env'],
+      }, 400);
+    }
+
+    return jsonResponse({
+      ok: true,
+      configured: true,
+      credentialSource: credentials.source,
+      shopDomain: credentials.shopDomain,
+      apiVersion: credentials.apiVersion,
+      tokenCreatedAt: credentials.tokenCreatedAt,
+      tokenAgeHours: calculateTokenAgeHours(credentials.tokenCreatedAt),
+      checkedAt: new Date().toISOString(),
+    });
+  }
+
+  if (!credentials) {
     return jsonResponse({
       ok: false,
       message: 'Shopify is not configured.',
-      required: ['SHOPIFY_SHOP_DOMAIN', 'SHOPIFY_ADMIN_ACCESS_TOKEN'],
+      required: ['shop_domain', 'admin_access_token'],
+      acceptedSources: ['public.indubindu_shopify_credentials (is_active=true latest row)', 'SHOPIFY_SHOP_DOMAIN + SHOPIFY_ADMIN_ACCESS_TOKEN env'],
       format: 'JSON via Shopify GraphQL Admin API',
       canFetch: [
         'shop { id name email myshopifyDomain currencyCode primaryDomain { host url } }',
         'products(first: N) { nodes { id title handle vendor productType status tags createdAt updatedAt options variants images } pageInfo }',
         'orders(first: N) { nodes { id name displayFinancialStatus displayFulfillmentStatus createdAt updatedAt totalPriceSet lineItems } pageInfo }',
       ],
-      note: 'Provide the store domain and a valid Admin API access token before retrying.',
+      note: 'Store credentials in Supabase table for shared app/web behavior, or provide env fallback.',
     }, 400);
   }
 
-  const url = new URL(req.url);
   const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 5);
   const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5);
   const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
 
   try {
     const [shopResult, productsResult] = await Promise.all([
-      shopifyGraphQL(SHOP_QUERY),
-      shopifyGraphQL(PRODUCTS_QUERY, { first: productsFirst }),
+      shopifyGraphQL(credentials, SHOP_QUERY),
+      shopifyGraphQL(credentials, PRODUCTS_QUERY, { first: productsFirst }),
     ]);
 
     let ordersResult;
     let restricted = false;
     if (includeCustomerDetails) {
       try {
-        ordersResult = await shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst });
+        ordersResult = await shopifyGraphQL(credentials, ORDERS_QUERY, { first: ordersFirst });
       } catch (error) {
         const details = (error as any)?.details || [];
         const accessDenied = Array.isArray(details)
@@ -430,17 +538,20 @@ Deno.serve(async (req: Request) => {
         }
 
         restricted = true;
-        ordersResult = await shopifyGraphQL(ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+        ordersResult = await shopifyGraphQL(credentials, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
       }
     } else {
       restricted = true;
-      ordersResult = await shopifyGraphQL(ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+      ordersResult = await shopifyGraphQL(credentials, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
     }
 
     return jsonResponse({
       ok: true,
       format: 'json',
       source: 'shopify-admin-graphql',
+      credentialSource: credentials.source,
+      tokenCreatedAt: credentials.tokenCreatedAt,
+      tokenAgeHours: calculateTokenAgeHours(credentials.tokenCreatedAt),
       shop: mapShopifyShop(shopResult.data.shop),
       products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
       orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),

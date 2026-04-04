@@ -91,8 +91,10 @@ type ItemRow = {
   id: string;
   orderId: string;
   productName: string;
+  productImage?: string;
   sku: string;
   size: string;
+  quantity: number;
   barcode: string;
   currentStage: string;
   assignedWorkerId?: number;
@@ -100,6 +102,7 @@ type ItemRow = {
   itemNotes?: string;
   priority?: string;
   inventoryUsed?: boolean;
+  inventoryQuantityUsed?: number;
   inventorySource?: string;
   qcDecision?: QcDecision;
   stageTimeline?: StageTimelineEntry[];
@@ -153,7 +156,7 @@ type CustomerHistory = {
   previousProducts: string[];
 };
 
-type ViewTab = 'workbench' | 'review' | 'inventory' | 'team' | 'reports';
+type ViewTab = 'workbench' | 'review' | 'inventory' | 'team' | 'reports' | 'codes';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -170,6 +173,13 @@ type FabricRuleForm = {
   skuPrefix: string;
   productName: string;
   amountPerUnit: string;
+};
+
+type CodeRow = {
+  id: string;
+  label: string;
+  value: string;
+  orderNumber: string;
 };
 
 const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
@@ -257,6 +267,8 @@ export default function DashboardPage() {
     amountPerUnit: '',
   });
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
+  const [codeMode, setCodeMode] = useState<'barcode' | 'qr'>('barcode');
+  const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
 
   const isAdminView = currentUser?.interface === 'admin';
   const isShopifyReadOnly = false;
@@ -534,10 +546,45 @@ export default function DashboardPage() {
       const candidate = payload.readyInventory.find(
         (inv) => inv.sku === item.sku && inv.size === item.size && inv.quantity > 0
       );
+
+      let inventoryId: string | undefined;
+      let inventoryQuantityUsed: number | undefined;
+
+      if (useInventory) {
+        if (!candidate) {
+          throw new Error('No ready inventory found for this SKU/size.');
+        }
+
+        const totalQty = Math.max(1, Math.floor(Number(item.quantity || 1)));
+        const availableQty = Math.max(0, Math.floor(Number(candidate.quantity || 0)));
+        const maxQty = Math.min(totalQty, availableQty);
+        if (maxQty <= 0) {
+          throw new Error('Selected ready inventory has no available quantity.');
+        }
+
+        inventoryId = candidate.id;
+        if (maxQty === 1 && totalQty === 1) {
+          inventoryQuantityUsed = 1;
+        } else {
+          const input = window.prompt(
+            `Enter quantity to route from inventory (max ${maxQty}, item qty ${totalQty})`,
+            String(maxQty)
+          );
+          if (input === null) return;
+
+          const parsed = Math.floor(Number(input));
+          if (!Number.isFinite(parsed) || parsed < 1) {
+            throw new Error('Please enter a valid quantity greater than 0.');
+          }
+          inventoryQuantityUsed = Math.min(parsed, maxQty);
+        }
+      }
+
       await apiPatch(`/api/items/${item.id}`, {
         action: 'inventory-decision',
         useInventory,
-        inventoryId: candidate?.id,
+        inventoryId,
+        inventoryQuantityUsed,
       });
       await loadDashboard();
       if (activeOrder) setActiveOrderId(activeOrder.id);
@@ -668,6 +715,118 @@ export default function DashboardPage() {
       stageCounts,
     };
   }, [payload]);
+
+  const codeRows = useMemo<CodeRow[]>(() => {
+    if (!payload) return [];
+    const rows = payload.allOrders.flatMap((order) =>
+      order.items
+        .filter((item) => String(item.barcode || '').trim())
+        .map((item) => ({
+          id: item.id,
+          label: item.productName,
+          value: String(item.barcode || '').trim(),
+          orderNumber: order.orderNumber,
+        }))
+    );
+
+    const unique = new Map<string, CodeRow>();
+    rows.forEach((row) => {
+      const key = `${row.value}::${row.id}`;
+      if (!unique.has(key)) unique.set(key, row);
+    });
+    return Array.from(unique.values());
+  }, [payload]);
+
+  const selectedCodeRows = useMemo(() => codeRows.filter((row) => selectedCodes[row.id]), [codeRows, selectedCodes]);
+
+  const toggleCode = (id: string) => {
+    setSelectedCodes((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleAllCodes = () => {
+    if (!codeRows.length) return;
+    const areAllSelected = codeRows.every((row) => selectedCodes[row.id]);
+    if (areAllSelected) {
+      setSelectedCodes({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    codeRows.forEach((row) => {
+      next[row.id] = true;
+    });
+    setSelectedCodes(next);
+  };
+
+  const exportCodesPdf = () => {
+    const rows = selectedCodeRows.length ? selectedCodeRows : codeRows;
+    if (!rows.length) {
+      setError('No barcodes available to export.');
+      return;
+    }
+
+    const escapedRows = rows
+      .map((row) => ({
+        ...row,
+        safeLabel: row.label.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)),
+        safeValue: row.value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)),
+        safeOrder: row.orderNumber.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)),
+      }))
+      .map((row, index) => `
+        <div class="code-card">
+          <div class="code-art" id="code-${index}" data-value="${row.safeValue}"></div>
+          <div class="code-label">${row.safeLabel}</div>
+          <div class="code-meta">${row.safeOrder}</div>
+          <div class="code-value">${row.safeValue}</div>
+        </div>
+      `)
+      .join('');
+
+    const win = window.open('', '_blank', 'noopener,noreferrer,width=1200,height=900');
+    if (!win) {
+      setError('Popup blocked. Allow popups to export PDF.');
+      return;
+    }
+
+    win.document.write(`<!doctype html>
+      <html>
+      <head>
+        <title>InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}</title>
+        <meta charset="utf-8" />
+        <style>
+          body { font-family: Arial, sans-serif; margin: 20px; }
+          .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+          .code-card { border: 1px solid #d8d8d8; border-radius: 10px; padding: 12px; page-break-inside: avoid; }
+          .code-art { height: 150px; display: grid; place-items: center; background: #fff; }
+          .code-label { font-weight: 700; margin-top: 8px; font-size: 13px; }
+          .code-meta, .code-value { font-size: 11px; color: #555; margin-top: 4px; word-break: break-all; }
+        </style>
+      </head>
+      <body>
+        <h2>InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}</h2>
+        <div class="grid">${escapedRows}</div>
+        <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+        <script>
+          (function(){
+            var mode = '${codeMode}';
+            var nodes = document.querySelectorAll('.code-art');
+            nodes.forEach(function(node){
+              var value = node.getAttribute('data-value') || '';
+              if (mode === 'barcode') {
+                var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                node.appendChild(svg);
+                JsBarcode(svg, value, { format: 'CODE128', displayValue: false, margin: 0, width: 1.6, height: 78 });
+              } else {
+                new QRCode(node, { text: value, width: 132, height: 132, correctLevel: QRCode.CorrectLevel.H });
+              }
+            });
+            setTimeout(function(){ window.print(); }, 500);
+          })();
+        </script>
+      </body>
+      </html>`);
+    win.document.close();
+  };
 
   const formatTimelineEntry = useCallback((entry: StageTimelineEntry) => {
     const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : '';
@@ -1132,6 +1291,7 @@ export default function DashboardPage() {
         <button className={viewTab === 'review' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('review')}>Inventory Queue {reviewCount > 0 ? `(${reviewCount})` : ''}</button>
         <button className={viewTab === 'inventory' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
         <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
+        <button className={viewTab === 'codes' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('codes')}>Codes</button>
         <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
       </section>
 
@@ -1287,12 +1447,18 @@ export default function DashboardPage() {
               <div className="items-grid">
                 {activeOrder.items.map((item) => (
                   <article key={item.id} className={focusedItemId === item.id ? 'item-card highlighted' : 'item-card'}>
+                    {item.productImage ? (
+                      <a className="item-image-wrap" href={item.productImage} target="_blank" rel="noreferrer" aria-label={`Open ${item.productName} image in a new tab`}>
+                        <img src={item.productImage} alt={item.productName} className="item-image" loading="lazy" />
+                        <span className="item-image-hint">Open full image</span>
+                      </a>
+                    ) : null}
                     <div className="item-topline">
                       <strong>{item.productName}</strong>
                       <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
                     </div>
-                    <p className="item-meta">SKU {item.sku} • Size {item.size} • Barcode {item.barcode}</p>
-                    <p className="item-meta">Worker {item.assignedWorkerName || 'Unassigned'} • Inventory {item.inventoryUsed ? `Used (${item.inventorySource || 'n/a'})` : 'Not used'}</p>
+                    <p className="item-meta">SKU {item.sku} • Size {item.size} • Qty {item.quantity} • Barcode {item.barcode}</p>
+                    <p className="item-meta">Worker {item.assignedWorkerName || 'Unassigned'} • Inventory {item.inventoryUsed ? `Used${item.inventoryQuantityUsed ? ` (${item.inventoryQuantityUsed})` : ''} (${item.inventorySource || 'n/a'})` : 'Not used'}</p>
 
                     <div className="item-history">
                       <strong>Product Status History</strong>
@@ -1456,9 +1622,10 @@ export default function DashboardPage() {
                   <strong>{item.reviewOrderNumber}</strong>
                   <span className={`status-pill status-${item.reviewStatus}`}>{item.reviewPaymentType.toUpperCase()}</span>
                 </div>
+                {item.productImage ? <img src={item.productImage} alt={item.productName} className="review-thumb" loading="lazy" /> : null}
                 <p>{item.reviewCustomer}</p>
-                <p>{item.productName} • {item.sku} • {item.currentStage}</p>
-                <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? 'In Inventory' : 'Not In Inventory') : 'Pending'}</p>
+                <p>{item.productName} • {item.sku} • Qty {item.quantity} • {item.currentStage}</p>
+                <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? `In Inventory${item.inventoryQuantityUsed ? ` (${item.inventoryQuantityUsed})` : ''}` : 'Not In Inventory') : 'Pending'}</p>
                 <div className="action-row">
                   <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, true); }} disabled={saving || isShopifyReadOnly}>In Inventory</button>
                   <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, false); }} disabled={saving || isShopifyReadOnly}>Not In Inventory</button>
@@ -1643,6 +1810,34 @@ export default function DashboardPage() {
               ))}
             </div>
           </article>
+        </section>
+      ) : null}
+
+      {viewTab === 'codes' ? (
+        <section className="panel codes-panel">
+          <div className="codes-topbar">
+            <h3>QR / Barcode Export</h3>
+            <div className="action-row">
+              <select value={codeMode} onChange={(event) => setCodeMode(event.target.value as 'barcode' | 'qr')}>
+                <option value="barcode">Barcode (CODE128)</option>
+                <option value="qr">QR</option>
+              </select>
+              <button className="ghost-btn" onClick={toggleAllCodes}>{codeRows.every((row) => selectedCodes[row.id]) ? 'Clear All' : 'Select All'}</button>
+              <button className="solid-btn" onClick={exportCodesPdf}>Export PDF ({selectedCodeRows.length || codeRows.length})</button>
+            </div>
+          </div>
+          <div className="codes-grid">
+            {codeRows.map((row) => (
+              <label key={row.id} className={selectedCodes[row.id] ? 'code-row selected' : 'code-row'}>
+                <input type="checkbox" checked={!!selectedCodes[row.id]} onChange={() => toggleCode(row.id)} />
+                <div>
+                  <strong>{row.label}</strong>
+                  <p>{row.orderNumber}</p>
+                  <p>{row.value}</p>
+                </div>
+              </label>
+            ))}
+          </div>
         </section>
       ) : null}
 

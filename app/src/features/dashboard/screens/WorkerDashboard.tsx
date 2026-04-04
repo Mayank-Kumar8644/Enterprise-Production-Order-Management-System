@@ -12,6 +12,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, Worker } from '../../../types';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
+import { getPrimaryItemImage } from '../../../utils/itemMedia';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -123,6 +124,7 @@ export const WorkerDashboard = () => {
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
     const isAssigned = item.assignedWorkerId === user?.id;
+    const primaryImage = getPrimaryItemImage(item);
     return (
       <TouchableOpacity
         style={[s.card, isAssigned && s.cardAssigned]}
@@ -131,8 +133,8 @@ export const WorkerDashboard = () => {
       >
         <PriorityBar priority={item.priority} />
         <View style={s.cardInner}>
-          {item.productImage ? (
-            <Image source={{ uri: item.productImage }} style={s.thumb} resizeMode="cover" />
+          {primaryImage ? (
+            <Image source={{ uri: primaryImage }} style={s.thumb} resizeMode="cover" />
           ) : (
             <View style={[s.thumb, s.thumbEmpty]}>
               <Text style={s.thumbEmptyText}>No image</Text>

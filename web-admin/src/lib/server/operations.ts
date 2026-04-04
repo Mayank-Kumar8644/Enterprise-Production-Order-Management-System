@@ -131,6 +131,46 @@ const inferOrderStatusFromItems = (items: OrderItem[]): OrderStatus => {
   return 'inManufacturing';
 };
 
+const coercePositiveInteger = (value: unknown, fallback: number) => {
+  const next = Math.floor(Number(value));
+  if (Number.isFinite(next) && next > 0) return next;
+  return Math.max(1, Math.floor(Number(fallback) || 1));
+};
+
+const pushStageTimeline = (item: OrderItem, stage: string) => {
+  if (!Array.isArray(item.stageTimeline)) item.stageTimeline = [];
+  const last = item.stageTimeline[item.stageTimeline.length - 1];
+  if (last?.stage === stage && !last.completedAt) return;
+
+  item.stageTimeline.push({
+    stage: stage as any,
+    startedAt: new Date().toISOString(),
+    workerId: item.assignedWorkerId,
+    workerName: item.assignedWorkerName,
+  });
+};
+
+const generateSplitItemId = (state: AppState, baseId: string) => {
+  let index = 1;
+  let candidate = `${baseId}-S${index}`;
+  while (state.items.some((entry) => entry.id === candidate)) {
+    index += 1;
+    candidate = `${baseId}-S${index}`;
+  }
+  return candidate;
+};
+
+const generateSplitBarcode = (state: AppState, baseBarcode: string, fallback: string) => {
+  const root = String(baseBarcode || fallback || 'ITEM').trim();
+  let index = 1;
+  let candidate = `${root}-S${index}`;
+  while (state.items.some((entry) => entry.barcode === candidate)) {
+    index += 1;
+    candidate = `${root}-S${index}`;
+  }
+  return candidate;
+};
+
 export function syncOrderState(state: AppState, orderId: string) {
   const order = state.orders.find((entry) => entry.id === orderId);
   if (!order) return;
@@ -332,20 +372,77 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   if (action === 'inventory-decision') {
-    item.inventoryUsed = !!payload.useInventory;
-    if (item.inventoryUsed) {
-      const inventoryId = String(payload.inventoryId || '').trim();
-      const inventoryItem = state.inventory.find((entry) => entry.id === inventoryId);
-      if (inventoryItem && inventoryItem.quantity > 0) {
-        inventoryItem.quantity -= 1;
-        item.inventorySource = inventoryItem.source;
-      }
-      item.currentStage = 'readyForQc';
-      item.workflowStatus = 'readyForQc';
-    } else {
+    const useInventory = !!payload.useInventory;
+    const totalQuantity = Math.max(1, Math.floor(Number(item.quantity || 1)));
+
+    if (!useInventory) {
+      item.inventoryUsed = false;
+      item.inventoryQuantityUsed = 0;
       item.inventorySource = undefined;
       item.currentStage = 'readyForCutting';
       item.workflowStatus = 'readyForCutting';
+      pushStageTimeline(item, 'readyForCutting');
+    } else {
+      const inventoryId = String(payload.inventoryId || '').trim();
+      const preferredInventory = inventoryId
+        ? state.inventory.find((entry) => entry.id === inventoryId)
+        : undefined;
+      const fallbackInventory = state.inventory.find(
+        (entry) => entry.sku === item.sku && entry.size === item.size && Number(entry.quantity || 0) > 0
+      );
+      const inventoryItem = preferredInventory && Number(preferredInventory.quantity || 0) > 0
+        ? preferredInventory
+        : fallbackInventory;
+
+      if (!inventoryItem || Number(inventoryItem.quantity || 0) <= 0) {
+        throw new Error('No matching ready inventory is available for this SKU/size.');
+      }
+
+      const availableQuantity = Math.max(0, Math.floor(Number(inventoryItem.quantity || 0)));
+      const requestedQuantity = coercePositiveInteger(payload.inventoryQuantityUsed ?? payload.quantityUsed, totalQuantity);
+      const usedQuantity = Math.min(totalQuantity, availableQuantity, requestedQuantity);
+
+      if (usedQuantity <= 0) {
+        throw new Error('Requested inventory quantity is not available.');
+      }
+
+      const original = {
+        ...item,
+        stageTimeline: Array.isArray(item.stageTimeline) ? [...item.stageTimeline] : [],
+      };
+
+      inventoryItem.quantity = Math.max(0, availableQuantity - usedQuantity);
+
+      item.quantity = usedQuantity;
+      item.inventoryUsed = true;
+      item.inventoryQuantityUsed = usedQuantity;
+      item.inventorySource = inventoryItem.source;
+      item.currentStage = 'readyForQc';
+      item.workflowStatus = 'readyForQc';
+      pushStageTimeline(item, 'readyForQc');
+
+      const remainingQuantity = totalQuantity - usedQuantity;
+      if (remainingQuantity > 0) {
+        const splitId = generateSplitItemId(state, original.id);
+        const splitItem: OrderItem = {
+          ...original,
+          id: splitId,
+          barcode: generateSplitBarcode(state, original.barcode, splitId),
+          quantity: remainingQuantity,
+          inventoryUsed: false,
+          inventoryQuantityUsed: 0,
+          inventorySource: undefined,
+          assignedWorkerId: undefined,
+          assignedWorkerName: undefined,
+          qcDecision: undefined,
+          currentStage: 'readyForCutting',
+          workflowStatus: 'readyForCutting',
+          stageTimeline: [...original.stageTimeline],
+        };
+
+        pushStageTimeline(splitItem, 'readyForCutting');
+        state.items.push(splitItem);
+      }
     }
   }
 

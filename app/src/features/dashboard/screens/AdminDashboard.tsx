@@ -13,7 +13,7 @@ import type { FactoryStats, Order, Worker, InventoryMatch, ManufacturingItem, Us
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemsMedia, prefetchOrdersMedia } from '../../../utils/imageCache';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
-import { useDataModeStore } from '../../../store/useDataModeStore';
+import { getDataMode, useDataModeStore } from '../../../store/useDataModeStore';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as XLSX from 'xlsx';
@@ -122,9 +122,20 @@ export const AdminDashboard = () => {
         apiClient.get('/fabric/config').catch(() => ({ data: [] })),
         apiClient.get('/notifications').catch(() => ({ data: [] })),
       ]);
+      const activeMode = getDataMode();
+      const fetchedOrders = sortOrders(oRes.data || []);
+      const modeOrders = activeMode === 'shopify'
+        ? fetchedOrders.filter((order) => String(order.shippingMethod || '').toLowerCase().includes('shopify'))
+        : fetchedOrders;
+      const modeOrderIds = new Set(modeOrders.map((order) => order.id));
+      const fetchedItems = sortItems(itRes.data || []);
+      const modeItems = activeMode === 'shopify'
+        ? fetchedItems.filter((item) => modeOrderIds.has(String(item.orderId || '')))
+        : fetchedItems;
+
       setStats(sRes.data);
-      setOrders(sortOrders(oRes.data || []));
-      setItems(sortItems(itRes.data || []));
+      setOrders(modeOrders);
+      setItems(modeItems);
       setWorkers(wRes.data || []);
       setInventory(iRes.data || []);
       setFabricInventory(fRes.data || []);

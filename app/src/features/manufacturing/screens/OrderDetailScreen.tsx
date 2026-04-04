@@ -11,6 +11,7 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS } from '../../../theme';
 import type { Order, ManufacturingItem, InventoryMatch, StageTimestamp } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
+import { getPrimaryItemImage } from '../../../utils/itemMedia';
 
 const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
 
@@ -19,6 +20,23 @@ const formatTimeline = (entry: StageTimestamp) => {
   const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : null;
   if (started && completed) return `${started} to ${completed}`;
   return completed || started || 'Time unavailable';
+};
+
+const normalizeOrderLookupToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/\s+/g, '');
+
+const resolveOrderFromList = (orders: Order[], lookup: string) => {
+  const token = normalizeOrderLookupToken(lookup);
+  if (!token) return null;
+
+  const stripped = token.replace(/^#/, '');
+  const idCandidates = new Set([token, stripped, stripped.startsWith('O-') ? stripped : `O-${stripped}`].filter(Boolean));
+  const numberCandidates = new Set([token.replace(/^O-/, ''), stripped.replace(/^O-/, ''), stripped].filter(Boolean));
+
+  return orders.find((order) => {
+    const orderId = normalizeOrderLookupToken(order.id);
+    const orderNumber = normalizeOrderLookupToken(order.orderNumber).replace(/^#/, '');
+    return idCandidates.has(orderId) || numberCandidates.has(orderNumber);
+  }) || null;
 };
 
 const getTimelineRows = (item: ManufacturingItem) => {
@@ -59,10 +77,23 @@ export const OrderDetailScreen = () => {
     }
 
     try {
-      const res = await apiClient.get<Order>(`/orders/${orderId}`);
-      setOrder(res.data);
-      void prefetchItemsMedia(res.data.items || []);
-      const inventoryEntries = await Promise.all((res.data.items || []).map(async (item) => {
+      let nextOrder: Order | null = null;
+
+      try {
+        const res = await apiClient.get<Order>(`/orders/${orderId}`);
+        nextOrder = res.data;
+      } catch {
+        const ordersRes = await apiClient.get<Order[]>('/orders').catch(() => ({ data: [] as Order[] }));
+        nextOrder = resolveOrderFromList(ordersRes.data || [], orderId);
+      }
+
+      if (!nextOrder) {
+        throw new Error('Order not found');
+      }
+
+      setOrder(nextOrder);
+      void prefetchItemsMedia(nextOrder.items || []);
+      const inventoryEntries = await Promise.all((nextOrder.items || []).map(async (item) => {
         const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
         return [item.id, invRes.data || []] as const;
       }));
@@ -284,7 +315,9 @@ export const OrderDetailScreen = () => {
           <Text style={s.sectionTitle}>Garments ({order.items?.length || 0})</Text>
         </View>
 
-        {order.items?.map((item: ManufacturingItem) => (
+        {order.items?.map((item: ManufacturingItem) => {
+          const primaryImage = getPrimaryItemImage(item);
+          return (
           <View key={item.id} style={s.itemRow}>
             <TouchableOpacity
               style={s.itemMain}
@@ -292,8 +325,8 @@ export const OrderDetailScreen = () => {
               activeOpacity={0.8}
             >
               <View style={s.itemThumbWrapper}>
-                {item.productImage ? (
-                  <Image source={{ uri: item.productImage }} style={s.itemThumb} />
+                {primaryImage ? (
+                  <Image source={{ uri: primaryImage }} style={s.itemThumb} />
                 ) : (
                   <View style={[s.itemThumb, s.itemThumbEmpty]} />
                 )}
@@ -335,7 +368,8 @@ export const OrderDetailScreen = () => {
               </View>
             )}
           </View>
-        ))}
+          );
+        })}
 
         <View style={{ height: 40 }} />
       </ScrollView>

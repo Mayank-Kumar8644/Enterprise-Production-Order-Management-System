@@ -109,6 +109,7 @@ export type OrderItem = {
   assignedWorkerId?: number;
   assignedWorkerName?: string;
   inventoryUsed?: boolean;
+  inventoryQuantityUsed?: number;
   inventorySource?: InventorySource;
   itemNotes?: string;
   customer?: string;
