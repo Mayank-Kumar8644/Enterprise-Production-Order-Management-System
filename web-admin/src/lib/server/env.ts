@@ -83,6 +83,12 @@ export const SHOPIFY_PREVIEW_URL = String(
   || (SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/shopify-preview` : '')
 ).trim();
 
+export const SHOPIFY_SHOP_DOMAIN = String(process.env.SHOPIFY_SHOP_DOMAIN || '').trim();
+
+export const SHOPIFY_ADMIN_ACCESS_TOKEN = String(process.env.SHOPIFY_ADMIN_ACCESS_TOKEN || '').trim();
+
+export const SHOPIFY_API_VERSION = String(process.env.SHOPIFY_API_VERSION || '2026-01').trim();
+
 export const SHOPIFY_SYNC_FROM_PREVIEW = toBool(
   process.env.SHOPIFY_SYNC_FROM_PREVIEW,
   true

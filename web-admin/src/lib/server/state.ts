@@ -1,6 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   FACTORY_STATE_ID,
+  SHOPIFY_ADMIN_ACCESS_TOKEN,
+  SHOPIFY_API_VERSION,
   SHOPIFY_EXCLUDE_TERMINAL_ORDERS,
   SHOPIFY_CACHE_STATE_ID,
   SHOPIFY_INCLUDE_CUSTOMER_DETAILS,
@@ -8,6 +10,7 @@ import {
   SHOPIFY_PREVIEW_ORDERS_FIRST,
   SHOPIFY_PREVIEW_PRODUCTS_FIRST,
   SHOPIFY_PREVIEW_URL,
+  SHOPIFY_SHOP_DOMAIN,
   SHOPIFY_SYNC_FROM_PREVIEW,
   SHOPIFY_SYNC_INTERVAL_MS,
   SUPABASE_ANON_KEY,
@@ -264,22 +267,6 @@ const buildShopifyShellState = (factoryState: AppState): AppState => normalizeSt
   otps: {},
 });
 
-const normalizeToken = (value: unknown) => String(value || '').trim().toUpperCase();
-
-const normalizeOrderIdCandidate = (value: unknown) => {
-  const token = normalizeToken(value);
-  if (!token) return '';
-  if (/^O-\d+$/.test(token)) return token;
-  if (/^#\d+$/.test(token)) return `O-${token.slice(1)}`;
-  if (/^\d+$/.test(token)) return `O-${token}`;
-  return token;
-};
-
-const normalizeOrderNumberCandidate = (value: unknown) => {
-  const token = normalizeToken(value).replace(/^#/, '');
-  return token;
-};
-
 const formatAddress = (...parts: Array<string | null | undefined>) => {
   return parts
     .map((part) => String(part || '').trim())
@@ -321,33 +308,6 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   return 'confirmed';
 };
 
-const findFactoryOrderPatch = (factoryState: AppState, shopifyOrderId: string, shopifyOrderNumber: string) => {
-  const idCandidates = new Set<string>([
-    normalizeOrderIdCandidate(shopifyOrderId),
-    normalizeOrderIdCandidate(shopifyOrderNumber),
-  ].filter(Boolean));
-
-  const numberCandidates = new Set<string>([
-    normalizeOrderNumberCandidate(shopifyOrderId),
-    normalizeOrderNumberCandidate(shopifyOrderNumber),
-  ].filter(Boolean));
-
-  const matchedOrder = factoryState.orders.find((order) => {
-    const orderId = normalizeOrderIdCandidate(order.id);
-    const orderNumber = normalizeOrderNumberCandidate(order.orderNumber);
-    return idCandidates.has(orderId) || numberCandidates.has(orderNumber);
-  });
-
-  if (!matchedOrder) return null;
-  return {
-    customer: String(matchedOrder.customer || '').trim() || undefined,
-    customerEmail: String(matchedOrder.customerEmail || '').trim().toLowerCase() || undefined,
-    phone: String(matchedOrder.phone || '').trim() || undefined,
-    address: String(matchedOrder.address || '').trim() || undefined,
-    pincode: String(matchedOrder.pincode || '').trim() || undefined,
-  };
-};
-
 const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): AppState => {
   const products = Array.isArray(previewPayload?.products) ? previewPayload.products : [];
   const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
@@ -384,29 +344,24 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
     if (createdAt < cutoffKey) return;
     if (SHOPIFY_EXCLUDE_TERMINAL_ORDERS && TERMINAL_ORDER_STATUSES.has(status)) return;
 
-    const patch = findFactoryOrderPatch(factoryState, orderId, orderNumber);
-
-    const customerName = patch?.customer
-      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-        ? String(
-          order?.customer?.displayName
-          || order?.customer?.name
-          || order?.shippingAddress?.name
-          || order?.billingAddress?.name
-          || ''
-        ).trim()
-        : '')
+    const customerName = (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+      ? String(
+        order?.customer?.displayName
+        || order?.customer?.name
+        || order?.shippingAddress?.name
+        || order?.billingAddress?.name
+        || ''
+      ).trim()
+      : '')
       || `Shopify Order ${orderIndex + 1}`;
 
-    const customerEmail = patch?.customerEmail
-      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-        ? String(order?.customer?.email || order?.email || '').trim().toLowerCase() || undefined
-        : undefined);
+    const customerEmail = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+      ? String(order?.customer?.email || order?.email || '').trim().toLowerCase() || undefined
+      : undefined;
 
-    const customerPhone = patch?.phone
-      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-        ? String(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone || '').trim() || undefined
-        : undefined);
+    const customerPhone = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+      ? String(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone || '').trim() || undefined
+      : undefined;
 
     const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
 
@@ -462,22 +417,20 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
       }
     });
 
-    const address = patch?.address
-      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-        ? formatAddress(
-          order?.shippingAddress?.address1,
-          order?.shippingAddress?.address2,
-          order?.shippingAddress?.city,
-          order?.shippingAddress?.province,
-          order?.shippingAddress?.zip,
-          order?.shippingAddress?.country,
-        )
-        : '');
+    const address = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+      ? formatAddress(
+        order?.shippingAddress?.address1,
+        order?.shippingAddress?.address2,
+        order?.shippingAddress?.city,
+        order?.shippingAddress?.province,
+        order?.shippingAddress?.zip,
+        order?.shippingAddress?.country,
+      )
+      : '';
 
-    const pincode = patch?.pincode
-      || (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-        ? String(order?.shippingAddress?.zip || '').trim()
-        : '');
+    const pincode = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+      ? String(order?.shippingAddress?.zip || '').trim()
+      : '';
 
     shopifyOrders.push({
       id: orderId,
@@ -514,8 +467,249 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
   }));
 };
 
+const normalizeShopDomain = (value: string) => value.replace(/^https?:\/\//, '').replace(/\/+$/, '');
+
+const normalizeImageUrl = (value: unknown) => {
+  const token = String(value || '').trim();
+  if (!token) return undefined;
+  return /^https?:\/\//i.test(token) ? token : undefined;
+};
+
+const SHOPIFY_DIRECT_SHOP_QUERY = `#graphql
+  query InduBinduShopifySyncShop {
+    shop {
+      id
+      name
+      email
+      myshopifyDomain
+      currencyCode
+    }
+  }
+`;
+
+const SHOPIFY_DIRECT_PRODUCTS_QUERY = `#graphql
+  query InduBinduShopifySyncProducts($first: Int!) {
+    products(first: $first, sortKey: UPDATED_AT, reverse: true) {
+      nodes {
+        id
+        title
+        handle
+        vendor
+        productType
+        status
+        tags
+        createdAt
+        updatedAt
+        variants(first: 5) {
+          nodes {
+            id
+            title
+            sku
+            barcode
+            price
+            inventoryQuantity
+            availableForSale
+          }
+        }
+      }
+    }
+  }
+`;
+
+const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
+  query InduBinduShopifySyncOrders($first: Int!) {
+    orders(first: $first, sortKey: PROCESSED_AT, reverse: true) {
+      nodes {
+        id
+        name
+        email
+        phone
+        note
+        displayFinancialStatus
+        displayFulfillmentStatus
+        cancelledAt
+        createdAt
+        updatedAt
+        totalPriceSet {
+          shopMoney {
+            amount
+            currencyCode
+          }
+        }
+        customer {
+          id
+          displayName
+          email
+          phone
+        }
+        shippingAddress {
+          name
+          address1
+          address2
+          city
+          province
+          zip
+          country
+          phone
+        }
+        billingAddress {
+          name
+          phone
+          address1
+          address2
+          city
+          province
+          zip
+          country
+        }
+        lineItems(first: 50) {
+          nodes {
+            title
+            quantity
+            sku
+            variantTitle
+            customAttributes {
+              key
+              value
+            }
+            variant {
+              id
+              image {
+                url
+              }
+              product {
+                featuredImage {
+                  url
+                }
+                images(first: 1) {
+                  nodes {
+                    url
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
+  if (!SHOPIFY_SHOP_DOMAIN || !SHOPIFY_ADMIN_ACCESS_TOKEN) return null;
+
+  const domain = normalizeShopDomain(SHOPIFY_SHOP_DOMAIN);
+  const endpoint = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
+
+  const runQuery = async (query: string, variables: Record<string, unknown> = {}) => {
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Access-Token': SHOPIFY_ADMIN_ACCESS_TOKEN,
+      },
+      body: JSON.stringify({ query, variables }),
+      cache: 'no-store',
+    });
+
+    const payload = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new Error(`Shopify request failed (${response.status}).`);
+    }
+    if (!payload || payload.errors) {
+      const message = Array.isArray(payload?.errors)
+        ? payload.errors.map((entry: any) => String(entry?.message || 'GraphQL error')).join(' | ')
+        : 'Shopify GraphQL error.';
+      throw new Error(message);
+    }
+    return payload.data;
+  };
+
+  const [shopData, productsData, ordersData] = await Promise.all([
+    runQuery(SHOPIFY_DIRECT_SHOP_QUERY),
+    runQuery(SHOPIFY_DIRECT_PRODUCTS_QUERY, { first: SHOPIFY_PREVIEW_PRODUCTS_FIRST }),
+    runQuery(SHOPIFY_DIRECT_ORDERS_QUERY, { first: SHOPIFY_PREVIEW_ORDERS_FIRST }),
+  ]);
+
+  const products = (productsData?.products?.nodes || []).map((product: any) => ({
+    id: product.id,
+    title: product.title,
+    handle: product.handle,
+    vendor: product.vendor,
+    productType: product.productType,
+    status: product.status,
+    tags: product.tags || [],
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
+    variants: (product.variants?.nodes || []).map((variant: any) => ({
+      id: variant.id,
+      title: variant.title,
+      sku: variant.sku,
+      barcode: variant.barcode,
+      price: variant.price,
+      inventoryQuantity: variant.inventoryQuantity,
+      availableForSale: variant.availableForSale,
+    })),
+  }));
+
+  const orders = (ordersData?.orders?.nodes || []).map((order: any) => ({
+    id: order.id,
+    name: order.name,
+    email: order.email,
+    phone: order.phone,
+    note: order.note,
+    financialStatus: order.displayFinancialStatus,
+    fulfillmentStatus: order.displayFulfillmentStatus,
+    cancelledAt: order.cancelledAt || null,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    totalPriceSet: order.totalPriceSet || null,
+    customer: order.customer ? {
+      id: order.customer.id,
+      displayName: order.customer.displayName,
+      email: order.customer.email,
+      phone: order.customer.phone,
+    } : null,
+    shippingAddress: order.shippingAddress || null,
+    billingAddress: order.billingAddress || null,
+    lineItems: (order.lineItems?.nodes || []).map((item: any) => ({
+      title: item.title,
+      quantity: item.quantity,
+      sku: item.sku,
+      variantTitle: item.variantTitle,
+      variantId: item?.variant?.id || undefined,
+      imageUrl: normalizeImageUrl(
+        item?.variant?.image?.url
+        || item?.variant?.product?.featuredImage?.url
+        || item?.variant?.product?.images?.nodes?.[0]?.url
+      ),
+      customAttributes: Array.isArray(item.customAttributes)
+        ? item.customAttributes.map((attribute: any) => ({
+          key: String(attribute?.key || '').trim(),
+          value: String(attribute?.value || '').trim(),
+        })).filter((attribute: any) => attribute.key || attribute.value)
+        : [],
+    })),
+  }));
+
+  return {
+    ok: true,
+    source: 'shopify-admin-direct',
+    shop: shopData?.shop || null,
+    products,
+    orders,
+    cachedAt: new Date().toISOString(),
+  };
+};
+
 const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
-  if (!SHOPIFY_SYNC_FROM_PREVIEW || !SHOPIFY_PREVIEW_URL) return null;
+  if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
+
+  if (SHOPIFY_SHOP_DOMAIN && SHOPIFY_ADMIN_ACCESS_TOKEN) {
+    return fetchDirectShopifyPreviewPayload();
+  }
+
+  if (!SHOPIFY_PREVIEW_URL) return null;
   try {
     const url = new URL(SHOPIFY_PREVIEW_URL);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
