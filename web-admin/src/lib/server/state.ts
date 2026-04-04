@@ -299,6 +299,15 @@ const unwrapStoredStatePayload = (raw: any) => {
   return raw;
 };
 
+const isEffectivelyEmptyState = (state: AppState) => {
+  return state.users.length === 0
+    && state.inventory.length === 0
+    && state.fabricInventory.length === 0
+    && state.productFabricRules.length === 0
+    && state.items.length === 0
+    && state.orders.length === 0;
+};
+
 const formatAddress = (...parts: Array<string | null | undefined>) => {
   return parts
     .map((part) => String(part || '').trim())
@@ -909,6 +918,26 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       && (storedPayload as any).items.some((item: any) => item?.assignedWorkerId && !shouldKeepAssignmentForStage(item?.currentStage || item?.workflowStatus));
     if (payloadHasStaleAssignments) {
       const supabaseClient = requireSupabaseClient();
+      await supabaseClient
+        .from(SUPABASE_STATE_TABLE)
+        .upsert({
+          id: stateId,
+          payload,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'id' });
+    }
+  }
+
+  if (stateId === SHOPIFY_CACHE_STATE_ID && isEffectivelyEmptyState(payload)) {
+    const { data: factoryData } = await supabaseClient
+      .from(SUPABASE_STATE_TABLE)
+      .select('payload')
+      .eq('id', FACTORY_STATE_ID)
+      .maybeSingle();
+
+    const normalizedFactory = normalizeState(unwrapStoredStatePayload(factoryData?.payload || {}));
+    if (!isEffectivelyEmptyState(normalizedFactory)) {
+      payload = buildShopifyShellState(normalizedFactory);
       await supabaseClient
         .from(SUPABASE_STATE_TABLE)
         .upsert({
