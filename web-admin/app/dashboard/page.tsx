@@ -1,78 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, setWebStateId, type WebStateId } from '@/lib/client/api';
-
-type DashboardStats = {
-  totalOrders: number;
-  codPending: number;
-  prepaidPending: number;
-  inManufacturing: number;
-  readyToShip: number;
-  shipped: number;
-  delivered: number;
-  cancelled: number;
-  delayedOrders: number;
-  lowFabricAlerts: number;
-};
-
-type Worker = {
-  id: number;
-  name: string;
-  role: string;
-  activeItems: number;
-  completedToday: number;
-  earningsToday?: number;
-  earningsWeek?: number;
-  productivityScore?: number;
-  totalCompleted?: number;
-  averageLeadHours?: number;
-  dailySeries?: Array<{ date: string; completedItems: number; earnings: number }>;
-};
-
-type StageTimelineEntry = {
-  stage: string;
-  startedAt?: string;
-  completedAt?: string;
-  workerId?: number;
-  workerName?: string;
-};
-
-type TeamUser = {
-  id: number;
-  name: string;
-  role: string;
-  phone?: string;
-  email?: string;
-  employeeId?: string;
-  isActive?: boolean;
-  activeItems: number;
-  completedToday: number;
-  earningsToday?: number;
-  earningsWeek?: number;
-  productivityScore?: number;
-  totalCompleted?: number;
-  averageLeadHours?: number;
-  dailySeries?: Array<{ date: string; completedItems: number; earnings: number }>;
-};
-
-type FabricRow = {
-  id: string;
-  fabricName: string;
-  code: string;
-  amountLeft: number;
-};
-
-type ProductFabricRule = {
-  id: string;
-  skuPrefix?: string;
-  productName?: string;
-  amountPerUnit: number;
-  updatedAt: string;
-};
+import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User } from '@/lib/server/domain';
+import { jsPDF } from 'jspdf';
 
 type InventoryRow = {
   id: string;
@@ -81,6 +15,22 @@ type InventoryRow = {
   quantity: number;
   source: string;
 };
+
+type FabricRow = FabricInventory;
+
+type TeamUser = User & {
+  isActive?: boolean;
+  activeItems?: number;
+  completedToday?: number;
+  earningsToday?: number;
+  earningsWeek?: number;
+  productivityScore?: number;
+  totalCompleted?: number;
+  averageLeadHours?: number;
+  dailySeries?: Array<{ date: string; completedItems: number; earnings: number }>;
+};
+
+type Worker = TeamUser;
 
 type QcDecision = {
   approved: boolean;
@@ -182,6 +132,104 @@ type CodeRow = {
   orderNumber: string;
 };
 
+type CodeMode = 'barcode' | 'qr';
+
+const PDF_CARD_COLUMNS = 2;
+const PDF_PAGE_MARGIN_MM = 10;
+
+const CodePreview = ({ mode, value }: { mode: CodeMode; value: string }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const render = async () => {
+      const canvas = canvasRef.current;
+      if (!canvas || !value) return;
+
+      try {
+        if (mode === 'barcode') {
+          const { default: JsBarcode } = await import('jsbarcode');
+          if (cancelled) return;
+          JsBarcode(canvas, value, {
+            format: 'CODE128',
+            displayValue: false,
+            margin: 0,
+            width: 2,
+            height: 80,
+            lineColor: '#111111',
+            background: '#ffffff',
+          });
+        } else {
+          const QRCode = await import('qrcode');
+          if (cancelled) return;
+          await QRCode.toCanvas(canvas, value, {
+            width: 132,
+            margin: 1,
+            errorCorrectionLevel: 'H',
+            color: {
+              dark: '#111111',
+              light: '#ffffff',
+            },
+          });
+        }
+      } catch {
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#5a2b34';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('Preview unavailable', canvas.width / 2, canvas.height / 2);
+      }
+    };
+
+    void render();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, value]);
+
+  return <canvas ref={canvasRef} width={160} height={160} className={`code-preview code-preview-${mode}`} />;
+};
+
+const canvasToDataUrl = async (mode: CodeMode, value: string) => {
+  const canvas = document.createElement('canvas');
+
+  if (mode === 'barcode') {
+    const { default: JsBarcode } = await import('jsbarcode');
+    canvas.width = 900;
+    canvas.height = 240;
+    JsBarcode(canvas, value, {
+      format: 'CODE128',
+      displayValue: false,
+      margin: 0,
+      width: 2,
+      height: 120,
+      lineColor: '#111111',
+      background: '#ffffff',
+    });
+  } else {
+    const QRCode = await import('qrcode');
+    canvas.width = 360;
+    canvas.height = 360;
+    await QRCode.toCanvas(canvas, value, {
+      width: 320,
+      margin: 1,
+      errorCorrectionLevel: 'H',
+      color: {
+        dark: '#111111',
+        light: '#ffffff',
+      },
+    });
+  }
+
+  return canvas.toDataURL('image/png');
+};
+
 const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const TEAM_PAGE_SIZE = 8;
@@ -267,8 +315,9 @@ export default function DashboardPage() {
     amountPerUnit: '',
   });
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
-  const [codeMode, setCodeMode] = useState<'barcode' | 'qr'>('barcode');
+  const [codeMode, setCodeMode] = useState<CodeMode>('barcode');
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
+  const [exportingCodes, setExportingCodes] = useState(false);
 
   const isAdminView = currentUser?.interface === 'admin';
   const isShopifyReadOnly = false;
@@ -415,9 +464,9 @@ export default function DashboardPage() {
 
   const activeOrder = useMemo(() => {
     if (!payload) return null;
-    const all = payload.allOrders;
+    const all = currentOrders;
     return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
-  }, [payload, activeOrderId]);
+  }, [payload, currentOrders, activeOrderId]);
 
   useEffect(() => {
     if (!activeOrder) return;
@@ -427,70 +476,12 @@ export default function DashboardPage() {
     setPincode(activeOrder.pincode || '');
     setShippingMethod(activeOrder.shippingMethod || '');
     setAwbNumber(activeOrder.awbNumber || '');
+    setItemStageDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.currentStage])));
+    setItemNoteDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.itemNotes || ''])));
+    setItemWorkerDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.assignedWorkerId ? String(item.assignedWorkerId) : ''])));
     setCustomerHistory(null);
-
-    const stageMap: Record<string, string> = {};
-    const noteMap: Record<string, string> = {};
-    const workerMap: Record<string, string> = {};
-
-    activeOrder.items.forEach((item) => {
-      stageMap[item.id] = item.currentStage;
-      noteMap[item.id] = item.itemNotes || '';
-      workerMap[item.id] = item.assignedWorkerId ? String(item.assignedWorkerId) : '';
-    });
-
-    setItemStageDraft(stageMap);
-    setItemNoteDraft(noteMap);
-    setItemWorkerDraft(workerMap);
+    setFocusedItemId(activeOrder.items[0]?.id || null);
   }, [activeOrder]);
-
-  const runOrderAction = async (
-    orderId: string,
-    action: 'confirm' | 'cancel' | 'verify-size' | 'ship' | 'deliver'
-  ) => {
-    if (!ensureWritableState()) return;
-
-    if (!isAdminView && action === 'cancel') {
-      setError('Only admin can cancel orders from web dashboard.');
-      return;
-    }
-
-    setSaving(true);
-    setError(null);
-    try {
-      await apiPatch(`/api/orders/${orderId}`, { action });
-      await loadDashboard();
-      setActiveOrderId(orderId);
-    } catch (err) {
-      setError((err as Error).message || 'Order action failed');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const saveOrderDetails = async () => {
-    if (!activeOrder) return;
-    if (!ensureWritableState()) return;
-
-    setSaving(true);
-    setError(null);
-    try {
-      await apiPatch(`/api/orders/${activeOrder.id}`, {
-        orderNotes,
-        address,
-        phone,
-        pincode,
-        shippingMethod,
-        awbNumber,
-      });
-      await loadDashboard();
-      setActiveOrderId(activeOrder.id);
-    } catch (err) {
-      setError((err as Error).message || 'Could not save order details');
-    } finally {
-      setSaving(false);
-    }
-  };
 
   const saveItem = async (item: ItemRow) => {
     if (!ensureWritableState()) return;
@@ -649,6 +640,58 @@ export default function DashboardPage() {
     }
   };
 
+  const runOrderAction = async (orderId: string, action: 'confirm' | 'verify-size' | 'ship' | 'deliver' | 'cancel') => {
+    if (!ensureWritableState()) return;
+
+    setSaving(true);
+    setError(null);
+    try {
+      const payload: Record<string, unknown> = { action };
+
+      if (action === 'ship' || action === 'deliver') {
+        payload.workerId = currentUser?.id;
+        payload.workerName = currentUser?.name;
+      }
+
+      if (action === 'ship') {
+        payload.shippingMethod = shippingMethod || activeOrder?.shippingMethod || undefined;
+        payload.awbNumber = awbNumber || activeOrder?.awbNumber || undefined;
+      }
+
+      await apiPatch(`/api/orders/${orderId}`, payload);
+      await loadDashboard();
+      if (activeOrder) setActiveOrderId(activeOrder.id);
+    } catch (err) {
+      setError((err as Error).message || 'Could not update order.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveOrderDetails = async () => {
+    if (!activeOrder || !ensureWritableState()) return;
+
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/orders/${activeOrder.id}`, {
+        action: 'update',
+        orderNotes,
+        address,
+        phone,
+        pincode,
+        shippingMethod,
+        awbNumber,
+      });
+      await loadDashboard();
+      setActiveOrderId(activeOrder.id);
+    } catch (err) {
+      setError((err as Error).message || 'Could not save order details.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const loadCustomerHistory = async () => {
     if (!activeOrder) return;
     const key = activeOrder.phone || activeOrder.customerEmail || activeOrder.customer;
@@ -757,75 +800,83 @@ export default function DashboardPage() {
     setSelectedCodes(next);
   };
 
-  const exportCodesPdf = () => {
+  const exportCodesPdf = async () => {
     const rows = selectedCodeRows.length ? selectedCodeRows : codeRows;
     if (!rows.length) {
       setError('No barcodes available to export.');
       return;
     }
+    setExportingCodes(true);
+    try {
+      const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const margin = PDF_PAGE_MARGIN_MM;
+      const gap = 6;
+      const cardWidth = (pageWidth - margin * 2 - gap) / PDF_CARD_COLUMNS;
+      const cardHeight = 78;
+      const imageSize = 34;
+      const headerHeight = 10;
+      const footerHeight = 14;
 
-    const escapedRows = rows
-      .map((row) => ({
+      const images = await Promise.all(rows.map(async (row) => ({
         ...row,
-        safeLabel: row.label.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)),
-        safeValue: row.value.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)),
-        safeOrder: row.orderNumber.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c)),
-      }))
-      .map((row, index) => `
-        <div class="code-card">
-          <div class="code-art" id="code-${index}" data-value="${row.safeValue}"></div>
-          <div class="code-label">${row.safeLabel}</div>
-          <div class="code-meta">${row.safeOrder}</div>
-          <div class="code-value">${row.safeValue}</div>
-        </div>
-      `)
-      .join('');
+        image: await canvasToDataUrl(codeMode, row.value),
+      })));
 
-    const win = window.open('', '_blank', 'noopener,noreferrer,width=1200,height=900');
-    if (!win) {
-      setError('Popup blocked. Allow popups to export PDF.');
-      return;
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(16);
+      pdf.text(`InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}`, margin, margin + 4);
+
+      let cursorY = margin + 10;
+      images.forEach((row, index) => {
+        const column = index % PDF_CARD_COLUMNS;
+        if (index > 0 && column === 0) {
+          cursorY += cardHeight + gap;
+        }
+
+        if (cursorY + cardHeight > pageHeight - margin) {
+          pdf.addPage();
+          cursorY = margin + 10;
+        }
+
+        const x = margin + column * (cardWidth + gap);
+        const y = cursorY;
+
+        pdf.setDrawColor(220);
+        pdf.setFillColor(255, 255, 255);
+        pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
+
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(11);
+        const labelLines = pdf.splitTextToSize(row.label, cardWidth - 8);
+        pdf.text(labelLines, x + 4, y + 7);
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(9);
+        pdf.text(row.orderNumber, x + 4, y + 17);
+
+        const imageX = x + (cardWidth - imageSize) / 2;
+        const imageY = y + headerHeight + 3;
+        pdf.addImage(row.image, 'PNG', imageX, imageY, imageSize, imageSize, undefined, 'FAST');
+
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8);
+        const valueLines = pdf.splitTextToSize(row.value, cardWidth - 8);
+        pdf.text(valueLines, x + 4, y + cardHeight - footerHeight + 4);
+
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(7);
+        pdf.text(`Page ${pdf.getCurrentPageInfo().pageNumber}`, x + cardWidth - 20, y + cardHeight - 2);
+      });
+
+      const fileName = `indubindu-${codeMode}-codes-${new Date().toISOString().slice(0, 10)}.pdf`;
+      pdf.save(fileName);
+    } catch (err) {
+      setError((err as Error).message || 'Could not generate the PDF file.');
+    } finally {
+      setExportingCodes(false);
     }
-
-    win.document.write(`<!doctype html>
-      <html>
-      <head>
-        <title>InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}</title>
-        <meta charset="utf-8" />
-        <style>
-          body { font-family: Arial, sans-serif; margin: 20px; }
-          .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-          .code-card { border: 1px solid #d8d8d8; border-radius: 10px; padding: 12px; page-break-inside: avoid; }
-          .code-art { height: 150px; display: grid; place-items: center; background: #fff; }
-          .code-label { font-weight: 700; margin-top: 8px; font-size: 13px; }
-          .code-meta, .code-value { font-size: 11px; color: #555; margin-top: 4px; word-break: break-all; }
-        </style>
-      </head>
-      <body>
-        <h2>InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}</h2>
-        <div class="grid">${escapedRows}</div>
-        <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"></script>
-        <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
-        <script>
-          (function(){
-            var mode = '${codeMode}';
-            var nodes = document.querySelectorAll('.code-art');
-            nodes.forEach(function(node){
-              var value = node.getAttribute('data-value') || '';
-              if (mode === 'barcode') {
-                var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-                node.appendChild(svg);
-                JsBarcode(svg, value, { format: 'CODE128', displayValue: false, margin: 0, width: 1.6, height: 78 });
-              } else {
-                new QRCode(node, { text: value, width: 132, height: 132, correctLevel: QRCode.CorrectLevel.H });
-              }
-            });
-            setTimeout(function(){ window.print(); }, 500);
-          })();
-        </script>
-      </body>
-      </html>`);
-    win.document.close();
   };
 
   const formatTimelineEntry = useCallback((entry: StageTimelineEntry) => {
@@ -1823,17 +1874,20 @@ export default function DashboardPage() {
                 <option value="qr">QR</option>
               </select>
               <button className="ghost-btn" onClick={toggleAllCodes}>{codeRows.every((row) => selectedCodes[row.id]) ? 'Clear All' : 'Select All'}</button>
-              <button className="solid-btn" onClick={exportCodesPdf}>Export PDF ({selectedCodeRows.length || codeRows.length})</button>
+              <button className="solid-btn" onClick={() => void exportCodesPdf()} disabled={exportingCodes}>{exportingCodes ? 'Exporting…' : `Export PDF (${selectedCodeRows.length || codeRows.length})`}</button>
             </div>
           </div>
           <div className="codes-grid">
             {codeRows.map((row) => (
               <label key={row.id} className={selectedCodes[row.id] ? 'code-row selected' : 'code-row'}>
                 <input type="checkbox" checked={!!selectedCodes[row.id]} onChange={() => toggleCode(row.id)} />
-                <div>
+                <div className="code-row-body">
+                  <CodePreview mode={codeMode} value={row.value} />
+                  <div className="code-row-copy">
                   <strong>{row.label}</strong>
                   <p>{row.orderNumber}</p>
                   <p>{row.value}</p>
+                  </div>
                 </div>
               </label>
             ))}

@@ -163,6 +163,11 @@ export type AppState = {
   orders: Order[];
   notifications: Notification[];
   otps: Record<string, string>;
+  shopifyInternalAudit?: {
+    lastEditedAt: string;
+    mutationCount: number;
+    source?: string;
+  };
 };
 
 export type DashboardStats = {

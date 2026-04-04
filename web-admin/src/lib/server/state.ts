@@ -40,7 +40,7 @@ const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([FACTORY_STATE_ID, SHOPIFY_CACHE_STATE_ID]);
 const TERMINAL_ORDER_STATUSES = new Set<OrderStatus>(['shipped', 'delivered', 'cancelled']);
 
-export const isReadOnlyStateId = (stateId: string) => stateId === SHOPIFY_CACHE_STATE_ID;
+export const isReadOnlyStateId = (_stateId: string) => false;
 
 export const getStateIdFromRequest = (request: Request) => {
   const token = String(request.headers.get(STATE_ID_HEADER) || '').trim();
@@ -225,6 +225,13 @@ const normalizeState = (raw: any): AppState => {
     orders,
     notifications: Array.isArray(state.notifications) ? state.notifications : [],
     otps: state.otps && typeof state.otps === 'object' ? state.otps : {},
+    shopifyInternalAudit: state.shopifyInternalAudit && typeof state.shopifyInternalAudit === 'object'
+      ? {
+        lastEditedAt: String(state.shopifyInternalAudit.lastEditedAt || '').trim() || new Date().toISOString(),
+        mutationCount: Math.max(0, Number(state.shopifyInternalAudit.mutationCount || 0)),
+        source: String(state.shopifyInternalAudit.source || '').trim() || undefined,
+      }
+      : undefined,
   };
 
   normalized.orders = normalized.orders.map((order) => ({
@@ -287,7 +294,9 @@ const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null |
     .toLowerCase()
     .replace(/\s+/g, '_');
 
-  if (normalized === 'paid' || normalized === 'partially_paid') return 'prepaid';
+  if (['paid', 'partially_paid', 'authorized', 'refunded', 'partially_refunded'].includes(normalized)) {
+    return 'prepaid';
+  }
   return 'cod';
 };
 
@@ -309,9 +318,15 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   return 'confirmed';
 };
 
-const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): AppState => {
+const buildShopifyPreviewState = (
+  previewPayload: any,
+  factoryState: AppState,
+  existingState?: AppState,
+): AppState => {
   const products = Array.isArray(previewPayload?.products) ? previewPayload.products : [];
   const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
+  const previousItemsById = new Map((existingState?.items || []).map((item) => [item.id, item] as const));
+  const previousOrdersById = new Map((existingState?.orders || []).map((order) => [order.id, order] as const));
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - SHOPIFY_LOOKBACK_DAYS);
   const cutoffKey = cutoff.toISOString().slice(0, 10);
@@ -383,11 +398,13 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
       for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
         const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineIndex + 1}-${bundleIndex + 1}`;
         const barcode = `${orderId}-${itemId}`;
-        const currentStage: WorkflowStage =
+        const defaultStage: WorkflowStage =
           status === 'shipped' ? 'shipped'
             : status === 'delivered' ? 'delivered'
               : status === 'cancelled' ? 'cancelled'
                 : 'confirmed';
+        const previousItem = previousItemsById.get(itemId);
+        const currentStage = previousItem?.currentStage || defaultStage;
 
         shopifyItems.push({
           id: itemId,
@@ -402,19 +419,23 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
           barcode,
           workflowStatus: currentStage,
           currentStage,
-          inventoryUsed: false,
-          inventoryQuantityUsed: 0,
-          inventorySource: undefined,
+          inventoryUsed: previousItem?.inventoryUsed ?? false,
+          inventoryQuantityUsed: previousItem?.inventoryQuantityUsed ?? 0,
+          inventorySource: previousItem?.inventorySource,
           itemNotes,
           customer: customerName,
           customerPhone,
           customerEmail,
           dueDate: toDatePlusDays(createdAt, 7),
           createdAt,
-          handworkRequired: false,
-          priority: 'medium',
-          stageTimeline: [{ stage: currentStage, startedAt: new Date().toISOString() }],
-          qcDecision: undefined,
+          handworkRequired: previousItem?.handworkRequired ?? false,
+          priority: previousItem?.priority || 'medium',
+          stageTimeline: Array.isArray(previousItem?.stageTimeline) && previousItem.stageTimeline.length
+            ? previousItem.stageTimeline
+            : [{ stage: currentStage, startedAt: new Date().toISOString() }],
+          qcDecision: previousItem?.qcDecision,
+          assignedWorkerId: previousItem?.assignedWorkerId,
+          assignedWorkerName: previousItem?.assignedWorkerName,
         });
       }
     });
@@ -433,6 +454,7 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
     const pincode = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(order?.shippingAddress?.zip || '').trim()
       : '';
+    const previousOrder = previousOrdersById.get(orderId);
 
     shopifyOrders.push({
       id: orderId,
@@ -445,15 +467,15 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
       pincode,
       paymentType,
       orderValue: Number(order?.totalPriceSet?.shopMoney?.amount || 0),
-      status,
-      orderNotes: String(order?.note || '').trim() || undefined,
+      status: previousOrder?.status || status,
+      orderNotes: previousOrder?.orderNotes || String(order?.note || '').trim() || undefined,
       totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),
       createdAt,
       updatedAt: new Date().toISOString(),
-      dueDate: toDatePlusDays(createdAt, 7),
-      sizeVerified: false,
-      shippingMethod: 'Shopify',
-      awbNumber: undefined,
+      dueDate: previousOrder?.dueDate || toDatePlusDays(createdAt, 7),
+      sizeVerified: previousOrder?.sizeVerified ?? false,
+      shippingMethod: previousOrder?.shippingMethod || 'Shopify',
+      awbNumber: previousOrder?.awbNumber,
     });
   });
 
@@ -464,7 +486,7 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
     productFabricRules: factoryState.productFabricRules,
     items: shopifyItems,
     orders: shopifyOrders,
-    notifications: factoryState.notifications,
+    notifications: existingState?.notifications || factoryState.notifications,
     otps: {},
   }));
 };
@@ -817,50 +839,33 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;
 
-  const previewPayload = stateId === SHOPIFY_CACHE_STATE_ID ? await fetchShopifyPreviewPayload() : null;
-  if (previewPayload) {
-    const factorySource = stateId === FACTORY_STATE_ID
-      ? payload
-      : buildShopifyShellState(normalizeState((await supabaseClient
-        .from(SUPABASE_STATE_TABLE)
-        .select('payload')
-        .eq('id', FACTORY_STATE_ID)
-        .maybeSingle()).data?.payload || {}));
-    const fromShopify = buildShopifyPreviewState(previewPayload, factorySource);
-    const before = signatureForState(nextState);
-    const after = signatureForState(fromShopify);
-
-    if (before !== after) {
-      const { error: syncWriteError } = await supabaseClient
-        .from(SUPABASE_STATE_TABLE)
-        .upsert({
-          id: stateId,
-          payload: fromShopify,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'id' });
-
-      if (syncWriteError) {
-        throw new Error(`Failed to persist Shopify cache sync: ${syncWriteError.message}`);
+  if (stateId === SHOPIFY_CACHE_STATE_ID && SHOPIFY_SYNC_FROM_PREVIEW) {
+    const previewPayload = await fetchShopifyPreviewPayload() || await fetchDirectShopifyPreviewPayload();
+    if (previewPayload) {
+      let factoryState = getCachedState(FACTORY_STATE_ID);
+      if (!factoryState) {
+        const { data: factoryData } = await supabaseClient
+          .from(SUPABASE_STATE_TABLE)
+          .select('payload')
+          .eq('id', FACTORY_STATE_ID)
+          .maybeSingle();
+        factoryState = normalizeState(factoryData?.payload || {});
       }
 
-      nextState = fromShopify;
-    } else {
-      nextState = fromShopify;
-    }
-  } else if (stateId === SHOPIFY_CACHE_STATE_ID) {
-    const before = signatureForState(payload);
-    const after = signatureForState(nextState);
-    if (before !== after) {
-      const { error: pruneWriteError } = await supabaseClient
-        .from(SUPABASE_STATE_TABLE)
-        .upsert({
-          id: stateId,
-          payload: nextState,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'id' });
+      const rebuiltState = buildShopifyPreviewState(previewPayload, factoryState, nextState);
+      if (signatureForState(rebuiltState) !== signatureForState(nextState)) {
+        nextState = rebuiltState;
+        const { error: upsertError } = await supabaseClient
+          .from(SUPABASE_STATE_TABLE)
+          .upsert({
+            id: stateId,
+            payload: nextState,
+            updated_at: new Date().toISOString(),
+          }, { onConflict: 'id' });
 
-      if (pruneWriteError) {
-        throw new Error(`Failed to persist Shopify cache state: ${pruneWriteError.message}`);
+        if (upsertError) {
+          throw new Error(`Failed to write state to Supabase: ${upsertError.message}`);
+        }
       }
     }
   }
@@ -901,5 +906,14 @@ export async function mutateState(
 ): Promise<AppState> {
   const current = await loadState({ stateId: options?.stateId });
   await mutator(current);
+  const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
+  if (stateId === SHOPIFY_CACHE_STATE_ID) {
+    const nextCount = Number(current.shopifyInternalAudit?.mutationCount || 0) + 1;
+    current.shopifyInternalAudit = {
+      lastEditedAt: new Date().toISOString(),
+      mutationCount: nextCount,
+      source: 'web-admin',
+    };
+  }
   return saveState(current, { stateId: options?.stateId });
 }

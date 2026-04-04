@@ -13,6 +13,13 @@ export type MockDatabase = {
   orders: Order[];
   notifications: FactoryNotification[];
   otps: Record<string, string>;
+  shopifyInternalAudit?: {
+    lastEditedAt: string;
+    lastEditedPath?: string;
+    lastEditedMethod?: string;
+    lastEditedBy?: string;
+    mutationCount: number;
+  };
 };
 
 const SUPABASE_STATE_TABLE = 'indubindu_app_state';
@@ -22,7 +29,8 @@ const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SU
 const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
 const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
-const SHOPIFY_ALLOW_LOCAL_MUTATIONS = String(process.env.EXPO_PUBLIC_SHOPIFY_ALLOW_LOCAL_MUTATIONS || '').trim() === '1';
+const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.EXPO_PUBLIC_SHOPIFY_LOOKBACK_DAYS || 30));
+const SHOPIFY_EXCLUDE_TERMINAL_ORDERS = String(process.env.EXPO_PUBLIC_SHOPIFY_EXCLUDE_TERMINAL_ORDERS || '').trim() === '1';
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
   'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
@@ -142,7 +150,20 @@ const normalizeDb = (db: MockDatabase): MockDatabase => ({
   orders: db.orders || [],
   notifications: db.notifications || [],
   otps: db.otps || {},
+  shopifyInternalAudit: db.shopifyInternalAudit,
 });
+
+const stampShopifyInternalAudit = (db: MockDatabase, config: AxiosRequestConfig, pathname: string, method: string) => {
+  const actorByHeader = String((config.headers as any)?.['x-indubindu-user-email'] || (config.headers as any)?.['x-user-email'] || '').trim();
+  const nextCount = Number(db.shopifyInternalAudit?.mutationCount || 0) + 1;
+  db.shopifyInternalAudit = {
+    lastEditedAt: new Date().toISOString(),
+    lastEditedPath: pathname,
+    lastEditedMethod: method.toUpperCase(),
+    lastEditedBy: actorByHeader || undefined,
+    mutationCount: nextCount,
+  };
+};
 
 const normalizeUpperToken = (value: string) => String(value || '').trim().toUpperCase();
 
@@ -495,7 +516,7 @@ export const resetMockDatabase = async () => {
 
 const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): Order['paymentType'] => {
   const normalized = String(financialStatus || '').trim().toLowerCase().replace(/\s+/g, '_');
-  if (normalized === 'paid' || normalized === 'partially_paid') return 'prepaid';
+  if (['paid', 'partially_paid', 'authorized', 'refunded', 'partially_refunded'].includes(normalized)) return 'prepaid';
   return 'cod';
 };
 
@@ -921,50 +942,98 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
   };
 };
 
+const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockDatabase | null): MockDatabase => {
+  if (!existing) return incoming;
+
+  const existingItemsById = new Map(existing.items.map((item) => [String(item.id), item] as const));
+  const existingOrdersById = new Map(existing.orders.map((order) => [String(order.id), order] as const));
+
+  const mergedItems = incoming.items.map((item) => {
+    const previous = existingItemsById.get(String(item.id));
+    if (!previous) return item;
+
+    return {
+      ...item,
+      currentStage: previous.currentStage || item.currentStage,
+      handworkRequired: previous.handworkRequired ?? item.handworkRequired,
+      inventoryAvailable: previous.inventoryAvailable ?? item.inventoryAvailable,
+      inventoryReviewed: previous.inventoryReviewed ?? item.inventoryReviewed,
+      inventoryQuantityUsed: previous.inventoryQuantityUsed ?? item.inventoryQuantityUsed,
+      inventorySource: previous.inventorySource ?? item.inventorySource,
+      assignedWorkerId: previous.assignedWorkerId,
+      assignedWorkerName: previous.assignedWorkerName,
+      stageTimeline: Array.isArray(previous.stageTimeline) && previous.stageTimeline.length
+        ? previous.stageTimeline
+        : item.stageTimeline,
+      qcDecision: previous.qcDecision ?? item.qcDecision,
+      rejectionReason: previous.rejectionReason ?? item.rejectionReason,
+    };
+  });
+
+  const mergedOrders = incoming.orders.map((order) => {
+    const previous = existingOrdersById.get(String(order.id));
+    const orderItems = mergedItems.filter((item) => String(item.orderId) === String(order.id));
+    return {
+      ...order,
+      status: previous?.status || order.status,
+      dueDate: previous?.dueDate || order.dueDate,
+      orderNotes: previous?.orderNotes || order.orderNotes,
+      awbNumber: previous?.awbNumber || order.awbNumber,
+      sizeVerified: previous?.sizeVerified ?? order.sizeVerified,
+      totalItems: orderItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0) || orderItems.length,
+      items: orderItems,
+    };
+  });
+
+  return enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb({
+    ...incoming,
+    items: mergedItems,
+    orders: mergedOrders,
+  })));
+};
+
 export const syncShopifyDatabase = async () => {
   const previewUrl = getShopifyPreviewUrl();
   if (previewUrl) {
-    let previewFailure: Error | null = null;
     try {
       const factoryDb = await loadDb('factory').catch(() => null);
+      const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
       const syncUrl = new URL(previewUrl);
-      if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '25');
-      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '25');
+      if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '100');
+      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '250');
+      if (!syncUrl.searchParams.get('lookbackDays')) syncUrl.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
+      if (!syncUrl.searchParams.get('excludeTerminal')) {
+        syncUrl.searchParams.set('excludeTerminal', SHOPIFY_EXCLUDE_TERMINAL_ORDERS ? '1' : '0');
+      }
       if (!syncUrl.searchParams.get('includeCustomerDetails')) {
         syncUrl.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
       }
       syncUrl.searchParams.set('_ts', String(Date.now()));
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000); // 12s timeout to prevent freezing
+      const timeoutId = setTimeout(() => controller.abort(), 15000);
       const response = await fetch(syncUrl.toString(), { signal: controller.signal });
       clearTimeout(timeoutId);
-      
+
       if (!response.ok) {
         throw new Error(`Failed to load Shopify preview data (${response.status})`);
       }
+
       const preview = await response.json();
       if (!preview?.ok) {
         throw new Error(preview?.message || 'Shopify preview endpoint returned an error');
       }
 
-      const incomingSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
-      const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
-      if (existingSnapshot && buildShopifySnapshotSignature(existingSnapshot) === buildShopifySnapshotSignature(incomingSnapshot)) {
-        const unchangedSnapshot = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb(existingSnapshot)));
-        setMemoryDbForMode('shopify', unchangedSnapshot);
-        return unchangedSnapshot;
-      }
+      const incomingSnapshot = enforceCanonicalBarcodeFormat(
+        sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb))
+      );
+      const mergedSnapshot = preserveInternalShopifyState(incomingSnapshot, existingSnapshot);
 
-      setMemoryDbForMode('shopify', incomingSnapshot);
+      setMemoryDbForMode('shopify', mergedSnapshot);
       await persist('shopify');
-      return incomingSnapshot;
-    } catch (error) {
-      previewFailure = error as Error;
-    }
-
-    if (previewFailure) {
-      throw previewFailure;
+      return mergedSnapshot;
+    } catch {
+      // fall back to cached Supabase snapshot when refresh is unavailable
     }
   }
 
@@ -1761,9 +1830,6 @@ const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestCo
     db.users = db.users.filter(user => String(user.id) !== parts[2]);
     return createResponse(config, 200, { success: true });
   }
-  if (getDataMode() === 'shopify') {
-    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
-  }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
@@ -1795,9 +1861,6 @@ const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfi
     if (body.employeeId !== undefined) user.employeeId = String(body.employeeId || '').trim() || undefined;
     return createResponse(config, 200, user);
   }
-  if (getDataMode() === 'shopify') {
-    throw createError(config, 409, 'Shopify mode is read only. Switch back to Factory mode to edit data.');
-  }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
@@ -1811,10 +1874,6 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
   const isMutationMethod = method === 'post' || method === 'put' || method === 'delete';
 
   try {
-    if (mode === 'shopify' && isMutationMethod && !isAuthRoute && !SHOPIFY_ALLOW_LOCAL_MUTATIONS) {
-      throw createError(config, 409, 'Shopify mode is sync-only. Update orders in Shopify, then refresh to sync Supabase cache.');
-    }
-
     let response: AxiosResponse<any>;
     if (method === 'get') response = handleGet(db, pathname, url, config);
     else if (method === 'post') response = await handlePost(db, pathname, config);
@@ -1822,7 +1881,10 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
     else if (method === 'put') response = handlePut(db, pathname, config);
     else throw createError(config, 405, `Unsupported method: ${method}`);
 
-    if (mode === 'factory') {
+    if (isMutationMethod && !isAuthRoute) {
+      if (mode === 'shopify') {
+        stampShopifyInternalAudit(db, config, pathname, method);
+      }
       await persist(mode);
     }
     return response;
