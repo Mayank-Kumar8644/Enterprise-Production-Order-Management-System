@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { setProductFabricRules } from '@/lib/server/operations';
-import { getStateIdFromRequest, isReadOnlyStateId, loadState, mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 
 const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
 
@@ -25,10 +25,6 @@ export async function PATCH(request: Request) {
     const body = await request.json().catch(() => ({}));
     const rules = Array.isArray((body as any).rules) ? (body as any).rules : [];
     const stateId = getStateIdFromRequest(request);
-
-    if (isReadOnlyStateId(stateId)) {
-      return fail('shopify-cache is read-only. Switch to factory mode to edit fabric rules.', 403);
-    }
 
     const nextState = await mutateState((state) => {
       setProductFabricRules(state, rules as any);

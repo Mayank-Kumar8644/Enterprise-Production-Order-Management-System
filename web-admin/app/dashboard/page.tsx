@@ -259,7 +259,7 @@ export default function DashboardPage() {
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
 
   const isAdminView = currentUser?.interface === 'admin';
-  const isShopifyReadOnly = stateId === 'shopify-cache';
+  const isShopifyReadOnly = false;
 
   const manageableRoles = useMemo(() => {
     if (currentUser?.role === 'admin') return ['manager', 'manufacturing_manager', ...MANAGER_TEAM_ROLES];
@@ -363,11 +363,7 @@ export default function DashboardPage() {
     }
   };
 
-  const ensureWritableState = () => {
-    if (!isShopifyReadOnly) return true;
-    setError('shopify-cache is read-only. Switch to factory mode for manual updates.');
-    return false;
-  };
+  const ensureWritableState = () => true;
 
   const currentOrders = useMemo(() => {
     if (!payload) return [];
@@ -1128,10 +1124,6 @@ export default function DashboardPage() {
         <StatCard label="Ready to Ship" value={payload.stats.readyToShip} />
         <StatCard label="Low Fabric Alerts" value={payload.stats.lowFabricAlerts} />
       </section>
-
-      {isShopifyReadOnly ? (
-        <p className="error-banner">shopify-cache mode is read-only. Operational edits are disabled.</p>
-      ) : null}
 
       {error ? <p className="error-banner">{error}</p> : null}
 

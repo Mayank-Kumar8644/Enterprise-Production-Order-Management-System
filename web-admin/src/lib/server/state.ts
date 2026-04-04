@@ -264,8 +264,6 @@ const buildShopifyShellState = (factoryState: AppState): AppState => normalizeSt
   otps: {},
 });
 
-const sanitizeShopifyCacheState = (state: AppState): AppState => buildShopifyShellState(normalizeState(state));
-
 const normalizeToken = (value: unknown) => String(value || '').trim().toUpperCase();
 
 const normalizeOrderIdCandidate = (value: unknown) => {
@@ -609,11 +607,9 @@ export async function loadState(options?: { stateId?: string }): Promise<AppStat
       );
     }
 
-    payload = sanitizeShopifyCacheState(fallbackData.payload);
+    payload = buildShopifyShellState(normalizeState(fallbackData.payload));
   } else {
-    payload = stateId === SHOPIFY_CACHE_STATE_ID
-      ? sanitizeShopifyCacheState(data.payload)
-      : normalizeState(data.payload);
+    payload = normalizeState(data.payload);
   }
 
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;
@@ -669,9 +665,6 @@ export async function saveState(
   options?: { stateId?: string; allowReadOnlyWrite?: boolean }
 ): Promise<AppState> {
   const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
-  if (isReadOnlyStateId(stateId) && !options?.allowReadOnlyWrite) {
-    throw new Error('shopify-cache is read-only. Switch to factory mode for mutations.');
-  }
 
   const normalized = normalizeState(state);
   setCachedState(stateId, clone(normalized));
