@@ -882,7 +882,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         .maybeSingle();
 
       payload = fallbackData?.payload
-        ? buildShopifyShellState(normalizeState(fallbackData.payload))
+        ? buildShopifyShellState(normalizeState(unwrapStoredStatePayload(fallbackData.payload)))
         : fallbackState;
     } else {
       payload = fallbackState;
@@ -931,7 +931,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
           .select('payload')
           .eq('id', FACTORY_STATE_ID)
           .maybeSingle();
-        factoryState = normalizeState(factoryData?.payload || {});
+        factoryState = normalizeState(unwrapStoredStatePayload(factoryData?.payload || {}));
       }
 
       const rebuiltState = buildShopifyPreviewState(previewPayload, factoryState, nextState);
