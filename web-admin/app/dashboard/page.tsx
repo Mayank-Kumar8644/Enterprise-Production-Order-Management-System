@@ -138,6 +138,14 @@ type CodeRow = {
 
 type CodeMode = 'barcode' | 'qr';
 
+const ACTIVE_ASSIGNMENT_STAGES = new Set([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'rework',
+  'inPackaging',
+]);
+
 type InventoryGroupedRow = {
   sku: string;
   quantity: number;
@@ -522,7 +530,8 @@ export default function DashboardPage() {
       }
 
       if (isAdminView) {
-        if (workerId) {
+        const stageForAssignment = nextStage || item.currentStage;
+        if (workerId && ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment)) {
           await apiPatch(`/api/items/${item.id}`, {
             action: 'assign',
             workerId,

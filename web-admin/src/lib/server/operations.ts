@@ -57,6 +57,16 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
   readyForShipping: 'packing',
 };
 
+const ACTIVE_ASSIGNMENT_STAGES = new Set([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'rework',
+  'inPackaging',
+]);
+
+const shouldKeepAssignmentForStage = (stage: string) => ACTIVE_ASSIGNMENT_STAGES.has(stage);
+
 const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
 const FABRIC_FREE_READMADE_TOKENS = ['saree', 'dupatta'];
@@ -389,6 +399,11 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     item.currentStage = nextStage as any;
     item.workflowStatus = nextStage as any;
 
+    if (!shouldKeepAssignmentForStage(nextStage)) {
+      item.assignedWorkerId = undefined;
+      item.assignedWorkerName = undefined;
+    }
+
     const prevRole = ASSIGNABLE_ROLE_BY_STAGE[previousStage];
     const nextRole = ASSIGNABLE_ROLE_BY_STAGE[nextStage];
     if (prevRole && nextRole && prevRole !== nextRole && !nextStage.startsWith('in')) {
@@ -409,6 +424,13 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     const workerId = Number(payload.workerId);
     const worker = state.users.find((u) => u.id === workerId);
     if (!worker) throw new Error('Worker not found');
+
+    const currentStage = String(item.currentStage || item.workflowStatus || '');
+    if (!shouldKeepAssignmentForStage(currentStage)) {
+      item.assignedWorkerId = undefined;
+      item.assignedWorkerName = undefined;
+      return item;
+    }
 
     const alreadyBusy = state.items.find((entry) => entry.id !== item.id && entry.assignedWorkerId === workerId && !TERMINAL_STAGES.has(entry.currentStage || entry.workflowStatus));
     if (alreadyBusy) throw new Error('Worker already has an active task');

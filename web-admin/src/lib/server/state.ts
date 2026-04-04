@@ -36,6 +36,17 @@ const globalState = globalThis as unknown as {
 
 const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([FACTORY_STATE_ID, SHOPIFY_CACHE_STATE_ID]);
+const ACTIVE_ASSIGNMENT_STAGES = new Set<WorkflowStage>([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'rework',
+  'inPackaging',
+]);
+
+const shouldKeepAssignmentForStage = (stage: unknown) => {
+  return ACTIVE_ASSIGNMENT_STAGES.has(String(stage || '').trim() as WorkflowStage);
+};
 
 export const isReadOnlyStateId = (_stateId: string) => false;
 
@@ -161,8 +172,12 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     workflowStatus: normalizeStage(entry?.workflowStatus || entry?.currentStage),
     assignedCuttingMaster: entry?.assignedCuttingMaster ? Number(entry.assignedCuttingMaster) : undefined,
     assignedTailor: entry?.assignedTailor ? Number(entry.assignedTailor) : undefined,
-    assignedWorkerId: entry?.assignedWorkerId ? Number(entry.assignedWorkerId) : undefined,
-    assignedWorkerName: String(entry?.assignedWorkerName || '').trim() || undefined,
+    assignedWorkerId: shouldKeepAssignmentForStage(entry?.currentStage || entry?.workflowStatus) && entry?.assignedWorkerId
+      ? Number(entry.assignedWorkerId)
+      : undefined,
+    assignedWorkerName: shouldKeepAssignmentForStage(entry?.currentStage || entry?.workflowStatus)
+      ? String(entry?.assignedWorkerName || '').trim() || undefined
+      : undefined,
     inventoryUsed: !!entry?.inventoryUsed,
     inventoryQuantityUsed: Math.max(0, Math.floor(Number(entry?.inventoryQuantityUsed || 0))) || undefined,
     inventorySource: entry?.inventorySource || undefined,
@@ -860,6 +875,21 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
     payload = buildShopifyShellState(normalizeState(fallbackData.payload));
   } else {
     payload = normalizeState(data.payload);
+  }
+
+  if (data?.payload) {
+    const payloadHasStaleAssignments = Array.isArray((data.payload as any).items)
+      && (data.payload as any).items.some((item: any) => item?.assignedWorkerId && !shouldKeepAssignmentForStage(item?.currentStage || item?.workflowStatus));
+    if (payloadHasStaleAssignments) {
+      const supabaseClient = requireSupabaseClient();
+      await supabaseClient
+        .from(SUPABASE_STATE_TABLE)
+        .upsert({
+          id: stateId,
+          payload,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'id' });
+    }
   }
 
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;

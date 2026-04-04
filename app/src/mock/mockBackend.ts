@@ -36,6 +36,16 @@ const ACTIVE_STAGES = new Set([
   'readyForPackaging', 'readyForShipping',
 ]);
 
+const ACTIVE_ASSIGNMENT_STAGES = new Set([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'rework',
+  'inPackaging',
+]);
+
+const shouldKeepAssignmentForStage = (stage: unknown) => ACTIVE_ASSIGNMENT_STAGES.has(String(stage || '').trim());
+
 const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const DAILY_EARNING_RATE: Record<string, number> = {
   cutting: 140,
@@ -224,6 +234,7 @@ const getItemBarcodeCandidates = (item: ManufacturingItem) => {
 
 const enforceCanonicalBarcodeFormat = (db: MockDatabase): MockDatabase => {
   db.items = db.items.map((item) => {
+    const nextStage = String(item.currentStage || item.workflowStatus || '').trim();
     const canonicalBarcode = buildCanonicalBarcode(item.orderId, item.id);
     const currentBarcode = normalizeUpperToken(String(item.barcode || ''));
     const legacySet = new Set(
@@ -239,6 +250,8 @@ const enforceCanonicalBarcodeFormat = (db: MockDatabase): MockDatabase => {
     const nextItem: ManufacturingItem = {
       ...item,
       barcode: canonicalBarcode || currentBarcode,
+      assignedWorkerId: shouldKeepAssignmentForStage(nextStage) ? item.assignedWorkerId : undefined,
+      assignedWorkerName: shouldKeepAssignmentForStage(nextStage) ? item.assignedWorkerName : undefined,
     };
 
     if (legacySet.size > 0) {
@@ -1482,11 +1495,11 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     previousRoles.length > 0
     && nextRoles.length > 0
     && !previousRoles.some((role) => nextRoles.includes(role));
-  if (handoffAcrossRoles && !nextStage.startsWith('in')) {
+  if (!shouldKeepAssignmentForStage(nextStage) || (handoffAcrossRoles && !nextStage.startsWith('in'))) {
     item.assignedWorkerId = undefined;
     item.assignedWorkerName = undefined;
   }
-  if (body.workerId && (!handoffAcrossRoles || nextStage.startsWith('in'))) {
+  if (body.workerId && shouldKeepAssignmentForStage(nextStage) && (!handoffAcrossRoles || nextStage.startsWith('in'))) {
     item.assignedWorkerId = body.workerId;
     item.assignedWorkerName = body.workerName;
   }
@@ -1633,6 +1646,11 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const order = getOrderForItem(db, item);
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before assignment.');
+  if (!shouldKeepAssignmentForStage(item.currentStage)) {
+    item.assignedWorkerId = undefined;
+    item.assignedWorkerName = undefined;
+    return item;
+  }
   const headers = config.headers as Record<string, string | undefined> | undefined;
   const actorRole = String(body.actorRole || headers?.['x-actor-role'] || '').trim();
   const worker = db.users.find(entry => entry.id === Number(body.workerId));
