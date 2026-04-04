@@ -291,6 +291,14 @@ const buildShopifyShellState = (factoryState: AppState): AppState => normalizeSt
   otps: {},
 });
 
+const unwrapStoredStatePayload = (raw: any) => {
+  if (!raw || typeof raw !== 'object') return raw;
+  if ('payload' in raw && raw.payload && typeof raw.payload === 'object') {
+    return raw.payload;
+  }
+  return raw;
+};
+
 const formatAddress = (...parts: Array<string | null | undefined>) => {
   return parts
     .map((part) => String(part || '').trim())
@@ -892,12 +900,13 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       throw new Error(`Failed to bootstrap state in Supabase: ${bootstrapError.message}`);
     }
   } else {
-    payload = normalizeState(data.payload);
+    payload = normalizeState(unwrapStoredStatePayload(data.payload));
   }
 
   if (data?.payload) {
-    const payloadHasStaleAssignments = Array.isArray((data.payload as any).items)
-      && (data.payload as any).items.some((item: any) => item?.assignedWorkerId && !shouldKeepAssignmentForStage(item?.currentStage || item?.workflowStatus));
+    const storedPayload = unwrapStoredStatePayload(data.payload);
+    const payloadHasStaleAssignments = Array.isArray((storedPayload as any).items)
+      && (storedPayload as any).items.some((item: any) => item?.assignedWorkerId && !shouldKeepAssignmentForStage(item?.currentStage || item?.workflowStatus));
     if (payloadHasStaleAssignments) {
       const supabaseClient = requireSupabaseClient();
       await supabaseClient
