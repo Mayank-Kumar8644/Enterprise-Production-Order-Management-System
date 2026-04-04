@@ -1070,6 +1070,9 @@ export const syncShopifyDatabase = async () => {
       if (!syncUrl.searchParams.get('includeCustomerDetails')) {
         syncUrl.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
       }
+      if (!syncUrl.searchParams.get('ensureFreshToken')) {
+        syncUrl.searchParams.set('ensureFreshToken', '1');
+      }
       syncUrl.searchParams.set('_ts', String(Date.now()));
 
       const controller = new AbortController();

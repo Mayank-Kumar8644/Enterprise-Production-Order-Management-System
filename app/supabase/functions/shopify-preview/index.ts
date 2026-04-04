@@ -8,14 +8,22 @@ type ShopifyShop = {
 };
 
 type ShopifyCredentialRow = {
+  id?: number;
   shop_domain?: string;
+  client_id?: string;
+  client_secret?: string;
+  refresh_token?: string;
   admin_access_token?: string;
   api_version?: string;
   token_created_at?: string;
 };
 
 type ResolvedShopifyCredentials = {
+  rowId: number | null;
   shopDomain: string;
+  clientId: string;
+  clientSecret: string;
+  refreshToken: string;
   accessToken: string;
   apiVersion: string;
   tokenCreatedAt: string | null;
@@ -39,7 +47,12 @@ const supabaseServiceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || D
 const credentialsTable = String(Deno.env.get('SHOPIFY_CREDENTIALS_TABLE') || 'indubindu_shopify_credentials').trim();
 const envShopifyApiVersion = Deno.env.get('SHOPIFY_API_VERSION')?.trim() || '2026-01';
 const envShopDomain = normalizeDomain(Deno.env.get('SHOPIFY_SHOP_DOMAIN'));
+const envClientId = String(Deno.env.get('SHOPIFY_CLIENT_ID') || '').trim();
+const envClientSecret = String(Deno.env.get('SHOPIFY_CLIENT_SECRET') || '').trim();
+const envRefreshToken = String(Deno.env.get('SHOPIFY_REFRESH_TOKEN') || '').trim();
 const envAccessToken = Deno.env.get('SHOPIFY_ADMIN_ACCESS_TOKEN')?.trim() || '';
+const tokenMaxAgeHours = Math.max(1, Number.parseInt(String(Deno.env.get('SHOPIFY_TOKEN_MAX_AGE_HOURS') || '24').trim(), 10) || 24);
+const shopifyTokenAutoRefresh = !['0', 'false', 'no', 'off'].includes(String(Deno.env.get('SHOPIFY_TOKEN_AUTO_REFRESH') || '').trim().toLowerCase());
 const includeCustomerDetailsByDefault = String(Deno.env.get('SHOPIFY_INCLUDE_CUSTOMER_DETAILS') || '').trim() === '1';
 
 function normalizeDomain(value: string | undefined) {
@@ -71,7 +84,7 @@ function calculateTokenAgeHours(tokenCreatedAt: string | null) {
 async function fetchLatestSupabaseCredentials(): Promise<ShopifyCredentialRow | null> {
   if (!supabaseUrl || !supabaseServiceKey || !credentialsTable) return null;
 
-  const endpoint = `${supabaseUrl}/rest/v1/${encodeURIComponent(credentialsTable)}?select=shop_domain,admin_access_token,api_version,token_created_at,is_active&is_active=eq.true&order=updated_at.desc,id.desc&limit=1`;
+  const endpoint = `${supabaseUrl}/rest/v1/${encodeURIComponent(credentialsTable)}?select=*&is_active=eq.true&order=updated_at.desc,id.desc&limit=1`;
   const response = await fetch(endpoint, {
     method: 'GET',
     headers: {
@@ -102,13 +115,21 @@ async function resolveShopifyCredentials(): Promise<ResolvedShopifyCredentials |
 async function resolveShopifyCredentialCandidates(): Promise<ResolvedShopifyCredentials[]> {
   const candidates: ResolvedShopifyCredentials[] = [];
   const row = await fetchLatestSupabaseCredentials().catch(() => null);
+  const rowId = Number.isFinite(Number(row?.id)) ? Number(row?.id) : null;
   const tableDomain = normalizeDomain(row?.shop_domain);
+  const tableClientId = String(row?.client_id || '').trim();
+  const tableClientSecret = String(row?.client_secret || '').trim();
+  const tableRefreshToken = String(row?.refresh_token || '').trim();
   const tableToken = String(row?.admin_access_token || '').trim();
   const tableApiVersion = String(row?.api_version || '').trim() || envShopifyApiVersion;
 
   if (tableDomain && tableToken) {
     candidates.push({
+      rowId,
       shopDomain: tableDomain,
+      clientId: tableClientId || envClientId,
+      clientSecret: tableClientSecret || envClientSecret,
+      refreshToken: tableRefreshToken || envRefreshToken,
       accessToken: tableToken,
       apiVersion: tableApiVersion,
       tokenCreatedAt: row?.token_created_at ? String(row.token_created_at) : null,
@@ -122,7 +143,11 @@ async function resolveShopifyCredentialCandidates(): Promise<ResolvedShopifyCred
     ));
     if (!isDuplicate) {
       candidates.push({
+        rowId: null,
         shopDomain: envShopDomain,
+        clientId: envClientId,
+        clientSecret: envClientSecret,
+        refreshToken: envRefreshToken,
         accessToken: envAccessToken,
         apiVersion: envShopifyApiVersion,
         tokenCreatedAt: null,
@@ -132,6 +157,158 @@ async function resolveShopifyCredentialCandidates(): Promise<ResolvedShopifyCred
   }
 
   return candidates;
+}
+
+const canAutoRefreshCredential = (candidate: ResolvedShopifyCredentials) => (
+  !!candidate.shopDomain
+  && !!candidate.clientId
+  && !!candidate.clientSecret
+  && !!candidate.refreshToken
+);
+
+const tokenNeedsRefresh = (candidate: ResolvedShopifyCredentials) => {
+  const ageHours = calculateTokenAgeHours(candidate.tokenCreatedAt);
+  if (ageHours == null) return false;
+  return ageHours >= tokenMaxAgeHours;
+};
+
+async function persistRefreshedCredential(candidate: ResolvedShopifyCredentials): Promise<ResolvedShopifyCredentials> {
+  if (!supabaseUrl || !supabaseServiceKey || !credentialsTable) return candidate;
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    shop_domain: candidate.shopDomain,
+    client_id: candidate.clientId || null,
+    client_secret: candidate.clientSecret || null,
+    admin_access_token: candidate.accessToken,
+    api_version: candidate.apiVersion || envShopifyApiVersion,
+    token_created_at: nowIso,
+    is_active: true,
+    updated_at: nowIso,
+  };
+
+  const baseHeaders = {
+    apikey: supabaseServiceKey,
+    Authorization: `Bearer ${supabaseServiceKey}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  if (candidate.source === 'supabase' && candidate.rowId != null) {
+    const patchEndpoint = `${supabaseUrl}/rest/v1/${encodeURIComponent(credentialsTable)}?id=eq.${candidate.rowId}`;
+    const patchResponse = await fetch(patchEndpoint, {
+      method: 'PATCH',
+      headers: {
+        ...baseHeaders,
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (patchResponse.ok) {
+      return {
+        ...candidate,
+        tokenCreatedAt: nowIso,
+      };
+    }
+  }
+
+  const insertResponse = await fetch(`${supabaseUrl}/rest/v1/${encodeURIComponent(credentialsTable)}`, {
+    method: 'POST',
+    headers: {
+      ...baseHeaders,
+      Prefer: 'return=representation',
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!insertResponse.ok) {
+    const details = await insertResponse.text().catch(() => '');
+    const error = new Error(`Could not persist refreshed Shopify credentials (${insertResponse.status}).`);
+    (error as any).status = insertResponse.status;
+    (error as any).details = details;
+    throw error;
+  }
+
+  const rows = await insertResponse.json().catch(() => []);
+  const firstRow = Array.isArray(rows) ? rows[0] : null;
+  const persistedRowId = Number.isFinite(Number(firstRow?.id)) ? Number(firstRow?.id) : candidate.rowId;
+
+  return {
+    ...candidate,
+    rowId: persistedRowId,
+    source: 'supabase',
+    tokenCreatedAt: nowIso,
+  };
+}
+
+async function refreshCredential(candidate: ResolvedShopifyCredentials): Promise<ResolvedShopifyCredentials | null> {
+  if (!canAutoRefreshCredential(candidate)) return null;
+
+  const response = await fetch(`https://${candidate.shopDomain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({
+      client_id: candidate.clientId,
+      client_secret: candidate.clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: candidate.refreshToken,
+    }),
+  });
+
+  const text = await response.text().catch(() => '');
+  let payload: any = {};
+  try {
+    payload = text ? JSON.parse(text) : {};
+  } catch {
+    payload = { raw: text.slice(0, 300) };
+  }
+
+  if (!response.ok) {
+    const error = new Error(`Shopify token refresh failed (${response.status}).`);
+    (error as any).status = response.status;
+    (error as any).details = payload;
+    throw error;
+  }
+
+  const nextToken = String(payload?.access_token || '').trim();
+  if (!nextToken) {
+    const error = new Error('Shopify token refresh response did not include access_token.');
+    (error as any).details = payload;
+    throw error;
+  }
+
+  const nextRefreshToken = String(payload?.refresh_token || '').trim() || candidate.refreshToken;
+  const refreshed = {
+    ...candidate,
+    accessToken: nextToken,
+    refreshToken: nextRefreshToken,
+    tokenCreatedAt: new Date().toISOString(),
+  };
+
+  return await persistRefreshedCredential(refreshed);
+}
+
+async function maybeRefreshExpiredPrimaryCandidate(
+  candidates: ResolvedShopifyCredentials[],
+  forceRefresh: boolean
+): Promise<ResolvedShopifyCredentials[]> {
+  if (!shopifyTokenAutoRefresh || candidates.length === 0) return candidates;
+
+  const primary = candidates[0];
+  if (!forceRefresh && !tokenNeedsRefresh(primary)) return candidates;
+
+  const refreshed = await refreshCredential(primary).catch(() => null);
+  if (!refreshed) return candidates;
+
+  const remaining = candidates.slice(1).filter((candidate) => !(
+    candidate.shopDomain === refreshed.shopDomain && candidate.accessToken === refreshed.accessToken
+  ));
+
+  return [refreshed, ...remaining];
 }
 
 function isShopifyAuthFailure(error: unknown) {
@@ -511,6 +688,46 @@ async function shopifyGraphQL(credentials: ResolvedShopifyCredentials, query: st
   return json;
 }
 
+async function fetchPreviewPayloadForCandidate(
+  candidate: ResolvedShopifyCredentials,
+  productsFirst: number,
+  ordersFirst: number,
+  includeCustomerDetails: boolean
+) {
+  const [shopResult, productsResult] = await Promise.all([
+    shopifyGraphQL(candidate, SHOP_QUERY),
+    shopifyGraphQL(candidate, PRODUCTS_QUERY, { first: productsFirst }),
+  ]);
+
+  let ordersResult;
+  let restricted = false;
+  if (includeCustomerDetails) {
+    try {
+      ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY, { first: ordersFirst });
+    } catch (error) {
+      const details = (error as any)?.details || [];
+      const accessDenied = Array.isArray(details)
+        && details.some((entry: any) => String(entry?.extensions?.code || '').toUpperCase() === 'ACCESS_DENIED');
+      if (!accessDenied) {
+        throw error;
+      }
+
+      restricted = true;
+      ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+    }
+  } else {
+    restricted = true;
+    ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+  }
+
+  return {
+    shopResult,
+    productsResult,
+    ordersResult,
+    restricted,
+  };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -520,11 +737,15 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, message: 'Method not allowed' }, 405);
   }
 
-  const credentialCandidates = await resolveShopifyCredentialCandidates();
-  const credentials = credentialCandidates[0] || null;
-
   const url = new URL(req.url);
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
+  const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
+
+  let credentialCandidates = await resolveShopifyCredentialCandidates();
+  if (ensureFreshToken) {
+    credentialCandidates = await maybeRefreshExpiredPrimaryCandidate(credentialCandidates, false);
+  }
+  const credentials = credentialCandidates[0] || null;
 
   if (checkMode) {
     if (!credentials) {
@@ -546,6 +767,10 @@ Deno.serve(async (req: Request) => {
       apiVersion: credentials.apiVersion,
       tokenCreatedAt: credentials.tokenCreatedAt,
       tokenAgeHours: calculateTokenAgeHours(credentials.tokenCreatedAt),
+      tokenMaxAgeHours,
+      tokenNeedsRefresh: tokenNeedsRefresh(credentials),
+      tokenAutoRefreshEnabled: shopifyTokenAutoRefresh,
+      tokenAutoRefreshConfigured: canAutoRefreshCredential(credentials),
       checkedAt: new Date().toISOString(),
     });
   }
@@ -574,33 +799,14 @@ Deno.serve(async (req: Request) => {
     let lastError: unknown = null;
 
     for (let index = 0; index < credentialCandidates.length; index += 1) {
-      const candidate = credentialCandidates[index];
+      let candidate = credentialCandidates[index];
       try {
-        const [shopResult, productsResult] = await Promise.all([
-          shopifyGraphQL(candidate, SHOP_QUERY),
-          shopifyGraphQL(candidate, PRODUCTS_QUERY, { first: productsFirst }),
-        ]);
-
-        let ordersResult;
-        let restricted = false;
-        if (includeCustomerDetails) {
-          try {
-            ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY, { first: ordersFirst });
-          } catch (error) {
-            const details = (error as any)?.details || [];
-            const accessDenied = Array.isArray(details)
-              && details.some((entry: any) => String(entry?.extensions?.code || '').toUpperCase() === 'ACCESS_DENIED');
-            if (!accessDenied) {
-              throw error;
-            }
-
-            restricted = true;
-            ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
-          }
-        } else {
-          restricted = true;
-          ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
-        }
+        const {
+          shopResult,
+          productsResult,
+          ordersResult,
+          restricted,
+        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, includeCustomerDetails);
 
         return jsonResponse({
           ok: true,
@@ -610,6 +816,9 @@ Deno.serve(async (req: Request) => {
           credentialSources: credentialCandidates.map((entry) => entry.source),
           tokenCreatedAt: candidate.tokenCreatedAt,
           tokenAgeHours: calculateTokenAgeHours(candidate.tokenCreatedAt),
+          tokenMaxAgeHours,
+          tokenAutoRefreshEnabled: shopifyTokenAutoRefresh,
+          tokenAutoRefreshConfigured: canAutoRefreshCredential(candidate),
           shop: mapShopifyShop(shopResult.data.shop),
           products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
           orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
@@ -623,9 +832,51 @@ Deno.serve(async (req: Request) => {
         });
       } catch (error) {
         lastError = error;
+
+        if (shopifyTokenAutoRefresh && isShopifyAuthFailure(error)) {
+          const refreshedCandidate = await refreshCredential(candidate).catch(() => null);
+          if (refreshedCandidate) {
+            candidate = refreshedCandidate;
+            try {
+              const {
+                shopResult,
+                productsResult,
+                ordersResult,
+                restricted,
+              } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, includeCustomerDetails);
+
+              return jsonResponse({
+                ok: true,
+                format: 'json',
+                source: 'shopify-admin-graphql',
+                credentialSource: candidate.source,
+                credentialSources: credentialCandidates.map((entry) => entry.source),
+                tokenCreatedAt: candidate.tokenCreatedAt,
+                tokenAgeHours: calculateTokenAgeHours(candidate.tokenCreatedAt),
+                tokenMaxAgeHours,
+                tokenRefreshed: true,
+                tokenAutoRefreshEnabled: shopifyTokenAutoRefresh,
+                tokenAutoRefreshConfigured: canAutoRefreshCredential(candidate),
+                shop: mapShopifyShop(shopResult.data.shop),
+                products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
+                orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
+                restricted,
+                includeCustomerDetails,
+                pageInfo: {
+                  products: productsResult.data.products?.pageInfo || null,
+                  orders: ordersResult.data.orders?.pageInfo || null,
+                },
+                cachedAt: new Date().toISOString(),
+              });
+            } catch (retryError) {
+              lastError = retryError;
+            }
+          }
+        }
+
         const hasNextCandidate = index < credentialCandidates.length - 1;
-        if (!(hasNextCandidate && isShopifyAuthFailure(error))) {
-          throw error;
+        if (!(hasNextCandidate && isShopifyAuthFailure(lastError))) {
+          throw lastError;
         }
       }
     }

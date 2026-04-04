@@ -799,6 +799,9 @@ const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
     }
+    if (!url.searchParams.get('ensureFreshToken')) {
+      url.searchParams.set('ensureFreshToken', '1');
+    }
     url.searchParams.set('_ts', String(Date.now()));
 
     const previewAuthToken = String(SUPABASE_SERVICE_ROLE_KEY || '').trim();
