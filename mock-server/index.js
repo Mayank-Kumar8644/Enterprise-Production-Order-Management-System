@@ -560,6 +560,7 @@ const normalizeShopifyOrder = (order) => ({
   id: order.id,
   name: order.name,
   email: order.email,
+  note: order.note,
   financialStatus: order.displayFinancialStatus,
   fulfillmentStatus: order.displayFulfillmentStatus,
   cancelledAt: order.cancelledAt || null,
@@ -579,6 +580,7 @@ const normalizeShopifyOrder = (order) => ({
     quantity: item.quantity,
     sku: item.sku,
     variantTitle: item.variantTitle,
+    customAttributes: Array.isArray(item.customAttributes) ? item.customAttributes : [],
   })),
 });
 
@@ -676,16 +678,29 @@ const ORDERS_QUERY = `#graphql
           country
           phone
         }
-          billingAddress {
-            name
-            phone
-            address1
-            address2
-            city
-            province
-            zip
-            country
+        billingAddress {
+          name
+          phone
+          address1
+          address2
+          city
+          province
+          zip
+          country
+        }
+        note
+        lineItems(first: 50) {
+          nodes {
+            title
+            quantity
+            sku
+            variantTitle
+            customAttributes {
+              key
+              value
+            }
           }
+        }
       }
       pageInfo {
         hasNextPage

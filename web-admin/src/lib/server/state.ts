@@ -253,6 +253,19 @@ const pruneShopifyState = (state: AppState): AppState => {
   });
 };
 
+const buildShopifyShellState = (factoryState: AppState): AppState => normalizeState({
+  users: factoryState.users,
+  inventory: factoryState.inventory,
+  fabricInventory: factoryState.fabricInventory,
+  productFabricRules: factoryState.productFabricRules,
+  items: [],
+  orders: [],
+  notifications: [],
+  otps: {},
+});
+
+const sanitizeShopifyCacheState = (state: AppState): AppState => buildShopifyShellState(normalizeState(state));
+
 const normalizeToken = (value: unknown) => String(value || '').trim().toUpperCase();
 
 const normalizeOrderIdCandidate = (value: unknown) => {
@@ -392,6 +405,16 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
     lineItems.forEach((lineItem: any, lineIndex: number) => {
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const imageUrl = String(lineItem?.imageUrl || '').trim() || undefined;
+      const itemNotes = Array.isArray(lineItem?.customAttributes)
+        ? lineItem.customAttributes
+          .map((attribute: any) => {
+            const key = String(attribute?.key || '').trim();
+            const value = String(attribute?.value || '').trim();
+            return key && value ? `${key}: ${value}` : value || key;
+          })
+          .filter(Boolean)
+          .join(' | ')
+        : undefined;
 
       for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
         const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineIndex + 1}-${bundleIndex + 1}`;
@@ -417,7 +440,7 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
           currentStage,
           inventoryUsed: false,
           inventorySource: undefined,
-          itemNotes: undefined,
+          itemNotes,
           customer: customerName,
           customerPhone,
           customerEmail,
@@ -460,7 +483,7 @@ const buildShopifyPreviewState = (previewPayload: any, factoryState: AppState): 
       paymentType,
       orderValue: Number(order?.totalPriceSet?.shopMoney?.amount || 0),
       status,
-      orderNotes: undefined,
+      orderNotes: String(order?.note || '').trim() || undefined,
       totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),
       createdAt,
       updatedAt: new Date().toISOString(),
@@ -586,9 +609,11 @@ export async function loadState(options?: { stateId?: string }): Promise<AppStat
       );
     }
 
-    payload = normalizeState(fallbackData.payload);
+    payload = sanitizeShopifyCacheState(fallbackData.payload);
   } else {
-    payload = normalizeState(data.payload);
+    payload = stateId === SHOPIFY_CACHE_STATE_ID
+      ? sanitizeShopifyCacheState(data.payload)
+      : normalizeState(data.payload);
   }
 
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;
@@ -597,7 +622,11 @@ export async function loadState(options?: { stateId?: string }): Promise<AppStat
   if (previewPayload) {
     const factorySource = stateId === FACTORY_STATE_ID
       ? payload
-      : await loadState({ stateId: FACTORY_STATE_ID });
+      : buildShopifyShellState(normalizeState((await supabaseClient
+        .from(SUPABASE_STATE_TABLE)
+        .select('payload')
+        .eq('id', FACTORY_STATE_ID)
+        .maybeSingle()).data?.payload || {}));
     const fromShopify = buildShopifyPreviewState(previewPayload, factorySource);
     const before = signatureForState(nextState);
     const after = signatureForState(fromShopify);
