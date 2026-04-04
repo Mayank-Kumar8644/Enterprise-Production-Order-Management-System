@@ -294,8 +294,12 @@ const toDatePlusDays = (value: string, days: number) => {
 };
 
 const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): PaymentType => {
-  const normalized = String(financialStatus || '').toLowerCase();
-  if (normalized.includes('paid') || normalized.includes('partially')) return 'prepaid';
+  const normalized = String(financialStatus || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+
+  if (normalized === 'paid' || normalized === 'partially_paid') return 'prepaid';
   return 'cod';
 };
 
@@ -305,9 +309,15 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
 ): OrderStatus => {
   if (cancelledAt) return 'cancelled';
 
-  const normalized = String(fulfillmentStatus || '').toLowerCase();
-  if (normalized.includes('fulfilled')) return 'shipped';
-  if (normalized.includes('partial')) return 'inManufacturing';
+  const normalized = String(fulfillmentStatus || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+
+  if (normalized === 'fulfilled') return 'shipped';
+  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'inManufacturing';
+  if (normalized === 'delivered') return 'delivered';
+  if (normalized === 'cancelled') return 'cancelled';
   return 'confirmed';
 };
 
@@ -568,10 +578,10 @@ const shouldSkipSync = (stateId: string) => {
   return Date.now() - last < SHOPIFY_SYNC_INTERVAL_MS;
 };
 
-export async function loadState(options?: { stateId?: string }): Promise<AppState> {
+export async function loadState(options?: { stateId?: string; forceSync?: boolean }): Promise<AppState> {
   const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
   const cached = getCachedState(stateId);
-  if (cached && shouldSkipSync(stateId)) {
+  if (cached && !options?.forceSync && shouldSkipSync(stateId)) {
     return clone(cached);
   }
 
@@ -636,9 +646,11 @@ export async function loadState(options?: { stateId?: string }): Promise<AppStat
           updated_at: new Date().toISOString(),
         }, { onConflict: 'id' });
 
-      if (!syncWriteError) {
-        nextState = fromShopify;
+      if (syncWriteError) {
+        throw new Error(`Failed to persist Shopify cache sync: ${syncWriteError.message}`);
       }
+
+      nextState = fromShopify;
     } else {
       nextState = fromShopify;
     }
@@ -646,13 +658,17 @@ export async function loadState(options?: { stateId?: string }): Promise<AppStat
     const before = signatureForState(payload);
     const after = signatureForState(nextState);
     if (before !== after) {
-      await supabaseClient
+      const { error: pruneWriteError } = await supabaseClient
         .from(SUPABASE_STATE_TABLE)
         .upsert({
           id: stateId,
           payload: nextState,
           updated_at: new Date().toISOString(),
         }, { onConflict: 'id' });
+
+      if (pruneWriteError) {
+        throw new Error(`Failed to persist Shopify cache state: ${pruneWriteError.message}`);
+      }
     }
   }
 
