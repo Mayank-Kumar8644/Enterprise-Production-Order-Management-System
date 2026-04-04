@@ -403,18 +403,7 @@ export default function DashboardPage() {
       const auth = await apiGet<{ user: SessionUser }>('/api/auth/me');
       setCurrentUser(auth.user);
 
-      let data = await apiGet<DashboardPayload>('/api/dashboard');
-
-      const activeStateId = getWebStateId();
-      const hasNoOrders = data.allOrders.length === 0
-        && data.codPendingOrders.length === 0
-        && data.prepaidPendingOrders.length === 0;
-
-      if (activeStateId === 'shopify-cache' && hasNoOrders) {
-        setWebStateId('factory');
-        setStateId('factory');
-        data = await apiGet<DashboardPayload>('/api/dashboard');
-      }
+      const data = await apiGet<DashboardPayload>('/api/dashboard');
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
