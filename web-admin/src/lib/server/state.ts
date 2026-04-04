@@ -891,7 +891,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         .maybeSingle();
 
       payload = fallbackData?.payload
-        ? buildShopifyShellState(normalizeState(unwrapStoredStatePayload(fallbackData.payload)))
+        ? normalizeState(unwrapStoredStatePayload(fallbackData.payload))
         : fallbackState;
     } else {
       payload = fallbackState;
@@ -937,7 +937,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
     const normalizedFactory = normalizeState(unwrapStoredStatePayload(factoryData?.payload || {}));
     if (!isEffectivelyEmptyState(normalizedFactory)) {
-      payload = buildShopifyShellState(normalizedFactory);
+      payload = normalizedFactory;
       await supabaseClient
         .from(SUPABASE_STATE_TABLE)
         .upsert({

@@ -1,8 +1,9 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { listTeamUsers, removeTeamUser, updateTeamUser } from '@/lib/server/operations';
-import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
+import { mutateState } from '@/lib/server/state';
 import { assertCanMutateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
+import { FACTORY_STATE_ID, SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 
 const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
 
@@ -26,7 +27,6 @@ export async function PATCH(
 
   try {
     const payload = await request.json().catch(() => ({}));
-    const stateId = getStateIdFromRequest(request);
 
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
@@ -37,7 +37,12 @@ export async function PATCH(
 
       assertCanMutateTeamUser(auth.actor.role, target.role, nextRole);
       updateTeamUser(state, userId, payload as Record<string, any>);
-    }, { stateId });
+    }, { stateId: FACTORY_STATE_ID });
+
+    await mutateState((state) => {
+      state.users = JSON.parse(JSON.stringify(nextState.users));
+    }, { stateId: SHOPIFY_CACHE_STATE_ID });
+
     return ok(listTeamUsers(nextState));
   } catch (error) {
     const message = (error as Error).message || 'Unable to update user.';
@@ -59,15 +64,18 @@ export async function DELETE(
   }
 
   try {
-    const stateId = getStateIdFromRequest(request);
-
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
       if (!target) throw new Error('User not found.');
 
       assertCanMutateTeamUser(auth.actor.role, target.role);
       removeTeamUser(state, userId);
-    }, { stateId });
+    }, { stateId: FACTORY_STATE_ID });
+
+    await mutateState((state) => {
+      state.users = JSON.parse(JSON.stringify(nextState.users));
+    }, { stateId: SHOPIFY_CACHE_STATE_ID });
+
     return ok(listTeamUsers(nextState));
   } catch (error) {
     const message = (error as Error).message || 'Unable to remove user.';
