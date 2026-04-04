@@ -288,7 +288,7 @@ export default function DashboardPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
-  const [stateId, setStateId] = useState<WebStateId>('shopify-cache');
+  const [stateId, setStateId] = useState<WebStateId>('factory');
   const [viewTab, setViewTab] = useState<ViewTab>('workbench');
   const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
@@ -403,7 +403,19 @@ export default function DashboardPage() {
       const auth = await apiGet<{ user: SessionUser }>('/api/auth/me');
       setCurrentUser(auth.user);
 
-      const data = await apiGet<DashboardPayload>('/api/dashboard');
+      let data = await apiGet<DashboardPayload>('/api/dashboard');
+
+      const activeStateId = getWebStateId();
+      const hasNoOrders = data.allOrders.length === 0
+        && data.codPendingOrders.length === 0
+        && data.prepaidPendingOrders.length === 0;
+
+      if (activeStateId === 'shopify-cache' && hasNoOrders) {
+        setWebStateId('factory');
+        setStateId('factory');
+        data = await apiGet<DashboardPayload>('/api/dashboard');
+      }
+
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
       void loadTeamUsers();
