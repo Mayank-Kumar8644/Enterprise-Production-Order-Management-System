@@ -10,24 +10,21 @@ export async function GET(request: Request) {
       return fail('Unauthorized.', 401);
     }
 
-    const state = await loadState();
-    const user = state.users.find((entry) => String(entry.id) === String(actor.userId));
-    if (!user || user.isActive === false) {
-      return fail('User not found.', 401);
-    }
-
-    const viewRole = resolveWebInterfaceRole(user.role);
+    const state = await loadState().catch(() => null);
+    const user = state?.users.find((entry) => String(entry.id) === String(actor.userId)) || null;
+    const role = user?.role || actor.role;
+    const viewRole = resolveWebInterfaceRole(role);
     if (!viewRole) {
       return fail('This role does not have web dashboard access.', 403);
     }
 
     return ok({
       user: {
-        id: user.id,
-        name: user.name,
-        role: user.role,
-        phone: user.phone,
-        email: user.email,
+        id: user?.id || Number(actor.userId) || 0,
+        name: user?.name || actor.name || 'Web User',
+        role,
+        phone: user?.phone,
+        email: user?.email || actor.email,
         interface: viewRole,
       },
     });
