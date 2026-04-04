@@ -29,8 +29,7 @@ const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SU
 const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
 const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
-const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.EXPO_PUBLIC_SHOPIFY_LOOKBACK_DAYS || 30));
-const SHOPIFY_EXCLUDE_TERMINAL_ORDERS = String(process.env.EXPO_PUBLIC_SHOPIFY_EXCLUDE_TERMINAL_ORDERS || '').trim() === '1';
+const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.EXPO_PUBLIC_SHOPIFY_LOOKBACK_DAYS || 3650));
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
   'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
@@ -351,6 +350,12 @@ const getFabricForItem = (item: ManufacturingItem) => Number(item.fabricConsumpt
 
 const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
+const FABRIC_FREE_READMADE_TOKENS = ['saree', 'dupatta'];
+
+const isFabricFreeReadymadeItem = (item: ManufacturingItem) => {
+  const haystack = `${normalizeName(item.productName)} ${normalizeSku(item.sku)}`;
+  return FABRIC_FREE_READMADE_TOKENS.some((token) => haystack.includes(token));
+};
 
 const getApplicableFabricRules = (db: MockDatabase, item: ManufacturingItem) => {
   const sku = normalizeSku(item.sku);
@@ -364,6 +369,8 @@ const getApplicableFabricRules = (db: MockDatabase, item: ManufacturingItem) => 
 
 const deductFabricForCutting = (db: MockDatabase, item: ManufacturingItem) => {
   if (isTerminalStage(item.currentStage)) return;
+  if (item.inventoryAvailable && Number(item.inventoryQuantityUsed || 0) > 0) return;
+  if (isFabricFreeReadymadeItem(item)) return;
 
   const qty = Math.max(Number(item.quantity || 1), 1);
   const applicableRules = getApplicableFabricRules(db, item);
@@ -530,7 +537,7 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   if (normalized === 'fulfilled') return 'shipped';
   if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'inManufacturing';
   if (normalized === 'delivered') return 'delivered';
-  if (normalized === 'cancelled') return 'cancelled';
+  if (['cancelled', 'returned', 'return_to_sender', 'rto', 'failure'].includes(normalized)) return 'cancelled';
   return 'confirmed';
 };
 
@@ -945,6 +952,29 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
 const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockDatabase | null): MockDatabase => {
   if (!existing) return incoming;
 
+  const mergedInventory = incoming.inventory.map((entry) => {
+    const previousById = existing.inventory.find((candidate) => String(candidate.id) === String(entry.id));
+    const previousBySkuSize = previousById
+      || existing.inventory.find((candidate) => candidate.sku === entry.sku && candidate.size === entry.size);
+    if (!previousBySkuSize) return entry;
+
+    return {
+      ...entry,
+      quantity: Math.max(0, Math.min(Number(entry.quantity || 0), Number(previousBySkuSize.quantity || 0))),
+    };
+  });
+
+  const mergedFabricInventory = incoming.fabricInventory.map((entry) => {
+    const previous = existing.fabricInventory.find((candidate) => String(candidate.id) === String(entry.id));
+    if (!previous) return entry;
+
+    return {
+      ...entry,
+      stockMeters: Math.max(0, Math.min(Number(entry.stockMeters || 0), Number(previous.stockMeters || 0))),
+      reservedMeters: Math.max(0, Math.min(Number(entry.reservedMeters || 0), Number(previous.reservedMeters || 0))),
+    };
+  });
+
   const existingItemsById = new Map(existing.items.map((item) => [String(item.id), item] as const));
   const existingOrdersById = new Map(existing.orders.map((order) => [String(order.id), order] as const));
 
@@ -954,6 +984,8 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
 
     return {
       ...item,
+      customerNote: item.customerNote || previous.customerNote,
+      adminNote: previous.adminNote || item.adminNote || previous.sharedInstructions || item.sharedInstructions,
       currentStage: previous.currentStage || item.currentStage,
       handworkRequired: previous.handworkRequired ?? item.handworkRequired,
       inventoryAvailable: previous.inventoryAvailable ?? item.inventoryAvailable,
@@ -977,7 +1009,9 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
       ...order,
       status: previous?.status || order.status,
       dueDate: previous?.dueDate || order.dueDate,
+      customerNote: order.customerNote || previous?.customerNote,
       orderNotes: previous?.orderNotes || order.orderNotes,
+      adminNote: previous?.adminNote || order.adminNote || previous?.orderNotes || order.orderNotes,
       awbNumber: previous?.awbNumber || order.awbNumber,
       sizeVerified: previous?.sizeVerified ?? order.sizeVerified,
       totalItems: orderItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0) || orderItems.length,
@@ -987,6 +1021,8 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
 
   return enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb({
     ...incoming,
+    inventory: mergedInventory,
+    fabricInventory: mergedFabricInventory,
     items: mergedItems,
     orders: mergedOrders,
   })));
@@ -1003,7 +1039,7 @@ export const syncShopifyDatabase = async () => {
       if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '250');
       if (!syncUrl.searchParams.get('lookbackDays')) syncUrl.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
       if (!syncUrl.searchParams.get('excludeTerminal')) {
-        syncUrl.searchParams.set('excludeTerminal', SHOPIFY_EXCLUDE_TERMINAL_ORDERS ? '1' : '0');
+        syncUrl.searchParams.set('excludeTerminal', '0');
       }
       if (!syncUrl.searchParams.get('includeCustomerDetails')) {
         syncUrl.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -1161,6 +1197,23 @@ const getAssignableRoles = (item: ManufacturingItem) => {
     rework: ['tailor'],
   };
   return map[item.currentStage] || [];
+};
+
+const getAssignableRolesForStage = (stage: string): Array<User['role']> => {
+  const map: Record<string, Array<User['role']>> = {
+    readyForCutting: ['cutting'],
+    inCutting: ['cutting'],
+    readyForStitching: ['tailor'],
+    inStitching: ['tailor'],
+    readyForHandwork: ['handwork'],
+    inHandwork: ['handwork'],
+    readyForQc: ['qc'],
+    readyForPackaging: ['packing'],
+    inPackaging: ['packing'],
+    readyForShipping: ['packing'],
+    rework: ['tailor'],
+  };
+  return map[stage] || [];
 };
 
 const isWorkerRoleAllowed = (item: ManufacturingItem, role: string) => getAssignableRoles(item).includes(role as User['role']);
@@ -1378,6 +1431,8 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const isPrivilegedActor = actorRole === 'admin' || actorRole === 'manager';
   const nextStage = String(body.nextStage || '').trim();
   const actorWorkerId = Number(body.workerId || 0);
+  const previousStage = item.currentStage;
+  const previousRoles = getAssignableRolesForStage(previousStage);
 
   if (!nextStage) throw createError(config, 400, 'nextStage is required.');
 
@@ -1422,7 +1477,16 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   }
 
   item.currentStage = nextStage as ManufacturingItem['currentStage'];
-  if (body.workerId) {
+  const nextRoles = getAssignableRolesForStage(nextStage);
+  const handoffAcrossRoles =
+    previousRoles.length > 0
+    && nextRoles.length > 0
+    && !previousRoles.some((role) => nextRoles.includes(role));
+  if (handoffAcrossRoles && !nextStage.startsWith('in')) {
+    item.assignedWorkerId = undefined;
+    item.assignedWorkerName = undefined;
+  }
+  if (body.workerId && (!handoffAcrossRoles || nextStage.startsWith('in'))) {
     item.assignedWorkerId = body.workerId;
     item.assignedWorkerName = body.workerName;
   }
@@ -1611,7 +1675,9 @@ const applyItemUpdate = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     item.customerPhone = String(body.customerPhone || '').trim() || undefined;
   }
   if (body.sharedInstructions !== undefined) {
-    item.sharedInstructions = String(body.sharedInstructions || '').trim() || undefined;
+    const nextNote = String(body.sharedInstructions || '').trim() || undefined;
+    item.sharedInstructions = nextNote;
+    item.adminNote = nextNote;
   }
   if (body.priority !== undefined && ['urgent', 'high', 'medium', 'low'].includes(String(body.priority))) {
     item.priority = String(body.priority) as ManufacturingItem['priority'];

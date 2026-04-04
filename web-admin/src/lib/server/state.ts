@@ -3,7 +3,6 @@ import {
   FACTORY_STATE_ID,
   SHOPIFY_ADMIN_ACCESS_TOKEN,
   SHOPIFY_API_VERSION,
-  SHOPIFY_EXCLUDE_TERMINAL_ORDERS,
   SHOPIFY_CACHE_STATE_ID,
   SHOPIFY_INCLUDE_CUSTOMER_DETAILS,
   SHOPIFY_LOOKBACK_DAYS,
@@ -24,7 +23,6 @@ import type {
   InventorySource,
   Order,
   OrderItem,
-  OrderStatus,
   PaymentType,
   ReadyInventory,
   User,
@@ -38,7 +36,6 @@ const globalState = globalThis as unknown as {
 
 const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([FACTORY_STATE_ID, SHOPIFY_CACHE_STATE_ID]);
-const TERMINAL_ORDER_STATUSES = new Set<OrderStatus>(['shipped', 'delivered', 'cancelled']);
 
 export const isReadOnlyStateId = (_stateId: string) => false;
 
@@ -123,6 +120,7 @@ const normalizeOrders = (raw: any[]): Order[] => {
     shopifyOrderId: entry?.shopifyOrderId ? String(entry.shopifyOrderId) : undefined,
     orderNumber: String(entry?.orderNumber || entry?.name || `#AUTO${index + 1}`),
     customer: String(entry?.customer || 'Unknown Customer'),
+    customerNote: String(entry?.customerNote || entry?.note || '').trim() || undefined,
     phone: String(entry?.phone || entry?.customerPhone || '').trim() || undefined,
     customerEmail: String(entry?.customerEmail || '').trim().toLowerCase() || undefined,
     address: String(entry?.address || entry?.shippingAddress || '').trim() || undefined,
@@ -131,6 +129,7 @@ const normalizeOrders = (raw: any[]): Order[] => {
     orderValue: Number(entry?.orderValue || 0),
     status: normalizeOrderStatus(entry?.status || entry?.orderStatus),
     orderNotes: String(entry?.orderNotes || '').trim() || undefined,
+    adminNote: String(entry?.adminNote || entry?.orderNotes || '').trim() || undefined,
     totalItems: Number(entry?.totalItems || 0),
     createdAt: String(entry?.createdAt || now).slice(0, 10),
     updatedAt: String(entry?.updatedAt || now),
@@ -149,6 +148,8 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     id: String(entry?.id || `ITEM-AUTO-${index + 1}`),
     orderId: String(entry?.orderId || ''),
     orderNumber: String(entry?.orderNumber || ''),
+    customerNote: String(entry?.customerNote || '').trim() || undefined,
+    adminNote: String(entry?.adminNote || entry?.itemNotes || entry?.sharedInstructions || '').trim() || undefined,
     productName: String(entry?.productName || 'Unnamed Item'),
     productType: String(entry?.productType || '').trim() || undefined,
     sku: String(entry?.sku || 'UNKNOWN-SKU'),
@@ -193,7 +194,7 @@ const normalizeFabricInventory = (raw: any[]): FabricInventory[] => {
       id: String(entry?.id || `FAB-AUTO-${index + 1}`),
       fabricName: String(entry?.fabricName || '').trim(),
       code: String(entry?.code || entry?.sku || '').trim().toUpperCase(),
-      amountLeft: Number(entry?.amountLeft ?? entry?.stockMeters ?? 0),
+      amountLeft: Number((entry?.amountLeft ?? entry?.stockMeters ?? 0)),
     }))
     .filter((entry) => !!entry.fabricName && !!entry.code);
 };
@@ -250,7 +251,6 @@ const pruneShopifyState = (state: AppState): AppState => {
 
   const orders = state.orders.filter((order) => {
     if (order.createdAt < cutoffKey) return false;
-    if (SHOPIFY_EXCLUDE_TERMINAL_ORDERS && TERMINAL_ORDER_STATUSES.has(order.status)) return false;
     return true;
   });
 
@@ -314,7 +314,7 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   if (normalized === 'fulfilled') return 'shipped';
   if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'inManufacturing';
   if (normalized === 'delivered') return 'delivered';
-  if (normalized === 'cancelled') return 'cancelled';
+  if (['cancelled', 'returned', 'return_to_sender', 'rto', 'failure'].includes(normalized)) return 'cancelled';
   return 'confirmed';
 };
 
@@ -358,7 +358,6 @@ const buildShopifyPreviewState = (
     );
 
     if (createdAt < cutoffKey) return;
-    if (SHOPIFY_EXCLUDE_TERMINAL_ORDERS && TERMINAL_ORDER_STATUSES.has(status)) return;
 
     const customerName = (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(
@@ -410,6 +409,8 @@ const buildShopifyPreviewState = (
           id: itemId,
           orderId,
           orderNumber,
+          customerNote: String(order?.note || '').trim() || undefined,
+          adminNote: previousItem?.adminNote || itemNotes,
           productName: String(lineItem?.title || 'Shopify Item'),
           sku: String(lineItem?.sku || `${orderId}-${lineIndex + 1}`),
           size: String(lineItem?.variantTitle || 'N/A'),
@@ -461,6 +462,7 @@ const buildShopifyPreviewState = (
       shopifyOrderId: String(order?.id || '').trim() || undefined,
       orderNumber,
       customer: customerName,
+      customerNote: String(order?.note || '').trim() || undefined,
       phone: customerPhone,
       customerEmail,
       address,
@@ -469,6 +471,7 @@ const buildShopifyPreviewState = (
       orderValue: Number(order?.totalPriceSet?.shopMoney?.amount || 0),
       status: previousOrder?.status || status,
       orderNotes: previousOrder?.orderNotes || String(order?.note || '').trim() || undefined,
+      adminNote: previousOrder?.adminNote || previousOrder?.orderNotes || undefined,
       totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),
       createdAt,
       updatedAt: new Date().toISOString(),
@@ -479,10 +482,32 @@ const buildShopifyPreviewState = (
     });
   });
 
+  const mergedInventory = inventory.map((entry) => {
+    const previousById = existingState?.inventory.find((candidate) => candidate.id === entry.id);
+    const previousBySkuSize = previousById
+      || existingState?.inventory.find((candidate) => candidate.sku === entry.sku && candidate.size === entry.size);
+    if (!previousBySkuSize) return entry;
+
+    return {
+      ...entry,
+      quantity: Math.max(0, Math.min(Number(entry.quantity || 0), Number(previousBySkuSize.quantity || 0))),
+    };
+  });
+
+  const mergedFabricInventory = (factoryState.fabricInventory as FabricInventory[]).map((entry) => {
+    const previous = existingState?.fabricInventory.find((candidate) => candidate.id === entry.id);
+    if (!previous) return entry;
+
+    return {
+      ...entry,
+      amountLeft: Math.max(0, Math.min(Number(entry.amountLeft || 0), Number(previous.amountLeft || 0))),
+    };
+  });
+
   return pruneShopifyState(normalizeState({
     users: factoryState.users as User[],
-    inventory,
-    fabricInventory: factoryState.fabricInventory as FabricInventory[],
+    inventory: mergedInventory,
+    fabricInventory: mergedFabricInventory,
     productFabricRules: factoryState.productFabricRules,
     items: shopifyItems,
     orders: shopifyOrders,
@@ -736,7 +761,7 @@ const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
     if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', String(SHOPIFY_PREVIEW_ORDERS_FIRST));
     if (!url.searchParams.get('lookbackDays')) url.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
     if (!url.searchParams.get('excludeTerminal')) {
-      url.searchParams.set('excludeTerminal', SHOPIFY_EXCLUDE_TERMINAL_ORDERS ? '1' : '0');
+      url.searchParams.set('excludeTerminal', '0');
     }
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');

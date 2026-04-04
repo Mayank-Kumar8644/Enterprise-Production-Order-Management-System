@@ -285,6 +285,17 @@ export const OrderDetailScreen = () => {
           )}
         </View>
 
+        <View style={s.noteRow}>
+          <View style={s.noteCard}>
+            <Text style={s.noteLabel}>Customer Note</Text>
+            <Text style={s.noteValue}>{order.customerNote || 'No customer note provided.'}</Text>
+          </View>
+          <View style={s.noteCard}>
+            <Text style={s.noteLabel}>Manager / Admin Note</Text>
+            <Text style={s.noteValue}>{order.adminNote || order.orderNotes || 'No manager note provided.'}</Text>
+          </View>
+        </View>
+
         {/* Section 14: Shipping Controls */}
         {allItemsReady && order.status !== 'delivered' && (
           <View style={[s.card, s.shippingCard]}>
@@ -428,6 +439,10 @@ const s = StyleSheet.create({
   infoBlock:     { flex: 1, marginBottom: 8 },
   label:         { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 },
   value:         { ...Typography.base, color: Colors.textPrimary, fontWeight: '700' },
+  noteRow:       { flexDirection: 'row', gap: 12, marginBottom: 16 },
+  noteCard:      { flex: 1, backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, ...shadow },
+  noteLabel:     { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
+  noteValue:     { ...Typography.sm, color: Colors.textPrimary, fontWeight: '600', lineHeight: 20 },
 
   shippingCard:  { backgroundColor: Colors.successDim, borderWidth: 1, borderColor: Colors.success + '30' },
   shippingTitle: { ...Typography.xl, color: Colors.success, fontWeight: '800', marginBottom: 8 },

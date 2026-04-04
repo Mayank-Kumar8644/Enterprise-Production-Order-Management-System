@@ -262,10 +262,6 @@ export const ItemDetailScreen = () => {
   const canAct = !!item && (isPrivileged || hasValidScanFor(item.barcode)) && !assignedToAnother;
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
-  
-  // FIX: Allows managers to make inventory decision even if order is 'confirmed' but item was never reviewed
-  const showPreConfirmInventory = isPrivileged && (!item?.inventoryReviewed) && (item?.orderStatus === 'pendingConfirmation' || item?.currentStage === 'confirmed');
-  const canDecideInventory = showPreConfirmInventory;
 
   const actions = useMemo(() => {
     if (!item) return [];
@@ -408,7 +404,7 @@ export const ItemDetailScreen = () => {
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
-    if (!item || (!orderConfirmed && !showPreConfirmInventory) || (!canAct && !showPreConfirmInventory)) {
+    if (!item || !orderConfirmed || !canAct) {
       Alert.alert('Scan required', 'Scan the item QR before making an inventory decision.');
       return;
     }
@@ -555,25 +551,21 @@ export const ItemDetailScreen = () => {
             </View>
           )}
 
-          {showPreConfirmInventory && (
-            <View style={s.scanHintBox}>
-              <Text style={s.scanWarningTitle}>Inventory Control</Text>
-              <Text style={s.scanWarningText}>Mark whether this item is already in inventory before sending to factory floor.</Text>
-              <View style={{ flexDirection: 'row', gap: 12, marginTop: 12 }}>
-                <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => handleInventoryUse(true)}>
-                  <Text style={s.mBtnText}>In Inventory</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[s.mBtn, s.mBtnReject]} onPress={() => handleInventoryUse(false)}>
-                  <Text style={s.mBtnText}>Not In Inventory</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
           <View style={s.assignmentBanner}>
             <Text style={s.assignmentBannerTitle}>Assignment</Text>
             <Text style={s.assignmentBannerText}>{assignmentLabel}</Text>
             {assignedToAnother && !isPrivileged && <Text style={s.assignmentBannerLock}>Another worker owns this item</Text>}
+          </View>
+
+          <View style={s.noteGrid}>
+            <View style={s.noteCard}>
+              <Text style={s.noteLabel}>Customer Note</Text>
+              <Text style={s.noteText}>{item.customerNote || 'No customer note provided.'}</Text>
+            </View>
+            <View style={s.noteCard}>
+              <Text style={s.noteLabel}>Manager / Admin Note</Text>
+              <Text style={s.noteText}>{item.adminNote || 'No manager note provided.'}</Text>
+            </View>
           </View>
 
           <View style={s.metaGrid}>
@@ -653,6 +645,29 @@ export const ItemDetailScreen = () => {
             <TouchableOpacity style={s.qcInspectBtn} onPress={() => setShowQcModal(true)}>
               <Text style={s.qcInspectText}>Perform Inspection</Text>
             </TouchableOpacity>
+          </View>
+        )}
+
+        {orderConfirmed && (
+          <View style={s.actionSection}>
+            <Text style={s.sectionTitle}>Inventory Decision</Text>
+            <Text style={s.helperText}>Mark this individual item as inventory or non-inventory.</Text>
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity
+                style={[s.actionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
+                onPress={() => handleInventoryUse(true)}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>In Inventory</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.actionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
+                onPress={() => handleInventoryUse(false)}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>Not In Inventory</Text>}
+              </TouchableOpacity>
+            </View>
           </View>
         )}
 
@@ -870,6 +885,10 @@ const s = StyleSheet.create({
   assignmentBannerTitle: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
   assignmentBannerText: { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   assignmentBannerLock: { ...Typography.sm, color: Colors.warning, marginTop: 6, fontWeight: '700' },
+  noteGrid: { flexDirection: 'row', gap: 12, marginBottom: 18 },
+  noteCard: { flex: 1, backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, ...shadow },
+  noteLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
+  noteText: { ...Typography.sm, color: Colors.textPrimary, lineHeight: 20, fontWeight: '600' },
   metaGrid:      { flexDirection: 'row', flexWrap: 'wrap', gap: 20 },
   metaCell:      { width: '45%' },
   metaLabel:     { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6 },

@@ -95,6 +95,8 @@ export type OrderItem = {
   id: string;
   orderId: string;
   orderNumber: string;
+  customerNote?: string;
+  adminNote?: string;
   productName: string;
   productType?: string;
   sku: string;
@@ -129,6 +131,7 @@ export type Order = {
   shopifyOrderId?: string;
   orderNumber: string;
   customer: string;
+  customerNote?: string;
   phone?: string;
   customerEmail?: string;
   address?: string;
@@ -137,6 +140,7 @@ export type Order = {
   orderValue: number;
   status: OrderStatus;
   orderNotes?: string;
+  adminNote?: string;
   totalItems?: number;
   createdAt: string;
   updatedAt: string;

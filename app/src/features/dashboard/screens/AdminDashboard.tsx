@@ -691,7 +691,16 @@ export const AdminDashboard = () => {
                   <Text style={s.reviewMeta}>
                     Inventory Decision: {item.reviewInventoryReviewed ? (item.inventoryAvailable ? 'In Inventory' : 'Not In Inventory') : 'Pending'} · Size Verified: {item.reviewSizeVerified ? 'Yes' : 'No'}
                   </Text>
-                  {item.sharedInstructions ? <Text style={s.reviewNote}>Note: {item.sharedInstructions}</Text> : null}
+                  <View style={s.reviewNotesRow}>
+                    <View style={s.reviewNoteCard}>
+                      <Text style={s.reviewNoteLabel}>Customer Note</Text>
+                      <Text style={s.reviewNoteValue}>{item.customerNote || 'No customer note.'}</Text>
+                    </View>
+                    <View style={s.reviewNoteCard}>
+                      <Text style={s.reviewNoteLabel}>Manager / Admin Note</Text>
+                      <Text style={s.reviewNoteValue}>{item.adminNote || item.sharedInstructions || 'No manager note.'}</Text>
+                    </View>
+                  </View>
                   <View style={s.reviewActionRow}>
                     <TouchableOpacity
                       style={[s.reviewActionBtn, s.reviewOkBtn]}
@@ -1164,6 +1173,10 @@ const s = StyleSheet.create({
   reviewName:      { ...Typography.lg, color: Colors.textPrimary, fontWeight: '800' },
   reviewMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 6 },
   reviewNote:      { ...Typography.sm, color: Colors.info, marginTop: 8, fontWeight: '700' },
+  reviewNotesRow:  { flexDirection: 'row', gap: 10, marginTop: 8 },
+  reviewNoteCard:  { flex: 1, backgroundColor: Colors.bg0, borderRadius: Radius.md, padding: 10, borderWidth: 1, borderColor: Colors.border },
+  reviewNoteLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4, fontWeight: '800' },
+  reviewNoteValue: { ...Typography.xs, color: Colors.textPrimary, lineHeight: 18, fontWeight: '600' },
   reviewActionRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
   reviewActionBtn: { flex: 1, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
   reviewOkBtn:    { backgroundColor: Colors.successDim },

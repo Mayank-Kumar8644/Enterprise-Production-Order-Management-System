@@ -78,6 +78,9 @@ export interface ManufacturingItem {
   id: string;
   orderId: string;
   orderNumber: string;
+  customerNote?: string;
+  adminNote?: string;
+  sharedInstructions?: string;
   orderStatus?: OrderStatus;
   orderPaymentType?: 'cod' | 'prepaid';
   orderPriority?: Priority;
@@ -119,6 +122,7 @@ export interface Order {
   id: string;
   orderNumber: string;
   customer: string;
+  customerNote?: string;
   customerEmail?: string;
   phone: string;
   address?: string;
@@ -132,6 +136,7 @@ export interface Order {
   orderValue: number;
   paymentType: 'cod' | 'prepaid';
   status: OrderStatus;
+  adminNote?: string;
   priority?: Priority;
   items: ManufacturingItem[];
   totalItems: number;

@@ -36,8 +36,35 @@ const ROLE_EARNING_RATE: Record<string, number> = {
 
 const LOW_FABRIC_ALERT_AMOUNT = 5;
 
+const STAGES_ALLOWING_SIZE_EDIT = new Set([
+  'pendingConfirmation',
+  'confirmed',
+  'readyForCutting',
+  'inCutting',
+]);
+
+const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
+  readyForCutting: 'cutting',
+  inCutting: 'cutting',
+  readyForStitching: 'tailor',
+  inStitching: 'tailor',
+  rework: 'tailor',
+  readyForHandwork: 'handwork',
+  inHandwork: 'handwork',
+  readyForQc: 'qc',
+  readyForPackaging: 'packing',
+  inPackaging: 'packing',
+  readyForShipping: 'packing',
+};
+
 const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
+const FABRIC_FREE_READMADE_TOKENS = ['saree', 'dupatta'];
+
+const isFabricFreeReadymadeItem = (item: OrderItem) => {
+  const haystack = `${normalizeName(item.productName)} ${normalizeSku(item.sku)}`;
+  return FABRIC_FREE_READMADE_TOKENS.some((token) => haystack.includes(token));
+};
 
 const getApplicableFabricRule = (state: AppState, item: OrderItem) => {
   const sku = normalizeSku(item.sku);
@@ -80,6 +107,13 @@ const pushFabricWarning = (state: AppState, title: string, message: string) => {
 };
 
 const deductFabricForItem = (state: AppState, item: OrderItem) => {
+  if (item.inventoryUsed && Number(item.inventoryQuantityUsed || 0) > 0) {
+    return;
+  }
+  if (isFabricFreeReadymadeItem(item)) {
+    return;
+  }
+
   const qty = Math.max(1, Number(item.quantity || 1));
   const fabric = findFabricBySkuSuffix(state, item);
   if (!fabric) {
@@ -257,11 +291,6 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
       item.assignedWorkerId = undefined;
       item.assignedWorkerName = undefined;
     });
-  } else if (action === 'verify-size') {
-    order.sizeVerified = true;
-    if (order.status === 'pendingConfirmation') {
-      order.status = 'confirmed';
-    }
   } else if (action === 'ship') {
     order.status = 'shipped';
     relatedItems.forEach((item) => {
@@ -293,7 +322,9 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
   }
 
   if (payload.orderNotes !== undefined) {
-    order.orderNotes = String(payload.orderNotes || '').trim() || undefined;
+    const nextOrderNote = String(payload.orderNotes || '').trim() || undefined;
+    order.orderNotes = nextOrderNote;
+    order.adminNote = nextOrderNote;
   }
   if (payload.address !== undefined) {
     order.address = String(payload.address || '').trim() || undefined;
@@ -332,7 +363,19 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 
   const action = String(payload.action || '').trim();
 
+  if (payload.size !== undefined) {
+    const nextSize = String(payload.size || '').trim();
+    if (nextSize) {
+      const currentStage = String(item.currentStage || item.workflowStatus || '');
+      if (!STAGES_ALLOWING_SIZE_EDIT.has(currentStage)) {
+        throw new Error('Size can only be edited before cutting is complete.');
+      }
+      item.size = nextSize;
+    }
+  }
+
   if (action === 'transition') {
+    const previousStage = String(item.currentStage || item.workflowStatus || '');
     const nextStage = String(payload.nextStage || '').trim();
     if (!nextStage) throw new Error('nextStage is required');
 
@@ -345,6 +388,14 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 
     item.currentStage = nextStage as any;
     item.workflowStatus = nextStage as any;
+
+    const prevRole = ASSIGNABLE_ROLE_BY_STAGE[previousStage];
+    const nextRole = ASSIGNABLE_ROLE_BY_STAGE[nextStage];
+    if (prevRole && nextRole && prevRole !== nextRole && !nextStage.startsWith('in')) {
+      item.assignedWorkerId = undefined;
+      item.assignedWorkerName = undefined;
+    }
+
     item.stageTimeline.push({
       stage: nextStage as any,
       startedAt: new Date().toISOString(),
@@ -459,7 +510,9 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   if (payload.itemNotes !== undefined) {
-    item.itemNotes = String(payload.itemNotes || '').trim() || undefined;
+    const nextItemNote = String(payload.itemNotes || '').trim() || undefined;
+    item.itemNotes = nextItemNote;
+    item.adminNote = nextItemNote;
   }
 
   const order = state.orders.find((entry) => entry.id === item.orderId);

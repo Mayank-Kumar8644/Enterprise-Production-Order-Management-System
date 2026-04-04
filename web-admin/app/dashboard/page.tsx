@@ -41,6 +41,8 @@ type ItemRow = {
   id: string;
   orderId: string;
   productName: string;
+  customerNote?: string;
+  adminNote?: string;
   productImage?: string;
   sku: string;
   size: string;
@@ -62,6 +64,7 @@ type OrderRow = {
   id: string;
   orderNumber: string;
   customer: string;
+  customerNote?: string;
   phone?: string;
   customerEmail?: string;
   address?: string;
@@ -70,6 +73,7 @@ type OrderRow = {
   orderValue: number;
   status: string;
   orderNotes?: string;
+  adminNote?: string;
   dueDate: string;
   createdAt?: string;
   sizeVerified?: boolean;
@@ -133,6 +137,14 @@ type CodeRow = {
 };
 
 type CodeMode = 'barcode' | 'qr';
+
+type InventoryGroupedRow = {
+  sku: string;
+  quantity: number;
+  image?: string;
+  sizes: Array<{ size: string; quantity: number }>;
+  sources: string[];
+};
 
 const PDF_CARD_COLUMNS = 2;
 const PDF_PAGE_MARGIN_MM = 10;
@@ -287,6 +299,7 @@ export default function DashboardPage() {
   const [shippingMethod, setShippingMethod] = useState('');
   const [awbNumber, setAwbNumber] = useState('');
   const [itemStageDraft, setItemStageDraft] = useState<Record<string, string>>({});
+  const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
   const [itemWorkerDraft, setItemWorkerDraft] = useState<Record<string, string>>({});
   const [customerHistory, setCustomerHistory] = useState<CustomerHistory | null>(null);
@@ -477,6 +490,7 @@ export default function DashboardPage() {
     setShippingMethod(activeOrder.shippingMethod || '');
     setAwbNumber(activeOrder.awbNumber || '');
     setItemStageDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.currentStage])));
+    setItemSizeDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.size || ''])));
     setItemNoteDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.itemNotes || ''])));
     setItemWorkerDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.assignedWorkerId ? String(item.assignedWorkerId) : ''])));
     setCustomerHistory(null);
@@ -490,8 +504,15 @@ export default function DashboardPage() {
     setError(null);
     try {
       const nextStage = itemStageDraft[item.id];
+      const nextSize = String(itemSizeDraft[item.id] ?? item.size ?? '').trim();
       const workerId = itemWorkerDraft[item.id] ? Number(itemWorkerDraft[item.id]) : undefined;
       const itemNotes = itemNoteDraft[item.id];
+
+      if (nextSize && nextSize !== item.size) {
+        await apiPatch(`/api/items/${item.id}`, {
+          size: nextSize,
+        });
+      }
 
       if (nextStage && nextStage !== item.currentStage) {
         await apiPatch(`/api/items/${item.id}`, {
@@ -640,7 +661,7 @@ export default function DashboardPage() {
     }
   };
 
-  const runOrderAction = async (orderId: string, action: 'confirm' | 'verify-size' | 'ship' | 'deliver' | 'cancel') => {
+  const runOrderAction = async (orderId: string, action: 'confirm' | 'ship' | 'deliver' | 'cancel') => {
     if (!ensureWritableState()) return;
 
     setSaving(true);
@@ -780,6 +801,48 @@ export default function DashboardPage() {
     return Array.from(unique.values());
   }, [payload]);
 
+  const groupedInventoryRows = useMemo<InventoryGroupedRow[]>(() => {
+    if (!payload) return [];
+
+    const imageBySku = new Map<string, string>();
+    payload.allOrders.flatMap((order) => order.items).forEach((item) => {
+      const sku = String(item.sku || '').trim();
+      if (!sku || !item.productImage || imageBySku.has(sku)) return;
+      imageBySku.set(sku, item.productImage);
+    });
+
+    const grouped = new Map<string, { quantity: number; sizes: Map<string, number>; sources: Set<string> }>();
+
+    payload.readyInventory.forEach((inv) => {
+      const sku = String(inv.sku || '').trim();
+      if (!sku) return;
+      const size = String(inv.size || 'N/A').trim() || 'N/A';
+      const qty = Math.max(0, Math.floor(Number(inv.quantity || 0)));
+      if (qty <= 0) return;
+
+      if (!grouped.has(sku)) {
+        grouped.set(sku, { quantity: 0, sizes: new Map<string, number>(), sources: new Set<string>() });
+      }
+
+      const row = grouped.get(sku)!;
+      row.quantity += qty;
+      row.sizes.set(size, (row.sizes.get(size) || 0) + qty);
+      row.sources.add(String(inv.source || '').trim() || 'readyStock');
+    });
+
+    return Array.from(grouped.entries())
+      .map(([sku, row]) => ({
+        sku,
+        quantity: row.quantity,
+        image: imageBySku.get(sku),
+        sizes: Array.from(row.sizes.entries())
+          .map(([size, quantity]) => ({ size, quantity }))
+          .sort((a, b) => a.size.localeCompare(b.size)),
+        sources: Array.from(row.sources.values()).sort((a, b) => a.localeCompare(b)),
+      }))
+      .sort((a, b) => a.sku.localeCompare(b.sku));
+  }, [payload]);
+
   const selectedCodeRows = useMemo(() => codeRows.filter((row) => selectedCodes[row.id]), [codeRows, selectedCodes]);
 
   const toggleCode = (id: string) => {
@@ -813,11 +876,10 @@ export default function DashboardPage() {
       const pageHeight = pdf.internal.pageSize.getHeight();
       const margin = PDF_PAGE_MARGIN_MM;
       const gap = 6;
-      const cardWidth = (pageWidth - margin * 2 - gap) / PDF_CARD_COLUMNS;
-      const cardHeight = 78;
-      const imageSize = 34;
-      const headerHeight = 10;
-      const footerHeight = 14;
+      const columns = codeMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
+      const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
+      const cardHeight = codeMode === 'barcode' ? 58 : 78;
+      const imageHeight = codeMode === 'barcode' ? 22 : 34;
 
       const images = await Promise.all(rows.map(async (row) => ({
         ...row,
@@ -830,7 +892,7 @@ export default function DashboardPage() {
 
       let cursorY = margin + 10;
       images.forEach((row, index) => {
-        const column = index % PDF_CARD_COLUMNS;
+        const column = index % columns;
         if (index > 0 && column === 0) {
           cursorY += cardHeight + gap;
         }
@@ -848,26 +910,19 @@ export default function DashboardPage() {
         pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
 
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(11);
+        pdf.setFontSize(10);
         const labelLines = pdf.splitTextToSize(row.label, cardWidth - 8);
         pdf.text(labelLines, x + 4, y + 7);
 
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(9);
-        pdf.text(row.orderNumber, x + 4, y + 17);
-
-        const imageX = x + (cardWidth - imageSize) / 2;
-        const imageY = y + headerHeight + 3;
-        pdf.addImage(row.image, 'PNG', imageX, imageY, imageSize, imageSize, undefined, 'FAST');
+        const imageWidth = codeMode === 'barcode' ? (cardWidth - 8) : imageHeight;
+        const imageX = x + (cardWidth - imageWidth) / 2;
+        const imageY = y + 11;
+        pdf.addImage(row.image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
 
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(8);
         const valueLines = pdf.splitTextToSize(row.value, cardWidth - 8);
-        pdf.text(valueLines, x + 4, y + cardHeight - footerHeight + 4);
-
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(7);
-        pdf.text(`Page ${pdf.getCurrentPageInfo().pageNumber}`, x + cardWidth - 20, y + cardHeight - 2);
+        pdf.text(valueLines, x + 4, y + cardHeight - 6);
       });
 
       const fileName = `indubindu-${codeMode}-codes-${new Date().toISOString().slice(0, 10)}.pdf`;
@@ -919,7 +974,6 @@ export default function DashboardPage() {
         reviewCustomer: order.customer,
         reviewPaymentType: order.paymentType,
         reviewStatus: order.status,
-        reviewSizeVerified: !!order.sizeVerified,
         reviewInventoryReviewed: typeof item.inventoryUsed === 'boolean',
       }))
     );
@@ -927,7 +981,7 @@ export default function DashboardPage() {
     return all.filter((item) => {
       const eligible =
         (item.reviewPaymentType === 'cod' && item.reviewStatus === 'confirmed') ||
-        (item.reviewPaymentType === 'prepaid' && item.reviewStatus === 'confirmed' && item.reviewSizeVerified);
+        (item.reviewPaymentType === 'prepaid' && item.reviewStatus === 'confirmed');
 
       if (!eligible) return false;
       if (reviewFilter === 'queue') return !item.reviewInventoryReviewed;
@@ -1418,7 +1472,6 @@ export default function DashboardPage() {
                 </div>
                 <div className="action-row">
                   <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || isShopifyReadOnly}>Confirm</button>
-                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'verify-size')} disabled={saving || isShopifyReadOnly}>Verify Size</button>
                   <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || isShopifyReadOnly}>Mark Shipped</button>
                   <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving || isShopifyReadOnly}>Mark Delivered</button>
                   {isAdminView ? (
@@ -1426,6 +1479,17 @@ export default function DashboardPage() {
                   ) : null}
                 </div>
               </div>
+
+                <div className="notes-grid">
+                  <article className="note-card note-card-customer">
+                    <div className="note-card-title">Customer Note</div>
+                    <p className="note-card-text">{activeOrder.customerNote || 'No customer note provided.'}</p>
+                  </article>
+                  <article className="note-card note-card-admin">
+                    <div className="note-card-title">Manager / Admin Note</div>
+                    <p className="note-card-text">{activeOrder.adminNote || activeOrder.orderNotes || 'No manager note yet.'}</p>
+                  </article>
+                </div>
 
               <div className="form-grid">
                 <label>
@@ -1448,10 +1512,13 @@ export default function DashboardPage() {
                   AWB Number
                   <input value={awbNumber} onChange={(e) => setAwbNumber(e.target.value)} placeholder="Enter AWB" />
                 </label>
-                <label>
-                  Order Notes
-                  <textarea value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} rows={2} />
-                </label>
+              </div>
+
+              <div className="notes-grid notes-grid-inline">
+                <article className="note-card note-card-admin note-card-editable">
+                  <div className="note-card-title">Edit Manager / Admin Note</div>
+                  <textarea value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} rows={3} />
+                </article>
               </div>
 
               <div className="action-row">
@@ -1510,6 +1577,18 @@ export default function DashboardPage() {
                     </div>
                     <p className="item-meta">SKU {item.sku} • Size {item.size} • Qty {item.quantity} • Barcode {item.barcode}</p>
                     <p className="item-meta">Worker {item.assignedWorkerName || 'Unassigned'} • Inventory {item.inventoryUsed ? `Used${item.inventoryQuantityUsed ? ` (${item.inventoryQuantityUsed})` : ''} (${item.inventorySource || 'n/a'})` : 'Not used'}</p>
+                    {(item.customerNote || item.adminNote) ? (
+                      <div className="item-notes-grid">
+                        <div className="item-note-chip">
+                          <span>Customer Note</span>
+                          <p>{item.customerNote || 'No customer note.'}</p>
+                        </div>
+                        <div className="item-note-chip">
+                          <span>Manager / Admin Note</span>
+                          <p>{item.adminNote || 'No manager note.'}</p>
+                        </div>
+                      </div>
+                    ) : null}
 
                     <div className="item-history">
                       <strong>Product Status History</strong>
@@ -1527,6 +1606,13 @@ export default function DashboardPage() {
                     </div>
 
                     <div className={isAdminView ? 'item-form-grid' : 'item-form-grid manager-grid'}>
+                      <label>
+                        Size
+                        <input
+                          value={itemSizeDraft[item.id] ?? item.size}
+                          onChange={(e) => setItemSizeDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        />
+                      </label>
                       <label>
                         Stage
                         <select
@@ -1707,13 +1793,19 @@ export default function DashboardPage() {
           </article>
           <article className="panel inventory-panel">
             <h3>Ready Product Inventory</h3>
-            <div className="stack-list">
-              {payload.readyInventory.map((inv) => (
-                <div key={inv.id} className="mini-row clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); setTab('all'); }}>
-                  <strong>{inv.sku}</strong>
-                  <span>{inv.size} • qty {inv.quantity} • {inv.source}</span>
-                </div>
+            <div className="inventory-product-grid">
+              {groupedInventoryRows.map((inv) => (
+                <article key={inv.sku} className="inventory-product-card clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); setTab('all'); }}>
+                  {inv.image ? <img src={inv.image} alt={inv.sku} className="inventory-product-thumb" loading="lazy" /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
+                  <div className="inventory-product-copy">
+                    <strong>{inv.sku}</strong>
+                    <span>Total qty {inv.quantity}</span>
+                    <span>Sizes: {inv.sizes.map((sizeRow) => `${sizeRow.size} (${sizeRow.quantity})`).join(', ')}</span>
+                    <span>Sources: {inv.sources.join(', ')}</span>
+                  </div>
+                </article>
               ))}
+              {!groupedInventoryRows.length ? <p className="empty-text">No ready inventory available.</p> : null}
             </div>
           </article>
           <article className="panel inventory-panel inventory-rules-panel">
