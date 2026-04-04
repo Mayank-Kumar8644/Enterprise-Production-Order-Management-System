@@ -418,6 +418,14 @@ const STAGE_ROLE_MAP = {
   rework: ['tailor'],
 };
 
+const ACTIVE_ASSIGNMENT_STAGES = new Set([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'rework',
+  'inPackaging',
+]);
+
 const getOrderForItem = (item) => orders.find(o => o.id === item.orderId);
 
 const getOrderPriority = (order) => {
@@ -428,6 +436,12 @@ const getOrderPriority = (order) => {
 };
 
 const getAssignableRoles = (item) => STAGE_ROLE_MAP[item.currentStage] || [];
+
+const getAssignableRolesForStage = (stage) => STAGE_ROLE_MAP[String(stage || '').trim()] || [];
+
+const getAssignablePrimaryRoleForStage = (stage) => getAssignableRolesForStage(stage)[0] || null;
+
+const shouldKeepAssignmentForStage = (stage) => ACTIVE_ASSIGNMENT_STAGES.has(String(stage || '').trim());
 
 const isWorkerRoleAllowed = (item, role) => getAssignableRoles(item).includes(role);
 
@@ -580,9 +594,31 @@ const normalizeShopifyOrder = (order) => ({
     quantity: item.quantity,
     sku: item.sku,
     variantTitle: item.variantTitle,
-    customAttributes: Array.isArray(item.customAttributes) ? item.customAttributes : [],
+    customAttributes: Array.isArray(item.customAttributes)
+      ? item.customAttributes
+        .map((attribute) => ({
+          key: String(attribute?.key || '').trim(),
+          value: String(attribute?.value || '').trim(),
+        }))
+        .filter((attribute) => attribute.key || attribute.value)
+      : [],
   })),
 });
+
+const buildLineItemCustomerNote = (lineItem, fallback = '') => {
+  const propertyRows = Array.isArray(lineItem?.properties)
+    ? lineItem.properties
+      .map((entry) => {
+        const key = String(entry?.name || entry?.key || '').trim();
+        const value = String(entry?.value || '').trim();
+        return key && value ? `${key}: ${value}` : value || key;
+      })
+      .filter(Boolean)
+    : [];
+
+  if (propertyRows.length) return propertyRows.join(' | ');
+  return String(fallback || '').trim() || undefined;
+};
 
 const SHOP_QUERY = `#graphql
   query ShopifyPreviewShop {
@@ -1065,6 +1101,8 @@ const normalizeItemForState = (item, orderCollection, itemCollection) => {
     legacyBarcodes: legacySet.size > 0 ? Array.from(legacySet) : undefined,
     productImages: item.productImages || [item.productImage].filter(Boolean),
     measurementImage: item.measurementImage || DEFAULT_MEASUREMENT_IMAGE,
+    customerNote: String(item.customerNote || order?.customerNote || '').trim() || undefined,
+    adminNote: String(item.adminNote || item.sharedInstructions || '').trim() || undefined,
     orderStatus: order?.status,
     orderPaymentType: order?.paymentType,
     orderPriority: getOrderPriorityInCollection(order, itemCollection),
@@ -1073,6 +1111,8 @@ const normalizeItemForState = (item, orderCollection, itemCollection) => {
 
 const normalizeOrderForState = (order, orderCollection, itemCollection) => ({
   ...order,
+  customerNote: String(order.customerNote || '').trim() || undefined,
+  adminNote: String(order.adminNote || order.orderNotes || '').trim() || undefined,
   priority: getOrderPriorityInCollection(order, itemCollection),
   items: itemCollection
     .filter((item) => item.orderId === order.id)
@@ -1349,6 +1389,7 @@ app.post('/shopify/webhooks/:topic', async (req, res) => {
           shopifyOrderId: String(payload.id || payload.admin_graphql_api_id || '').trim() || undefined,
           orderNumber: String(payload.name || '').trim() || `#${nextOrderId.replace(/^O-/, '')}`,
           customer: String(payload.customer?.first_name || payload.customer?.name || 'Shopify Customer').trim(),
+          customerNote: String(payload.note || '').trim() || undefined,
           phone: String(payload.phone || payload.customer?.phone || '').trim() || undefined,
           customerEmail: String(payload.email || payload.customer?.email || '').trim() || undefined,
           address: formatAddress(payload.shipping_address?.address1, payload.shipping_address?.address2, payload.shipping_address?.city, payload.shipping_address?.province, payload.shipping_address?.country),
@@ -1375,6 +1416,8 @@ app.post('/shopify/webhooks/:topic', async (req, res) => {
             id: itemId,
             orderId: order.id,
             orderNumber: order.orderNumber,
+            customerNote: buildLineItemCustomerNote(lineItem, order.customerNote),
+            adminNote: undefined,
             productName: String(lineItem.title || `Item ${itemId}`).trim(),
             productImage: String(lineItem.image?.src || '').trim() || undefined,
             sku: String(lineItem.sku || `SKU-${itemId}`).trim(),
@@ -1404,6 +1447,7 @@ app.post('/shopify/webhooks/:topic', async (req, res) => {
     }
 
     if (topic === 'orders/updated' && order) {
+      order.customerNote = String(payload.note || order.customerNote || '').trim() || order.customerNote;
       order.customer = String(payload.customer?.first_name || payload.customer?.name || order.customer || '').trim() || order.customer;
       order.phone = String(payload.phone || payload.customer?.phone || order.phone || '').trim() || order.phone;
       order.customerEmail = String(payload.email || payload.customer?.email || order.customerEmail || '').trim() || order.customerEmail;
@@ -1737,6 +1781,9 @@ app.post('/items/:id/transition', async (req, res) => {
   console.log(`[ITEM] Transitioning ${req.params.id} to ${req.body.nextStage}`);
   const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
+  const nextStage = String(req.body.nextStage || '').trim();
+  if (!nextStage) return res.status(400).json({ message: 'nextStage is required.' });
+  const previousStage = String(item.currentStage || '').trim();
   const order = getOrderForItemInCollection(item, modeOrders);
   if (order && order.status === 'pendingConfirmation') return res.status(409).json({ message: 'Order must be confirmed before workflow actions.' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before starting work.' });
@@ -1752,25 +1799,34 @@ app.post('/items/:id/transition', async (req, res) => {
   const now = new Date().toISOString();
   
   // If moving from a "ready" to "in" stage, record start time
-  if (req.body.nextStage.startsWith('in')) {
+  if (nextStage.startsWith('in')) {
     item.stageTimeline.push({
-      stage: req.body.nextStage,
+      stage: nextStage,
       startedAt: now,
       workerId: req.body.workerId,
       workerName: req.body.workerName
     });
   } 
   // If moving from an "in" to a "ready" stage, record complete time on the current "in" stage
-  else if (item.currentStage.startsWith('in') && req.body.nextStage.startsWith('ready')) {
+  else if (previousStage.startsWith('in') && nextStage.startsWith('ready')) {
     const currentTimeline = item.stageTimeline.find(t => t.stage === item.currentStage);
     if (currentTimeline) {
       currentTimeline.completedAt = now;
     }
   }
 
-  item.currentStage = req.body.nextStage;
+  item.currentStage = nextStage;
 
-  if (req.body.workerId) {
+  const previousRole = getAssignablePrimaryRoleForStage(previousStage);
+  const nextRole = getAssignablePrimaryRoleForStage(nextStage);
+  const crossRoleReadyHandoff = !!previousRole && !!nextRole && previousRole !== nextRole && !nextStage.startsWith('in');
+
+  if (!shouldKeepAssignmentForStage(nextStage) || crossRoleReadyHandoff) {
+    item.assignedWorkerId = null;
+    item.assignedWorkerName = null;
+  }
+
+  if (req.body.workerId && shouldKeepAssignmentForStage(nextStage)) {
     item.assignedWorkerId = req.body.workerId;
     item.assignedWorkerName = req.body.workerName;
   }
@@ -1795,19 +1851,35 @@ app.post('/items/:id/qc', async (req, res) => {
   console.log(`[QC] Decision for ${req.params.id}: ${req.body.approved ? 'Approved' : 'Rejected'}`);
   const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
+  if (item.currentStage !== 'readyForQc') return res.status(409).json({ message: 'QC can only be performed from readyForQc stage.' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before QC.' });
-  if (!req.body.approved && !(req.body.rejectionReason || '').trim()) {
+  const approved = !!req.body.approved;
+  const rejectionReason = String(req.body.rejectionReason || '').trim();
+  if (!approved && !rejectionReason) {
     return res.status(400).json({ message: 'Rejection reason is required when rejecting during QC.' });
   }
 
+  const inspectedAt = new Date().toISOString();
   item.qcDecision = {
-    approved: !!req.body.approved,
-    rejectionReason: req.body.approved ? undefined : (req.body.rejectionReason || null),
-    inspectedAt: new Date().toISOString(),
+    approved,
+    rejectionReason: approved ? undefined : rejectionReason,
+    inspectedAt,
     inspectorId: req.body.inspectorId || null,
   };
-  item.rejectionReason = req.body.approved ? null : (req.body.rejectionReason || null);
-  item.currentStage = req.body.approved ? 'readyForPackaging' : 'rework';
+  item.rejectionReason = approved ? null : rejectionReason;
+
+  const latestQcTimeline = [...(item.stageTimeline || [])].reverse().find((entry) => entry.stage === 'readyForQc' && !entry.completedAt);
+  if (latestQcTimeline) {
+    latestQcTimeline.completedAt = inspectedAt;
+    latestQcTimeline.workerId = req.body.inspectorId || latestQcTimeline.workerId;
+    latestQcTimeline.workerName = req.body.inspectorName || latestQcTimeline.workerName;
+  }
+
+  item.currentStage = approved ? 'readyForPackaging' : 'rework';
+  item.assignedWorkerId = null;
+  item.assignedWorkerName = null;
+  item.stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+  item.stageTimeline.push({ stage: item.currentStage, startedAt: inspectedAt });
 
   if (modeState.mode === 'shopify') {
     try {
@@ -1837,17 +1909,23 @@ app.post('/items/:id/inventory-decision', async (req, res) => {
   item.inventoryAvailable = !!req.body.useInventory;
   item.inventoryReviewed = true;
   item.inventorySource = req.body.useInventory ? 'readyStock' : null;
+  item.inventoryQuantityUsed = req.body.useInventory ? Math.max(1, Math.floor(Number(req.body.inventoryQuantityUsed || 1))) : 0;
 
   if (order?.status !== 'pendingConfirmation') {
     if (req.body.useInventory) {
       item.currentStage = 'readyForQc';
       if (req.body.inventoryId) {
         const invItem = modeInventory.find(i => i.id === req.body.inventoryId);
-        if (invItem && invItem.quantity > 0) invItem.quantity -= 1;
+        if (invItem && invItem.quantity > 0) {
+          const deductQty = Math.max(1, Math.floor(Number(item.inventoryQuantityUsed || 1)));
+          invItem.quantity = Math.max(0, Number(invItem.quantity || 0) - deductQty);
+        }
       }
     } else {
       item.currentStage = 'readyForCutting';
     }
+    item.assignedWorkerId = null;
+    item.assignedWorkerName = null;
   }
 
   if (mode === 'shopify') {
@@ -1870,6 +1948,11 @@ app.post('/items/:id/assign', async (req, res) => {
 
   const item = findItemInCollection(req.params.id, modeItems);
   if (!item) return res.status(404).json({ message: 'Item not found' });
+  if (!shouldKeepAssignmentForStage(item.currentStage)) {
+    item.assignedWorkerId = null;
+    item.assignedWorkerName = null;
+    return res.status(409).json({ message: 'Worker assignment is only allowed when work is in progress.' });
+  }
   const order = getOrderForItemInCollection(item, modeOrders);
   if (order && order.status === 'pendingConfirmation') return res.status(409).json({ message: 'Order must be confirmed before assignment.' });
   if (!hasValidScan(req, item)) return res.status(403).json({ message: 'Scan the item QR before assignment.' });
@@ -1943,7 +2026,17 @@ app.post('/items/:id/update', async (req, res) => {
     item.customerPhone = String(req.body.customerPhone || '').trim() || undefined;
   }
   if (req.body.sharedInstructions !== undefined) {
-    item.sharedInstructions = String(req.body.sharedInstructions || '').trim() || undefined;
+    const nextNote = String(req.body.sharedInstructions || '').trim() || undefined;
+    item.sharedInstructions = nextNote;
+    item.adminNote = nextNote;
+  }
+  if (req.body.adminNote !== undefined) {
+    const nextAdminNote = String(req.body.adminNote || '').trim() || undefined;
+    item.adminNote = nextAdminNote;
+    item.sharedInstructions = nextAdminNote;
+  }
+  if (req.body.customerNote !== undefined) {
+    item.customerNote = String(req.body.customerNote || '').trim() || undefined;
   }
   if (req.body.priority !== undefined && ['urgent', 'high', 'medium', 'low'].includes(String(req.body.priority))) {
     item.priority = String(req.body.priority);

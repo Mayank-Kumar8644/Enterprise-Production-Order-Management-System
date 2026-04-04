@@ -531,7 +531,7 @@ export const AdminDashboard = () => {
           </View>
           <View style={s.headerPrimaryActions}>
             <TouchableOpacity style={[s.scanBtn, s.reloadBtn]} onPress={() => { void onRefresh(); }}>
-              <Text style={s.scanBtnText}>Reload</Text>
+              <Text style={s.reloadBtnText}>Reload</Text>
             </TouchableOpacity>
             <TouchableOpacity style={s.scanBtn} onPress={openScanner}>
               <Text style={s.scanBtnText}>Scan QR</Text>
@@ -1109,7 +1109,8 @@ const s = StyleSheet.create({
   logoutBtn:     { alignSelf: 'flex-end', paddingVertical: 8, paddingHorizontal: 14, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
   logoutText:    { ...Typography.sm, color: Colors.brand, fontWeight: '700' },
   scanBtn:       { paddingVertical: 8, paddingHorizontal: 12, borderRadius: Radius.md, backgroundColor: Colors.brand },
-  reloadBtn:     { backgroundColor: Colors.bg0 },
+  reloadBtn:     { backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
+  reloadBtnText: { color: Colors.textPrimary, ...Typography.sm, fontWeight: '800' },
   exportBtn:     { backgroundColor: Colors.info },
   scanBtnText:   { color: Colors.white, ...Typography.sm, fontWeight: '800' },
   
