@@ -343,6 +343,9 @@ export default function DashboardPage() {
 
   const isAdminView = currentUser?.interface === 'admin';
   const isShopifyReadOnly = false;
+  const canManageTeamUsers = currentUser?.role === 'admin'
+    || currentUser?.role === 'manager'
+    || currentUser?.role === 'manufacturing_manager';
 
   const manageableRoles = useMemo(() => {
     if (currentUser?.role === 'admin') return ['manager', 'manufacturing_manager', ...MANAGER_TEAM_ROLES];
@@ -390,7 +393,13 @@ export default function DashboardPage() {
       const users = await apiGet<TeamUser[]>('/api/users', selectedStateId);
       setTeamUsers(users);
     } catch (err) {
-      setError((err as Error).message || 'Unable to load team users.');
+      const message = (err as Error).message || 'Unable to load team users.';
+      if (/forbidden|unauthorized/i.test(message)) {
+        setTeamUsers([]);
+        return;
+      }
+
+      setError(message);
     } finally {
       setTeamLoading(false);
     }
@@ -408,7 +417,11 @@ export default function DashboardPage() {
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
-      void loadTeamUsers(activeStateId);
+      if (['admin', 'manager', 'manufacturing_manager'].includes(auth.user.role)) {
+        void loadTeamUsers(activeStateId);
+      } else {
+        setTeamUsers([]);
+      }
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
       setActiveOrderId((prev) => prev || firstOrder?.id || null);
@@ -1416,7 +1429,9 @@ export default function DashboardPage() {
         <button className={viewTab === 'workbench' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('workbench')}>Workbench</button>
         <button className={viewTab === 'review' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('review')}>Inventory Queue {reviewCount > 0 ? `(${reviewCount})` : ''}</button>
         <button className={viewTab === 'inventory' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
-        <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
+        {canManageTeamUsers ? (
+          <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
+        ) : null}
         <button className={viewTab === 'codes' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('codes')}>Codes</button>
         <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
       </section>
@@ -1867,7 +1882,7 @@ export default function DashboardPage() {
         </section>
       ) : null}
 
-      {viewTab === 'team' ? (
+      {viewTab === 'team' && canManageTeamUsers ? (
         <section className="panel team-panel">
           <div className="team-header">
             <h3>Team Management</h3>
