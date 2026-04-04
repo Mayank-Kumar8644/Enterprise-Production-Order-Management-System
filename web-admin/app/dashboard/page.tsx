@@ -288,7 +288,7 @@ export default function DashboardPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
-  const [stateId, setStateId] = useState<WebStateId>('factory');
+  const [stateId, setStateId] = useState<WebStateId>('shopify-cache');
   const [viewTab, setViewTab] = useState<ViewTab>('workbench');
   const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');

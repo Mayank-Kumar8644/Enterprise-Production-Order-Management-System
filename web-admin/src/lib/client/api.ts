@@ -3,9 +3,9 @@ const WEB_STATE_STORAGE_KEY = 'indubindu.web.state-id';
 export type WebStateId = 'factory' | 'shopify-cache';
 
 export function getWebStateId(): WebStateId {
-  if (typeof window === 'undefined') return 'factory';
+  if (typeof window === 'undefined') return 'shopify-cache';
   const token = String(window.localStorage.getItem(WEB_STATE_STORAGE_KEY) || '').trim();
-  return token === 'shopify-cache' ? 'shopify-cache' : 'factory';
+  return token === 'factory' ? 'factory' : 'shopify-cache';
 }
 
 export function setWebStateId(stateId: WebStateId) {
