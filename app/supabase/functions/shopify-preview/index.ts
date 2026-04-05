@@ -59,10 +59,10 @@ function normalizeDomain(value: string | undefined) {
   return String(value || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
 }
 
-function parsePreviewLimit(value: string | null, fallback: number) {
+function parsePreviewLimit(value: string | null, fallback: number, maxLimit = 250) {
   const nextValue = Number.parseInt(value || '', 10);
   if (!Number.isFinite(nextValue) || nextValue <= 0) return fallback;
-  return Math.min(nextValue, 250);
+  return Math.min(nextValue, maxLimit);
 }
 
 function parsePreviewLookbackDays(value: string | null, fallback: number) {
@@ -713,9 +713,10 @@ async function fetchOrdersWithPagination(
   let afterCursor: string | null = null;
   let lastPageInfo: any = null;
   let pageCount = 0;
+  const maxPages = Math.max(20, Math.ceil(ordersFirst / 100) + 10);
 
-  while (hasNextPage && collectedNodes.length < ordersFirst && pageCount < 10) {
-    const batchSize = Math.min(50, ordersFirst - collectedNodes.length);
+  while (hasNextPage && collectedNodes.length < ordersFirst && pageCount < maxPages) {
+    const batchSize = Math.min(100, ordersFirst - collectedNodes.length);
     const result = await shopifyGraphQL(candidate, query, {
       first: batchSize,
       query: ordersQuery || null,
@@ -798,17 +799,20 @@ Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
   const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
-  const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40);
-  const ordersFirst = 250;
+  const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40, 100);
+  const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5000, 10000);
   const lookbackDays = Math.max(3650, parsePreviewLookbackDays(url.searchParams.get('lookbackDays'), 3650));
   const excludeTerminal = parseBoolean(url.searchParams.get('excludeTerminal'), false);
+  const activeOnly = parseBoolean(url.searchParams.get('activeOnly'), true);
   const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
   const searchToken = normalizeSearchToken(url.searchParams.get('search'));
 
   const lookbackDate = new Date();
   lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
   const lookbackKey = lookbackDate.toISOString().slice(0, 10);
-  const ordersQuery = searchToken ? `name:#${searchToken}` : `created_at:>=${lookbackKey}`;
+  const ordersQuery = searchToken
+    ? `name:#${searchToken}`
+    : (activeOnly ? 'status:open' : `created_at:>=${lookbackKey}`);
 
   let credentialCandidates = await resolveShopifyCredentialCandidates();
   if (ensureFreshToken) {
@@ -876,7 +880,9 @@ Deno.serve(async (req: Request) => {
         const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
         const orders = allOrders
           .filter((order: any) => String(order.createdAt || '').slice(0, 10) >= lookbackKey || !searchToken)
-          .filter((order: any) => excludeTerminal ? !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase()) : true);
+          .filter((order: any) => (excludeTerminal || activeOnly)
+            ? !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase())
+            : true);
 
         return jsonResponse({
           ok: true,
@@ -895,6 +901,7 @@ Deno.serve(async (req: Request) => {
           filters: {
             lookbackDays,
             excludeTerminal,
+            activeOnly,
             search: searchToken || null,
           },
           restricted,
@@ -923,7 +930,9 @@ Deno.serve(async (req: Request) => {
               const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
               const orders = allOrders
                 .filter((order: any) => String(order.createdAt || '').slice(0, 10) >= lookbackKey || !searchToken)
-                .filter((order: any) => excludeTerminal ? !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase()) : true);
+                .filter((order: any) => (excludeTerminal || activeOnly)
+                  ? !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase())
+                  : true);
 
               return jsonResponse({
                 ok: true,
@@ -943,6 +952,7 @@ Deno.serve(async (req: Request) => {
                 filters: {
                   lookbackDays,
                   excludeTerminal,
+                  activeOnly,
                   search: searchToken || null,
                 },
                 restricted,

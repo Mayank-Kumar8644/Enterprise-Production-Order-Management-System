@@ -359,6 +359,10 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   return 'confirmed';
 };
 
+const isTerminalOrderStatus = (status: unknown) => {
+  return ['shipped', 'delivered', 'cancelled'].includes(String(status || '').trim());
+};
+
 export const buildShopifyPreviewState = (
   previewPayload: any,
   factoryState: AppState,
@@ -398,7 +402,7 @@ export const buildShopifyPreviewState = (
       order?.cancelledAt,
     );
 
-    if (createdAt < cutoffKey) return;
+    if (createdAt < cutoffKey && isTerminalOrderStatus(status)) return;
 
     const customerName = (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(
@@ -829,7 +833,7 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
   try {
     const url = new URL(SHOPIFY_PREVIEW_URL);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
-    const normalizedOrdersFirst = 250;
+    const normalizedOrdersFirst = 5000;
     url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
     const requestedLookbackDays = Number.parseInt(String(url.searchParams.get('lookbackDays') || SHOPIFY_LOOKBACK_DAYS), 10);
     const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
@@ -837,7 +841,10 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
       : 3650;
     url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
     if (!url.searchParams.get('excludeTerminal')) {
-      url.searchParams.set('excludeTerminal', '0');
+      url.searchParams.set('excludeTerminal', '1');
+    }
+    if (!url.searchParams.get('activeOnly')) {
+      url.searchParams.set('activeOnly', '1');
     }
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -1012,6 +1019,9 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   if (stateId === SHOPIFY_CACHE_STATE_ID && SHOPIFY_SYNC_FROM_PREVIEW) {
     const previewPayload = await fetchShopifyPreviewPayload();
+    if (!previewPayload && options?.forceSync) {
+      throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
+    }
     if (previewPayload) {
       let factoryState = getCachedState(FACTORY_STATE_ID);
       if (!factoryState) {
