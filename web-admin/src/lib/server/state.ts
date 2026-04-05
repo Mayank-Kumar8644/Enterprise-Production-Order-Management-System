@@ -570,6 +570,12 @@ export const buildShopifyPreviewState = (
 
 const normalizeShopDomain = (value: string) => value.replace(/^https?:\/\//, '').replace(/\/+$/, '');
 
+const normalizeSearchToken = (value: string | null) => {
+  const token = String(value || '').trim();
+  if (!token) return '';
+  return token.replace(/^O-/i, '').replace(/^#/, '').trim();
+};
+
 const normalizeImageUrl = (value: unknown) => {
   const token = String(value || '').trim();
   if (!token) return undefined;
