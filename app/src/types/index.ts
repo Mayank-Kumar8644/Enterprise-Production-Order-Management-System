@@ -98,6 +98,7 @@ export interface ManufacturingItem {
   barcode: string;
   legacyBarcodes?: string[];
   currentStage: ManufacturingStage;
+  workflowStatus?: ManufacturingStage;
   nextStage?: ManufacturingStage;
   handworkRequired: boolean;
   inventoryAvailable: boolean;
@@ -110,7 +111,6 @@ export interface ManufacturingItem {
   customer: string;
   customerPhone?: string;
   customerEmail?: string;
-  sharedInstructions?: string;
   dueDate: string;
   createdAt: string;
   stageTimeline: StageTimestamp[];
@@ -137,6 +137,7 @@ export interface Order {
   paymentType: 'cod' | 'prepaid';
   status: OrderStatus;
   adminNote?: string;
+  orderNotes?: string;
   priority?: Priority;
   items: ManufacturingItem[];
   totalItems: number;

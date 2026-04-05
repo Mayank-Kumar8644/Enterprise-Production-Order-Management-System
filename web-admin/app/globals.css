@@ -339,6 +339,21 @@ textarea {
   gap: 8px;
 }
 
+.pagination-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 4px;
+}
+
+.page-indicator {
+  font-size: 12px;
+  font-weight: 700;
+  color: #6f3e47;
+}
+
 .order-row {
   text-align: left;
   border: 1px solid #e6c2c9;

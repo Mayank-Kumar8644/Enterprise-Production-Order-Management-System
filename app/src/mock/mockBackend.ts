@@ -28,6 +28,8 @@ const SUPABASE_SHOPIFY_CACHE_ID = String(process.env.EXPO_PUBLIC_SUPABASE_SHOPIF
 const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SUPABASE_CACHE_TTL_MS || 120_000));
 const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
 const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
+const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
 const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.EXPO_PUBLIC_SHOPIFY_LOOKBACK_DAYS || 3650));
 const ACTIVE_STAGES = new Set([
@@ -81,7 +83,17 @@ const generateOtp = () => String(Math.floor(100000 + Math.random() * 900000));
 const getShopifyPreviewUrl = () => {
   if (SHOPIFY_PREVIEW_URL) return SHOPIFY_PREVIEW_URL;
   if (API_URL) return `${API_URL.replace(/\/+$/, '')}/shopify/preview`;
+  if (SUPABASE_URL) return `${SUPABASE_URL}/functions/v1/shopify-preview`;
   return '';
+};
+
+const buildShopifyPreviewHeaders = () => {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (SUPABASE_ANON_KEY) {
+    headers.apikey = SUPABASE_ANON_KEY;
+    headers.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+  }
+  return headers;
 };
 
 const fetchShopifyPreviewPayload = async (options?: { search?: string }) => {
@@ -91,10 +103,13 @@ const fetchShopifyPreviewPayload = async (options?: { search?: string }) => {
   try {
     const url = new URL(previewUrl);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', '100');
-    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', '250');
+    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', '5000');
     if (!url.searchParams.get('lookbackDays')) url.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
     if (!url.searchParams.get('excludeTerminal')) {
-      url.searchParams.set('excludeTerminal', '0');
+      url.searchParams.set('excludeTerminal', '1');
+    }
+    if (!url.searchParams.get('activeOnly')) {
+      url.searchParams.set('activeOnly', '1');
     }
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -107,7 +122,10 @@ const fetchShopifyPreviewPayload = async (options?: { search?: string }) => {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
-    const response = await fetch(url.toString(), { signal: controller.signal });
+    const response = await fetch(url.toString(), {
+      signal: controller.signal,
+      headers: buildShopifyPreviewHeaders(),
+    });
     clearTimeout(timeoutId);
 
     if (!response.ok) return null;
@@ -1095,6 +1113,23 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
   })));
 };
 
+const syncFactoryUsersIntoShopify = async (factoryDb: MockDatabase) => {
+  try {
+    const existingShopify = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
+    if (!existingShopify) return;
+
+    const nextShopify = normalizeDb({
+      ...existingShopify,
+      users: clone(factoryDb.users),
+    } as MockDatabase);
+
+    setMemoryDbForMode('shopify', nextShopify);
+    await persist('shopify');
+  } catch {
+    // best-effort mirror from factory users to shopify cache users
+  }
+};
+
 export const syncShopifyDatabase = async () => {
   const previewUrl = getShopifyPreviewUrl();
   if (previewUrl) {
@@ -1103,10 +1138,13 @@ export const syncShopifyDatabase = async () => {
       const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
       const syncUrl = new URL(previewUrl);
       if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '100');
-      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '250');
+      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '5000');
       if (!syncUrl.searchParams.get('lookbackDays')) syncUrl.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
       if (!syncUrl.searchParams.get('excludeTerminal')) {
-        syncUrl.searchParams.set('excludeTerminal', '0');
+        syncUrl.searchParams.set('excludeTerminal', '1');
+      }
+      if (!syncUrl.searchParams.get('activeOnly')) {
+        syncUrl.searchParams.set('activeOnly', '1');
       }
       if (!syncUrl.searchParams.get('includeCustomerDetails')) {
         syncUrl.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -1118,7 +1156,10 @@ export const syncShopifyDatabase = async () => {
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 15000);
-      const response = await fetch(syncUrl.toString(), { signal: controller.signal });
+      const response = await fetch(syncUrl.toString(), {
+        signal: controller.signal,
+        headers: buildShopifyPreviewHeaders(),
+      });
       clearTimeout(timeoutId);
 
       if (!response.ok) {
@@ -1818,6 +1859,9 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
   if (pathname === '/stats') return createResponse(config, 200, buildStats(db));
   if (pathname === '/orders') {
     const search = String(url.searchParams.get('search') || '').trim();
+    const offset = Math.max(0, Number.parseInt(String(url.searchParams.get('offset') || '0'), 10) || 0);
+    const limitParam = Number.parseInt(String(url.searchParams.get('limit') || ''), 10);
+    const limit = Number.isFinite(limitParam) && limitParam > 0 ? limitParam : null;
     let orders = db.orders.map(order => normalizeOrder(db, order)).sort(sortOrdersByPriority);
     if (search) {
       const token = search.toLowerCase();
@@ -1848,7 +1892,8 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
           .sort(sortOrdersByPriority);
       }
     }
-    return createResponse(config, 200, orders);
+    const pagedOrders = limit ? orders.slice(offset, offset + limit) : orders;
+    return createResponse(config, 200, pagedOrders);
   }
   if (pathname === '/inventory/all') return createResponse(config, 200, db.inventory);
   if (pathname === '/fabric') return createResponse(config, 200, db.fabricInventory);
@@ -1864,6 +1909,9 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     return createResponse(config, 200, result);
   }
   if (pathname === '/items') {
+    const offset = Math.max(0, Number.parseInt(String(url.searchParams.get('offset') || '0'), 10) || 0);
+    const limitParam = Number.parseInt(String(url.searchParams.get('limit') || ''), 10);
+    const limit = Number.isFinite(limitParam) && limitParam > 0 ? limitParam : null;
     const stage = url.searchParams.get('stage');
     const assignedTo = url.searchParams.get('assignedTo');
     const orderId = url.searchParams.get('orderId');
@@ -1879,7 +1927,9 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
       const token = normalizeUpperToken(barcode);
       result = result.filter(item => getItemBarcodeCandidates(item).includes(token));
     }
-    return createResponse(config, 200, result.map(item => normalizeItem(db, item)).sort(sortItemsByPriority));
+    const sortedItems = result.map(item => normalizeItem(db, item)).sort(sortItemsByPriority);
+    const pagedItems = limit ? sortedItems.slice(offset, offset + limit) : sortedItems;
+    return createResponse(config, 200, pagedItems);
   }
   if (parts[0] === 'items' && parts[1]) {
     const item = getItemByIdOrBarcode(db, parts[1]);
@@ -1909,7 +1959,10 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
 
     throw createError(config, 404, 'Order not found');
   }
-  if (parts[0] === 'admin' && parts[1] === 'users') return createResponse(config, 200, db.users);
+  if (parts[0] === 'admin' && parts[1] === 'users') {
+    const factoryDb = await loadDb('factory').catch(() => null);
+    return createResponse(config, 200, factoryDb?.users || db.users);
+  }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
@@ -2013,28 +2066,38 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     return createResponse(config, 200, normalizeItem(db, applyItemUpdate(db, config, parts[1], body)));
   }
   if (parts[0] === 'admin' && parts[1] === 'users' && !parts[2]) {
-    const nextId = db.users.reduce((max, user) => Math.max(max, user.id), 0) + 1;
+    const factoryDb = await loadDb('factory');
+    const nextId = factoryDb.users.reduce((max, user) => Math.max(max, user.id), 0) + 1;
     const newUser = {
       id: nextId,
       ...body,
       email: body.email !== undefined ? normalizeEmail(body.email) || undefined : undefined,
     } as User;
-    db.users.push(newUser);
+    factoryDb.users.push(newUser);
+    setMemoryDbForMode('factory', factoryDb);
+    await persist('factory');
+    await syncFactoryUsersIntoShopify(factoryDb);
+    db.users = clone(factoryDb.users);
     return createResponse(config, 200, newUser);
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
-const handleDelete = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
+const handleDelete = async (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const parts = getPathParts(pathname);
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
-    db.users = db.users.filter(user => String(user.id) !== parts[2]);
+    const factoryDb = await loadDb('factory');
+    factoryDb.users = factoryDb.users.filter(user => String(user.id) !== parts[2]);
+    setMemoryDbForMode('factory', factoryDb);
+    await persist('factory');
+    await syncFactoryUsersIntoShopify(factoryDb);
+    db.users = clone(factoryDb.users);
     return createResponse(config, 200, { success: true });
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
-const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
+const handlePut = async (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
   if (pathname === '/fabric/config') {
@@ -2053,13 +2116,18 @@ const handlePut = (db: MockDatabase, pathname: string, config: AxiosRequestConfi
   }
 
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
-    const user = db.users.find(entry => String(entry.id) === parts[2]);
+    const factoryDb = await loadDb('factory');
+    const user = factoryDb.users.find(entry => String(entry.id) === parts[2]);
     if (!user) throw createError(config, 404, 'User not found');
     if (body.name !== undefined) user.name = String(body.name || '').trim() || user.name;
     if (body.phone !== undefined) user.phone = String(body.phone || '').trim() || user.phone;
     if (body.email !== undefined) user.email = normalizeEmail(body.email) || undefined;
     if (body.role !== undefined) user.role = String(body.role) as User['role'];
     if (body.employeeId !== undefined) user.employeeId = String(body.employeeId || '').trim() || undefined;
+    setMemoryDbForMode('factory', factoryDb);
+    await persist('factory');
+    await syncFactoryUsersIntoShopify(factoryDb);
+    db.users = clone(factoryDb.users);
     return createResponse(config, 200, user);
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
@@ -2078,8 +2146,8 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
     let response: AxiosResponse<any>;
     if (method === 'get') response = await handleGet(db, pathname, url, config);
     else if (method === 'post') response = await handlePost(db, pathname, config);
-    else if (method === 'delete') response = handleDelete(db, pathname, config);
-    else if (method === 'put') response = handlePut(db, pathname, config);
+    else if (method === 'delete') response = await handleDelete(db, pathname, config);
+    else if (method === 'put') response = await handlePut(db, pathname, config);
     else throw createError(config, 405, `Unsupported method: ${method}`);
 
     if (isMutationMethod && !isAuthRoute) {

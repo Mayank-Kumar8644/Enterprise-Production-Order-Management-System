@@ -255,6 +255,7 @@ const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork',
 const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const TEAM_PAGE_SIZE = 8;
 const REVIEW_PAGE_SIZE = 8;
+const WORKBENCH_ORDER_PAGE_SIZE = 60;
 
 const stageOptions = [
   'confirmed',
@@ -294,6 +295,7 @@ export default function DashboardPage() {
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
   const [reviewSearch, setReviewSearch] = useState('');
   const [reviewPage, setReviewPage] = useState(1);
+  const [orderPage, setOrderPage] = useState(1);
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -498,6 +500,24 @@ export default function DashboardPage() {
         return row.includes(token);
       });
   }, [payload, tab, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo]);
+
+  const orderPageCount = useMemo(() => {
+    return Math.max(1, Math.ceil(currentOrders.length / WORKBENCH_ORDER_PAGE_SIZE));
+  }, [currentOrders.length]);
+
+  const pagedCurrentOrders = useMemo(() => {
+    const safePage = Math.min(orderPage, orderPageCount);
+    const offset = (safePage - 1) * WORKBENCH_ORDER_PAGE_SIZE;
+    return currentOrders.slice(offset, offset + WORKBENCH_ORDER_PAGE_SIZE);
+  }, [currentOrders, orderPage, orderPageCount]);
+
+  useEffect(() => {
+    setOrderPage((prev) => Math.min(prev, orderPageCount));
+  }, [orderPageCount]);
+
+  useEffect(() => {
+    setOrderPage(1);
+  }, [tab, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo, stateId]);
 
   const activeOrder = useMemo(() => {
     if (!payload) return null;
@@ -1478,7 +1498,7 @@ export default function DashboardPage() {
           </div>
 
           <div className="order-list">
-            {currentOrders.map((order) => (
+            {pagedCurrentOrders.map((order) => (
               <button
                 key={order.id}
                 className={activeOrder?.id === order.id ? 'order-row selected' : 'order-row'}
@@ -1492,6 +1512,13 @@ export default function DashboardPage() {
                 <div className="order-row-sub">Due {order.dueDate} • Items {order.items.length}</div>
               </button>
             ))}
+            {currentOrders.length > WORKBENCH_ORDER_PAGE_SIZE ? (
+              <div className="pagination-row">
+                <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.max(1, prev - 1))} disabled={orderPage <= 1}>Prev</button>
+                <span className="page-indicator">Page {Math.min(orderPage, orderPageCount)} / {orderPageCount}</span>
+                <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.min(orderPageCount, prev + 1))} disabled={orderPage >= orderPageCount}>Next</button>
+              </div>
+            ) : null}
             {!currentOrders.length ? <p className="empty-text">No orders match this view.</p> : null}
           </div>
         </aside>

@@ -32,6 +32,12 @@ type ProductFabricRule = {
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
 const ADD_USER_ROLE_OPTIONS: UserRole[] = ['manager', 'cutting', 'tailor', 'handwork', 'qc'];
+const INITIAL_ORDER_RENDER = 80;
+const INITIAL_ITEM_RENDER = 120;
+const INITIAL_REVIEW_RENDER = 80;
+const INITIAL_TEAM_RENDER = 40;
+const INITIAL_INVENTORY_RENDER = 80;
+const LIST_RENDER_STEP = 80;
 
 const getOrderPriority = (order: Order) => {
   if (order.priority) return order.priority;
@@ -85,6 +91,11 @@ export const AdminDashboard = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [reviewFilter, setReviewFilter] = useState<'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory'>('queue');
+  const [orderRenderLimit, setOrderRenderLimit] = useState(INITIAL_ORDER_RENDER);
+  const [itemRenderLimit, setItemRenderLimit] = useState(INITIAL_ITEM_RENDER);
+  const [reviewRenderLimit, setReviewRenderLimit] = useState(INITIAL_REVIEW_RENDER);
+  const [teamRenderLimit, setTeamRenderLimit] = useState(INITIAL_TEAM_RENDER);
+  const [inventoryRenderLimit, setInventoryRenderLimit] = useState(INITIAL_INVENTORY_RENDER);
 
   // Add User Modal State
   const [showAddUser, setShowAddUser] = useState(false);
@@ -124,9 +135,7 @@ export const AdminDashboard = () => {
       ]);
       const activeMode = getDataMode();
       const fetchedOrders = sortOrders(oRes.data || []);
-      const modeOrders = activeMode === 'shopify'
-        ? fetchedOrders.filter((order) => String(order.shippingMethod || '').toLowerCase().includes('shopify'))
-        : fetchedOrders;
+      const modeOrders = fetchedOrders;
       const modeOrderIds = new Set(modeOrders.map((order) => order.id));
       const fetchedItems = sortItems(itRes.data || []);
       const modeItems = activeMode === 'shopify'
@@ -141,8 +150,8 @@ export const AdminDashboard = () => {
       setFabricInventory(fRes.data || []);
       setFabricRules(Array.isArray(cRes.data) ? cRes.data : []);
       setNotifications(nRes.data || []);
-      void prefetchOrdersMedia(oRes.data || []);
-      void prefetchItemsMedia(itRes.data || []);
+      void prefetchOrdersMedia(modeOrders.slice(0, 120));
+      void prefetchItemsMedia(modeItems.slice(0, 160));
     } catch (e: any) {
       // Non-blocking fetch
     } finally {
@@ -493,6 +502,56 @@ export const AdminDashboard = () => {
 
   const stageFilteredItems = visibleItems.filter(item => stageFilter === 'all' || item.currentStage === stageFilter);
 
+  useEffect(() => {
+    setOrderRenderLimit(INITIAL_ORDER_RENDER);
+  }, [tab, search, mode, orders.length]);
+
+  useEffect(() => {
+    setItemRenderLimit(INITIAL_ITEM_RENDER);
+  }, [tab, search, stageFilter, mode, items.length]);
+
+  useEffect(() => {
+    setReviewRenderLimit(INITIAL_REVIEW_RENDER);
+  }, [tab, reviewFilter, mode, reviewItems.length]);
+
+  useEffect(() => {
+    setTeamRenderLimit(INITIAL_TEAM_RENDER);
+  }, [tab, mode, workers.length]);
+
+  useEffect(() => {
+    setInventoryRenderLimit(INITIAL_INVENTORY_RENDER);
+  }, [tab, mode, inventory.length, fabricInventory.length]);
+
+  const pagedVisibleOrders = useMemo(
+    () => visibleOrders.slice(0, orderRenderLimit),
+    [visibleOrders, orderRenderLimit],
+  );
+
+  const pagedStageFilteredItems = useMemo(
+    () => stageFilteredItems.slice(0, itemRenderLimit),
+    [stageFilteredItems, itemRenderLimit],
+  );
+
+  const pagedReviewItems = useMemo(
+    () => reviewItems.slice(0, reviewRenderLimit),
+    [reviewItems, reviewRenderLimit],
+  );
+
+  const pagedWorkers = useMemo(
+    () => workers.slice(0, teamRenderLimit),
+    [workers, teamRenderLimit],
+  );
+
+  const pagedFabricInventory = useMemo(
+    () => fabricInventory.slice(0, inventoryRenderLimit),
+    [fabricInventory, inventoryRenderLimit],
+  );
+
+  const pagedInventory = useMemo(
+    () => inventory.slice(0, inventoryRenderLimit),
+    [inventory, inventoryRenderLimit],
+  );
+
   const selectedWorkerItems = useMemo(() => {
     if (!selectedWorker) return [];
     return [...items]
@@ -593,7 +652,7 @@ export const AdminDashboard = () => {
           {tab === 'orders' && (
             <View style={s.listContainer}>
               {visibleOrders.length === 0 && <Text style={s.emptyText}>No orders found.</Text>}
-              {visibleOrders.map(o => (
+              {pagedVisibleOrders.map(o => (
                 <TouchableOpacity key={o.id} style={s.oCard} onPress={() => navigation.navigate('OrderDetailScreen', { orderId: o.id })}>
                   <View style={s.oHeader}>
                     <Text style={s.oNum}>{o.orderNumber}</Text>
@@ -606,6 +665,14 @@ export const AdminDashboard = () => {
                   <Text style={s.oMeta}>{o.address}</Text>
                 </TouchableOpacity>
               ))}
+              {visibleOrders.length > pagedVisibleOrders.length ? (
+                <TouchableOpacity
+                  style={s.loadMoreBtn}
+                  onPress={() => setOrderRenderLimit((prev) => prev + LIST_RENDER_STEP)}
+                >
+                  <Text style={s.loadMoreText}>Load more orders ({visibleOrders.length - pagedVisibleOrders.length} remaining)</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
 
@@ -625,7 +692,7 @@ export const AdminDashboard = () => {
                 ))}
               </ScrollView>
               {stageFilteredItems.length === 0 && <Text style={s.emptyText}>No items found for this stage.</Text>}
-              {stageFilteredItems.map(item => {
+              {pagedStageFilteredItems.map(item => {
                 const image = getPrimaryItemImage(item);
                 return (
                   <TouchableOpacity key={item.id} style={s.itemCard} onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}>
@@ -649,6 +716,14 @@ export const AdminDashboard = () => {
                   </TouchableOpacity>
                 );
               })}
+              {stageFilteredItems.length > pagedStageFilteredItems.length ? (
+                <TouchableOpacity
+                  style={s.loadMoreBtn}
+                  onPress={() => setItemRenderLimit((prev) => prev + LIST_RENDER_STEP)}
+                >
+                  <Text style={s.loadMoreText}>Load more items ({stageFilteredItems.length - pagedStageFilteredItems.length} remaining)</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
 
@@ -690,7 +765,7 @@ export const AdminDashboard = () => {
                   </TouchableOpacity>
                 ))}
               </ScrollView>
-              {reviewItems.length === 0 ? <Text style={s.emptyText}>No review items found.</Text> : reviewItems.map(item => (
+              {reviewItems.length === 0 ? <Text style={s.emptyText}>No review items found.</Text> : pagedReviewItems.map(item => (
                 <View key={item.id} style={s.reviewCard}>
                   <View style={s.reviewHeader}>
                     <View>
@@ -739,6 +814,14 @@ export const AdminDashboard = () => {
                   </TouchableOpacity>
                 </View>
               ))}
+              {reviewItems.length > pagedReviewItems.length ? (
+                <TouchableOpacity
+                  style={s.loadMoreBtn}
+                  onPress={() => setReviewRenderLimit((prev) => prev + LIST_RENDER_STEP)}
+                >
+                  <Text style={s.loadMoreText}>Load more review items ({reviewItems.length - pagedReviewItems.length} remaining)</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
 
@@ -747,7 +830,7 @@ export const AdminDashboard = () => {
               <View style={s.sectionHeaderRow}>
                 <Text style={s.sectionTitle}>Fabric Inventory</Text>
               </View>
-              {fabricInventory.length === 0 ? <Text style={s.emptyText}>No fabric inventory found.</Text> : fabricInventory.map(fabric => (
+              {fabricInventory.length === 0 ? <Text style={s.emptyText}>No fabric inventory found.</Text> : pagedFabricInventory.map(fabric => (
                 <View key={fabric.id} style={[
                   s.fabricCard,
                   fabricHealth(fabric) === 'red' ? s.fabricCardRed : fabricHealth(fabric) === 'yellow' ? s.fabricCardYellow : s.fabricCardGreen,
@@ -809,7 +892,7 @@ export const AdminDashboard = () => {
               <View style={s.sectionHeaderRow}>
                 <Text style={s.sectionTitle}>Stock Overview</Text>
               </View>
-              {inventory.length === 0 ? <Text style={s.emptyText}>No inventory found.</Text> : inventory.map(inv => (
+              {inventory.length === 0 ? <Text style={s.emptyText}>No inventory found.</Text> : pagedInventory.map(inv => (
                 <View key={inv.id} style={s.invCard}>
                   <View style={s.invInfo}>
                     <Text style={s.invSku}>{inv.sku}</Text>
@@ -824,6 +907,14 @@ export const AdminDashboard = () => {
                   </View>
                 </View>
               ))}
+              {(fabricInventory.length > pagedFabricInventory.length || inventory.length > pagedInventory.length) ? (
+                <TouchableOpacity
+                  style={s.loadMoreBtn}
+                  onPress={() => setInventoryRenderLimit((prev) => prev + LIST_RENDER_STEP)}
+                >
+                  <Text style={s.loadMoreText}>Load more inventory rows</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
 
@@ -845,7 +936,7 @@ export const AdminDashboard = () => {
                   <Text style={s.addBtnText}>+ Add User</Text>
                 </TouchableOpacity>
               </View>
-              {workers.length === 0 ? <Text style={s.emptyText}>No workers active.</Text> : workers.map(w => (
+              {workers.length === 0 ? <Text style={s.emptyText}>No workers active.</Text> : pagedWorkers.map(w => (
                 <View key={w.id} style={s.wCard}>
                   <View style={s.wInfo}>
                     <Text style={s.wName}>{w.name}</Text>
@@ -881,6 +972,14 @@ export const AdminDashboard = () => {
                   </View>
                 </View>
               ))}
+              {workers.length > pagedWorkers.length ? (
+                <TouchableOpacity
+                  style={s.loadMoreBtn}
+                  onPress={() => setTeamRenderLimit((prev) => prev + LIST_RENDER_STEP)}
+                >
+                  <Text style={s.loadMoreText}>Load more team members ({workers.length - pagedWorkers.length} remaining)</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           )}
           <View style={{ height: 60 }} />
@@ -1246,6 +1345,8 @@ const s = StyleSheet.create({
 
   empty:         { paddingVertical: 40, alignItems: 'center' },
   emptyText:     { color: Colors.textMuted, ...Typography.base, fontStyle: 'italic' },
+  loadMoreBtn:   { alignSelf: 'center', marginTop: 6, marginBottom: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: Radius.md, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border },
+  loadMoreText:  { ...Typography.sm, color: Colors.brand, fontWeight: '800' },
 
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: Spacing.xl },
   modalContent:  { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.xl, ...shadow },

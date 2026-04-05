@@ -1114,14 +1114,30 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
     }
     if (previewPayload) {
-      let factoryState = getCachedState(FACTORY_STATE_ID);
-      if (!factoryState) {
-        const { data: factoryData } = await supabaseClient
+      let factoryState: AppState;
+      try {
+        const { data: factoryData, error: factoryError } = await supabaseClient
           .from(SUPABASE_STATE_TABLE)
           .select('payload')
           .eq('id', FACTORY_STATE_ID)
           .maybeSingle();
-        factoryState = normalizeState(unwrapStoredStatePayload(factoryData?.payload || {}));
+
+        if (factoryError) {
+          throw factoryError;
+        }
+
+        const remoteFactoryState = factoryData?.payload
+          ? normalizeState(unwrapStoredStatePayload(factoryData.payload))
+          : null;
+
+        if (remoteFactoryState && !isEffectivelyEmptyState(remoteFactoryState)) {
+          factoryState = remoteFactoryState;
+          setCachedState(FACTORY_STATE_ID, clone(factoryState));
+        } else {
+          factoryState = getCachedState(FACTORY_STATE_ID) || normalizeState({});
+        }
+      } catch {
+        factoryState = getCachedState(FACTORY_STATE_ID) || normalizeState({});
       }
 
       const rebuiltState = buildShopifyPreviewState(previewPayload, factoryState, nextState);
