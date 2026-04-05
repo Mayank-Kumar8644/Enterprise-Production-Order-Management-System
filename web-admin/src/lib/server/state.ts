@@ -724,7 +724,7 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
   const [shopData, productsData, ordersData] = await Promise.all([
     runQuery(SHOPIFY_DIRECT_SHOP_QUERY),
     runQuery(SHOPIFY_DIRECT_PRODUCTS_QUERY, { first: SHOPIFY_PREVIEW_PRODUCTS_FIRST }),
-    runQuery(SHOPIFY_DIRECT_ORDERS_QUERY, { first: SHOPIFY_PREVIEW_ORDERS_FIRST }),
+    runQuery(SHOPIFY_DIRECT_ORDERS_QUERY, { first: Math.max(250, SHOPIFY_PREVIEW_ORDERS_FIRST) }),
   ]);
 
   const products = (productsData?.products?.nodes || []).map((product: any) => ({
@@ -798,6 +798,30 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
   };
 };
 
+const normalizePreviewPayloadShape = (payload: any): any | null => {
+  if (!payload || payload.ok === false) return null;
+
+  if (Array.isArray(payload?.products) || Array.isArray(payload?.orders)) {
+    return payload;
+  }
+
+  const nested = payload?.data;
+  if (nested && (Array.isArray(nested?.products) || Array.isArray(nested?.orders))) {
+    return {
+      ...payload,
+      products: Array.isArray(nested?.products) ? nested.products : [],
+      orders: Array.isArray(nested?.orders) ? nested.orders : [],
+      pageInfo: nested?.pageInfo || payload?.pageInfo,
+      filters: nested?.filters || payload?.filters,
+      store: nested?.store || payload?.store,
+      token: nested?.token || payload?.token,
+      ok: true,
+    };
+  }
+
+  return null;
+};
+
 export const fetchShopifyPreviewPayload = async (options?: { search?: string }): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
@@ -842,12 +866,16 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
       cache: 'no-store',
     });
 
-    if (!response.ok) return null;
+    if (!response.ok) {
+      return fetchDirectShopifyPreviewPayload();
+    }
     const payload = await response.json().catch(() => null);
-    if (!payload || !payload.ok) return null;
-    return payload;
+    const normalized = normalizePreviewPayloadShape(payload);
+    if (normalized) return normalized;
+
+    return fetchDirectShopifyPreviewPayload();
   } catch {
-    return null;
+    return fetchDirectShopifyPreviewPayload();
   }
 };
 
