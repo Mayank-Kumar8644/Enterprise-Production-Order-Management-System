@@ -4,6 +4,7 @@ import {
   SHOPIFY_ADMIN_ACCESS_TOKEN,
   SHOPIFY_API_VERSION,
   SHOPIFY_CACHE_STATE_ID,
+  SHOPIFY_CREDENTIALS_TABLE,
   SHOPIFY_INCLUDE_CUSTOMER_DETAILS,
   SHOPIFY_LOOKBACK_DAYS,
   SHOPIFY_PREVIEW_ORDERS_FIRST,
@@ -617,8 +618,8 @@ const SHOPIFY_DIRECT_PRODUCTS_QUERY = `#graphql
 `;
 
 const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
-  query InduBinduShopifySyncOrders($first: Int!) {
-    orders(first: $first, sortKey: PROCESSED_AT, reverse: true) {
+  query InduBinduShopifySyncOrders($first: Int!, $after: String, $query: String) {
+    orders(first: $first, after: $after, query: $query, sortKey: PROCESSED_AT, reverse: true) {
       nodes {
         id
         name
@@ -691,22 +692,64 @@ const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
           }
         }
       }
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
     }
   }
 `;
 
-const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
-  if (!SHOPIFY_SHOP_DOMAIN || !SHOPIFY_ADMIN_ACCESS_TOKEN) return null;
+const resolveDirectShopifyCredentials = async (): Promise<{
+  domain: string;
+  accessToken: string;
+  apiVersion: string;
+} | null> => {
+  try {
+    const supabaseClient = requireSupabaseClient();
+    const { data } = await supabaseClient
+      .from(SHOPIFY_CREDENTIALS_TABLE)
+      .select('shop_domain, admin_access_token, api_version, is_active')
+      .eq('is_active', true)
+      .order('updated_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-  const domain = normalizeShopDomain(SHOPIFY_SHOP_DOMAIN);
-  const endpoint = `https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`;
+    const tableDomain = normalizeShopDomain(String((data as any)?.shop_domain || ''));
+    const tableToken = String((data as any)?.admin_access_token || '').trim();
+    const tableVersion = String((data as any)?.api_version || SHOPIFY_API_VERSION || '2026-01').trim();
+    if (tableDomain && tableToken) {
+      return {
+        domain: tableDomain,
+        accessToken: tableToken,
+        apiVersion: tableVersion,
+      };
+    }
+  } catch {
+    // Fall back to env credentials when credentials table is unavailable.
+  }
+
+  if (!SHOPIFY_SHOP_DOMAIN || !SHOPIFY_ADMIN_ACCESS_TOKEN) return null;
+  return {
+    domain: normalizeShopDomain(SHOPIFY_SHOP_DOMAIN),
+    accessToken: SHOPIFY_ADMIN_ACCESS_TOKEN,
+    apiVersion: SHOPIFY_API_VERSION,
+  };
+};
+
+const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): Promise<any | null> => {
+  const credentials = await resolveDirectShopifyCredentials();
+  if (!credentials) return null;
+
+  const endpoint = `https://${credentials.domain}/admin/api/${credentials.apiVersion}/graphql.json`;
 
   const runQuery = async (query: string, variables: Record<string, unknown> = {}) => {
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Shopify-Access-Token': SHOPIFY_ADMIN_ACCESS_TOKEN,
+        'X-Shopify-Access-Token': credentials.accessToken,
       },
       body: JSON.stringify({ query, variables }),
       cache: 'no-store',
@@ -725,11 +768,41 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
     return payload.data;
   };
 
-  const [shopData, productsData, ordersData] = await Promise.all([
+  const searchToken = normalizeSearchToken(String(options?.search || '').trim() || null);
+  const activeOnly = !searchToken;
+  const ordersQuery = searchToken ? `name:#${searchToken}` : 'status:open';
+  const requestedOrders = searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST);
+
+  const [shopData, productsData] = await Promise.all([
     runQuery(SHOPIFY_DIRECT_SHOP_QUERY),
     runQuery(SHOPIFY_DIRECT_PRODUCTS_QUERY, { first: SHOPIFY_PREVIEW_PRODUCTS_FIRST }),
-    runQuery(SHOPIFY_DIRECT_ORDERS_QUERY, { first: Math.max(250, SHOPIFY_PREVIEW_ORDERS_FIRST) }),
   ]);
+
+  const orderNodes: any[] = [];
+  let hasNextPage = true;
+  let afterCursor: string | null = null;
+  let lastPageInfo: any = null;
+  let pageCount = 0;
+  const maxPages = Math.max(20, Math.ceil(requestedOrders / 100) + 10);
+
+  while (hasNextPage && orderNodes.length < requestedOrders && pageCount < maxPages) {
+    const batchSize = Math.min(100, requestedOrders - orderNodes.length);
+    const ordersData = await runQuery(SHOPIFY_DIRECT_ORDERS_QUERY, {
+      first: batchSize,
+      after: afterCursor,
+      query: ordersQuery,
+    });
+
+    const nodes = ordersData?.orders?.nodes || [];
+    const pageInfo = ordersData?.orders?.pageInfo || null;
+    orderNodes.push(...nodes);
+    lastPageInfo = pageInfo;
+    hasNextPage = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
+    afterCursor = pageInfo?.endCursor || null;
+    pageCount += 1;
+
+    if (!nodes.length) break;
+  }
 
   const products = (productsData?.products?.nodes || []).map((product: any) => ({
     id: product.id,
@@ -752,7 +825,7 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
     })),
   }));
 
-  const orders = (ordersData?.orders?.nodes || []).map((order: any) => ({
+  const orders = orderNodes.map((order: any) => ({
     id: order.id,
     name: order.name,
     email: order.email,
@@ -790,14 +863,26 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
         })).filter((attribute: any) => attribute.key || attribute.value)
         : [],
     })),
-  }));
+  })).filter((order: any) => {
+    if (!activeOnly) return true;
+    return !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase());
+  });
 
   return {
     ok: true,
     source: 'shopify-admin-direct',
+    credentialSource: credentials.domain,
     shop: shopData?.shop || null,
     products,
     orders,
+    filters: {
+      activeOnly,
+      excludeTerminal: activeOnly,
+      search: searchToken || null,
+    },
+    pageInfo: {
+      orders: lastPageInfo,
+    },
     cachedAt: new Date().toISOString(),
   };
 };
@@ -873,13 +958,13 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
       cache: 'no-store',
     });
 
-    if (!response.ok) return null;
+    if (!response.ok) return fetchDirectShopifyPreviewPayload(options);
     const payload = await response.json().catch(() => null);
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
-    return null;
+    return fetchDirectShopifyPreviewPayload(options);
   } catch {
-    return null;
+    return fetchDirectShopifyPreviewPayload(options);
   }
 };
 

@@ -101,6 +101,10 @@ export const SHOPIFY_ADMIN_ACCESS_TOKEN = String(process.env.SHOPIFY_ADMIN_ACCES
 
 export const SHOPIFY_API_VERSION = String(process.env.SHOPIFY_API_VERSION || '2026-01').trim();
 
+export const SHOPIFY_CREDENTIALS_TABLE = String(
+  process.env.SHOPIFY_CREDENTIALS_TABLE || 'indubindu_shopify_credentials'
+).trim();
+
 export const SHOPIFY_SYNC_FROM_PREVIEW = toBool(
   process.env.SHOPIFY_SYNC_FROM_PREVIEW,
   true
@@ -123,7 +127,7 @@ export const SHOPIFY_LOOKBACK_DAYS = Math.max(
 
 export const SHOPIFY_PREVIEW_ORDERS_FIRST = Math.max(
   10,
-  Math.min(250, Number(process.env.SHOPIFY_PREVIEW_ORDERS_FIRST || 100))
+  Math.min(10000, Number(process.env.SHOPIFY_PREVIEW_ORDERS_FIRST || 100))
 );
 
 export const SHOPIFY_PREVIEW_PRODUCTS_FIRST = Math.max(
