@@ -84,6 +84,41 @@ const getShopifyPreviewUrl = () => {
   return '';
 };
 
+const fetchShopifyPreviewPayload = async (options?: { search?: string }) => {
+  const previewUrl = getShopifyPreviewUrl();
+  if (!previewUrl) return null;
+
+  try {
+    const url = new URL(previewUrl);
+    if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', '100');
+    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', '250');
+    if (!url.searchParams.get('lookbackDays')) url.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
+    if (!url.searchParams.get('excludeTerminal')) {
+      url.searchParams.set('excludeTerminal', '0');
+    }
+    if (!url.searchParams.get('includeCustomerDetails')) {
+      url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
+    }
+    const searchToken = String(options?.search || '').trim();
+    if (searchToken && !url.searchParams.get('search')) {
+      url.searchParams.set('search', searchToken);
+    }
+    url.searchParams.set('_ts', String(Date.now()));
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    const response = await fetch(url.toString(), { signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (!response.ok) return null;
+    const payload = await response.json().catch(() => null);
+    if (!payload || !payload.ok) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+};
+
 const isSupabaseConfigured = () => !!supabaseClient;
 
 const getMemoryDbForMode = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDb : memoryDb);
@@ -1045,12 +1080,18 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
     };
   });
 
+  const preservedOrders = existing.orders.filter((order) => !TERMINAL_STAGES.has(String(order.status || '').trim()));
+  const incomingOrderIds = new Set(mergedOrders.map((order) => String(order.id || '')));
+  const missingPreservedOrders = preservedOrders.filter((order) => !incomingOrderIds.has(String(order.id || '')));
+  const preservedOrderIds = new Set(missingPreservedOrders.map((order) => String(order.id || '')));
+  const preservedItems = existing.items.filter((item) => preservedOrderIds.has(String(item.orderId || '')));
+
   return enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalizeDb({
     ...incoming,
     inventory: mergedInventory,
     fabricInventory: mergedFabricInventory,
-    items: mergedItems,
-    orders: mergedOrders,
+    items: [...mergedItems, ...preservedItems],
+    orders: [...mergedOrders, ...missingPreservedOrders],
   })));
 };
 
@@ -1772,10 +1813,43 @@ const getPathParts = (pathname: string) => pathname
     }
   });
 
-const handleGet = (db: MockDatabase, pathname: string, url: URL, config: AxiosRequestConfig) => {
+const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: AxiosRequestConfig) => {
   const parts = getPathParts(pathname);
   if (pathname === '/stats') return createResponse(config, 200, buildStats(db));
-  if (pathname === '/orders') return createResponse(config, 200, db.orders.map(order => normalizeOrder(db, order)).sort(sortOrdersByPriority));
+  if (pathname === '/orders') {
+    const search = String(url.searchParams.get('search') || '').trim();
+    let orders = db.orders.map(order => normalizeOrder(db, order)).sort(sortOrdersByPriority);
+    if (search) {
+      const token = search.toLowerCase();
+      const matches = orders.filter((order) => {
+        const row = [order.id, order.orderNumber, order.customer, order.phone, order.customerEmail, order.address, order.pincode]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return row.includes(token);
+      });
+
+      if (matches.length > 0) {
+        return createResponse(config, 200, matches);
+      }
+
+      const preview = await fetchShopifyPreviewPayload({ search });
+      if (preview?.ok) {
+        const factoryDb = await loadDb('factory').catch(() => null);
+        const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
+        orders = previewDb.orders
+          .map(order => normalizeOrder(previewDb, order))
+          .filter((order) => {
+            const token = normalizeOrderToken(search).replace(/^#/, '');
+            return [order.id, order.orderNumber, order.customer, order.phone, order.customerEmail, order.address, order.pincode]
+              .filter(Boolean)
+              .some((value) => String(value).toLowerCase().includes(token.toLowerCase()));
+          })
+          .sort(sortOrdersByPriority);
+      }
+    }
+    return createResponse(config, 200, orders);
+  }
   if (pathname === '/inventory/all') return createResponse(config, 200, db.inventory);
   if (pathname === '/fabric') return createResponse(config, 200, db.fabricInventory);
   if (pathname === '/fabric/config') return createResponse(config, 200, db.productFabricRules || []);
@@ -1809,13 +1883,31 @@ const handleGet = (db: MockDatabase, pathname: string, url: URL, config: AxiosRe
   }
   if (parts[0] === 'items' && parts[1]) {
     const item = getItemByIdOrBarcode(db, parts[1]);
-    if (!item) throw createError(config, 404, 'Item not found');
-    return createResponse(config, 200, normalizeItem(db, item));
+    if (item) return createResponse(config, 200, normalizeItem(db, item));
+
+    const preview = await fetchShopifyPreviewPayload({ search: parts[1] });
+    if (preview?.ok) {
+      const factoryDb = await loadDb('factory').catch(() => null);
+      const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
+      const remoteItem = getItemByIdOrBarcode(previewDb, parts[1]);
+      if (remoteItem) return createResponse(config, 200, normalizeItem(previewDb, remoteItem));
+    }
+
+    throw createError(config, 404, 'Item not found');
   }
   if (parts[0] === 'orders' && parts[1]) {
     const order = getOrderByLookup(db, parts[1]);
-    if (!order) throw createError(config, 404, 'Order not found');
-    return createResponse(config, 200, normalizeOrder(db, order));
+    if (order) return createResponse(config, 200, normalizeOrder(db, order));
+
+    const preview = await fetchShopifyPreviewPayload({ search: parts[1] });
+    if (preview?.ok) {
+      const factoryDb = await loadDb('factory').catch(() => null);
+      const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
+      const remoteOrder = getOrderByLookup(previewDb, parts[1]);
+      if (remoteOrder) return createResponse(config, 200, normalizeOrder(previewDb, remoteOrder));
+    }
+
+    throw createError(config, 404, 'Order not found');
   }
   if (parts[0] === 'admin' && parts[1] === 'users') return createResponse(config, 200, db.users);
   throw createError(config, 404, `Route not found: ${pathname}`);
@@ -1984,7 +2076,7 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
 
   try {
     let response: AxiosResponse<any>;
-    if (method === 'get') response = handleGet(db, pathname, url, config);
+    if (method === 'get') response = await handleGet(db, pathname, url, config);
     else if (method === 'post') response = await handlePost(db, pathname, config);
     else if (method === 'delete') response = handleDelete(db, pathname, config);
     else if (method === 'put') response = handlePut(db, pathname, config);

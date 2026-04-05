@@ -1243,17 +1243,20 @@ app.get('/shopify/preview', async (req, res) => {
   const ordersFirst = parsePreviewLimit(req.query.ordersFirst, 100);
   const lookbackDays = parsePreviewLookbackDays(req.query.lookbackDays);
   const excludeTerminal = parsePreviewBoolean(req.query.excludeTerminal, SHOPIFY_EXCLUDE_TERMINAL_ORDERS);
+  const searchToken = String(req.query.search || '').trim();
 
   const lookbackDate = new Date();
   lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
   const lookbackKey = lookbackDate.toISOString().slice(0, 10);
   const ordersQuery = `created_at:>=${lookbackKey}`;
+  const normalizedSearchToken = searchToken.replace(/^O-/, '').replace(/^#/, '').trim();
+  const searchQuery = normalizedSearchToken ? `name:#${normalizedSearchToken}` : '';
 
   try {
     const [shopResult, productsResult, ordersResult] = await Promise.all([
       shopifyGraphQL(SHOP_QUERY),
       shopifyGraphQL(PRODUCTS_QUERY, { first: productsFirst }),
-      shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst, query: ordersQuery }),
+      shopifyGraphQL(ORDERS_QUERY, { first: ordersFirst, query: searchQuery || ordersQuery }),
     ]);
 
     const shop = normalizeShopifyShop(shopResult.data.shop);
@@ -1273,6 +1276,7 @@ app.get('/shopify/preview', async (req, res) => {
       filters: {
         lookbackDays,
         excludeTerminal,
+        search: searchToken || undefined,
       },
       pageInfo: {
         products: productsResult.data.products?.pageInfo || null,

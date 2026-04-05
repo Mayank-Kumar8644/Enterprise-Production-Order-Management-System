@@ -265,12 +265,20 @@ const pruneShopifyState = (state: AppState): AppState => {
   cutoff.setDate(cutoff.getDate() - SHOPIFY_LOOKBACK_DAYS);
   const cutoffKey = cutoff.toISOString().slice(0, 10);
 
+  const preservedOrderIds = new Set(
+    (state.orders || [])
+      .filter((order) => !['shipped', 'delivered', 'cancelled'].includes(String(order.status || '').trim()))
+      .map((order) => String(order.id || ''))
+      .filter(Boolean)
+  );
+
   const orders = state.orders.filter((order) => {
-    if (order.createdAt < cutoffKey) return false;
+    if (order.createdAt < cutoffKey && !preservedOrderIds.has(String(order.id || ''))) return false;
     return true;
   });
 
   const orderIdSet = new Set(orders.map((order) => order.id));
+  preservedOrderIds.forEach((orderId) => orderIdSet.add(orderId));
   const items = state.items.filter((item) => orderIdSet.has(item.orderId));
 
   return normalizeState({
@@ -537,13 +545,19 @@ const buildShopifyPreviewState = (
     };
   });
 
+  const preservedOrders = (existingState?.orders || []).filter((order) => !['shipped', 'delivered', 'cancelled'].includes(String(order.status || '').trim()));
+  const incomingOrderIds = new Set(shopifyOrders.map((order) => String(order.id || '')));
+  const missingPreservedOrders = preservedOrders.filter((order) => !incomingOrderIds.has(String(order.id || '')));
+  const preservedOrderIds = new Set(missingPreservedOrders.map((order) => String(order.id || '')));
+  const preservedItems = (existingState?.items || []).filter((item) => preservedOrderIds.has(String(item.orderId || '')));
+
   return pruneShopifyState(normalizeState({
     users: factoryState.users as User[],
     inventory: mergedInventory,
     fabricInventory: mergedFabricInventory,
     productFabricRules: factoryState.productFabricRules,
-    items: shopifyItems,
-    orders: shopifyOrders,
+    items: [...shopifyItems, ...preservedItems],
+    orders: [...shopifyOrders, ...missingPreservedOrders],
     notifications: existingState?.notifications || factoryState.notifications,
     otps: {},
   }));
@@ -784,7 +798,7 @@ const fetchDirectShopifyPreviewPayload = async (): Promise<any | null> => {
   };
 };
 
-const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
+export const fetchShopifyPreviewPayload = async (options?: { search?: string }): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
   if (!SHOPIFY_PREVIEW_URL) return null;
@@ -801,6 +815,10 @@ const fetchShopifyPreviewPayload = async (): Promise<any | null> => {
     }
     if (!url.searchParams.get('ensureFreshToken')) {
       url.searchParams.set('ensureFreshToken', '1');
+    }
+    const searchToken = String(options?.search || '').trim();
+    if (searchToken && !url.searchParams.get('search')) {
+      url.searchParams.set('search', searchToken);
     }
     url.searchParams.set('_ts', String(Date.now()));
 
