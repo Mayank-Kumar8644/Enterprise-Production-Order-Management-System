@@ -231,6 +231,7 @@ const stampShopifyInternalAudit = (db: MockDatabase, config: AxiosRequestConfig,
 const normalizeUpperToken = (value: string) => String(value || '').trim().toUpperCase();
 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
 
 const APP_BLOCKED_ROLES = new Set<User['role']>(['admin', 'manager']);
 
@@ -586,6 +587,23 @@ const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => 
     loadPromise = null;
   });
   return loadPromise;
+};
+
+const hydrateDbFromRemote = async (mode: DataMode): Promise<MockDatabase | null> => {
+  if (!isSupabaseConfigured()) return null;
+
+  try {
+    const remote = await loadRemoteDb(mode);
+    if (!remote) return null;
+
+    const base = normalizeDb(remote);
+    const normalized = mode === 'factory' ? reconcileFactoryDb(base) : base;
+    const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalized));
+    setMemoryDbForMode(mode, standardized);
+    return standardized;
+  } catch {
+    return null;
+  }
 };
 
 export const resetMockDatabase = async () => {
@@ -1143,7 +1161,7 @@ export const syncShopifyDatabase = async () => {
   const previewUrl = getShopifyPreviewUrl();
   if (previewUrl) {
     try {
-      const factoryDb = await loadDb('factory').catch(() => null);
+      const factoryDb = null;
       const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
       const syncUrl = new URL(previewUrl);
       if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '100');
@@ -1207,6 +1225,8 @@ export const refreshActiveDatabase = async () => {
   const mode = getDataMode();
   if (mode === 'shopify') {
     await syncShopifyDatabase().catch(() => undefined);
+    const remote = await hydrateDbFromRemote('shopify');
+    if (remote) return remote;
   }
 
   return loadDb(mode);
@@ -1888,7 +1908,7 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
 
       const preview = await fetchShopifyPreviewPayload({ search });
       if (preview?.ok) {
-        const factoryDb = await loadDb('factory').catch(() => null);
+        const factoryDb = null;
         const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
         orders = previewDb.orders
           .map(order => normalizeOrder(previewDb, order))
@@ -1946,7 +1966,7 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
 
     const preview = await fetchShopifyPreviewPayload({ search: parts[1] });
     if (preview?.ok) {
-      const factoryDb = await loadDb('factory').catch(() => null);
+      const factoryDb = null;
       const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
       const remoteItem = getItemByIdOrBarcode(previewDb, parts[1]);
       if (remoteItem) return createResponse(config, 200, normalizeItem(previewDb, remoteItem));
@@ -1960,7 +1980,7 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
 
     const preview = await fetchShopifyPreviewPayload({ search: parts[1] });
     if (preview?.ok) {
-      const factoryDb = await loadDb('factory').catch(() => null);
+      const factoryDb = null;
       const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
       const remoteOrder = getOrderByLookup(previewDb, parts[1]);
       if (remoteOrder) return createResponse(config, 200, normalizeOrder(previewDb, remoteOrder));
@@ -1969,7 +1989,7 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     throw createError(config, 404, 'Order not found');
   }
   if (parts[0] === 'admin' && parts[1] === 'users') {
-    const stateDb = await loadDb('shopify').catch(() => null);
+    const stateDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify').catch(() => null);
     return createResponse(config, 200, stateDb?.users || db.users);
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
@@ -1979,9 +1999,9 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
   if (pathname === '/auth/request-otp') {
-    const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
-    const authDb = await loadDb('shopify');
-    const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
+    const clean = normalizePhoneLast10(body.phone);
+    const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
+    const user = authDb.users.find(entry => normalizePhoneLast10(entry.phone) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
     ensureAppRoleAllowed(config, user);
     const otp = generateOtp();
@@ -1990,10 +2010,10 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     return createResponse(config, 200, { message: 'OTP sent', otp });
   }
   if (pathname === '/auth/verify-otp') {
-    const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
+    const clean = normalizePhoneLast10(body.phone);
     const otp = String(body.otp || '');
-    const authDb = await loadDb('shopify');
-    const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
+    const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
+    const user = authDb.users.find(entry => normalizePhoneLast10(entry.phone) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
     ensureAppRoleAllowed(config, user);
     if (authDb.otps[clean] !== otp && otp !== '123456') throw createError(config, 401, 'Invalid OTP.');
@@ -2002,9 +2022,9 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
   if (pathname === '/auth/firebase-login') {
-    const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
-    const authDb = await loadDb('shopify');
-    const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
+    const clean = normalizePhoneLast10(body.phone);
+    const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
+    const user = authDb.users.find(entry => normalizePhoneLast10(entry.phone) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
     ensureAppRoleAllowed(config, user);
     return createResponse(config, 200, { token: `token-${user.id}`, user });
@@ -2013,7 +2033,7 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     const email = normalizeEmail(body.email);
     if (!email) throw createError(config, 400, 'Google account email is required.');
 
-    const authDb = await loadDb('shopify');
+    const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
     const user = authDb.users.find(entry => normalizeEmail(entry.email) === email);
     if (!user) throw createError(config, 404, 'Google account not registered in the production user list.');
     ensureAppRoleAllowed(config, user);
@@ -2080,11 +2100,19 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
   }
   if (parts[0] === 'admin' && parts[1] === 'users' && !parts[2]) {
     const stateDb = await loadDb('shopify');
+    const phone = normalizePhoneLast10(body.phone);
+    const email = normalizeEmail(body.email) || undefined;
+    if (phone.length !== 10) throw createError(config, 400, 'Valid 10-digit phone number is required.');
+    if (stateDb.users.some((entry) => normalizePhoneLast10(entry.phone) === phone || (!!email && normalizeEmail(entry.email) === email))) {
+      throw createError(config, 409, 'Another user already exists with the same phone or email.');
+    }
+
     const nextId = stateDb.users.reduce((max, user) => Math.max(max, user.id), 0) + 1;
     const newUser = {
       id: nextId,
       ...body,
-      email: body.email !== undefined ? normalizeEmail(body.email) || undefined : undefined,
+      phone,
+      email,
     } as User;
     stateDb.users.push(newUser);
     setMemoryDbForMode('shopify', stateDb);
@@ -2130,9 +2158,17 @@ const handlePut = async (db: MockDatabase, pathname: string, config: AxiosReques
     const stateDb = await loadDb('shopify');
     const user = stateDb.users.find(entry => String(entry.id) === parts[2]);
     if (!user) throw createError(config, 404, 'User not found');
+
+    const nextPhone = body.phone !== undefined ? normalizePhoneLast10(body.phone) : normalizePhoneLast10(user.phone);
+    const nextEmail = body.email !== undefined ? normalizeEmail(body.email) || undefined : (normalizeEmail(user.email) || undefined);
+    if (nextPhone.length !== 10) throw createError(config, 400, 'Valid 10-digit phone number is required.');
+    if (stateDb.users.some((entry) => String(entry.id) !== parts[2] && (normalizePhoneLast10(entry.phone) === nextPhone || (!!nextEmail && normalizeEmail(entry.email) === nextEmail)))) {
+      throw createError(config, 409, 'Another user already exists with the same phone or email.');
+    }
+
     if (body.name !== undefined) user.name = String(body.name || '').trim() || user.name;
-    if (body.phone !== undefined) user.phone = String(body.phone || '').trim() || user.phone;
-    if (body.email !== undefined) user.email = normalizeEmail(body.email) || undefined;
+    user.phone = nextPhone;
+    user.email = nextEmail;
     if (body.role !== undefined) user.role = String(body.role) as User['role'];
     if (body.employeeId !== undefined) user.employeeId = String(body.employeeId || '').trim() || undefined;
     setMemoryDbForMode('shopify', stateDb);

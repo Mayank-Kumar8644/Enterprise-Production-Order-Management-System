@@ -23,8 +23,8 @@ export async function PATCH(
     const payload = await request.json().catch(() => ({}));
     const action = String((payload as Record<string, unknown>).action || '').trim();
 
-    if ((action === 'assign' || action === 'unassign') && auth.actor.role !== 'admin' && auth.actor.role !== 'manufacturing_manager') {
-      return fail('Only admin or manufacturing manager can assign workers.', 403);
+    if ((action === 'assign' || action === 'unassign') && !['admin', 'manager', 'manufacturing_manager'].includes(auth.actor.role)) {
+      return fail('Only admin, manager, or manufacturing manager can assign workers.', 403);
     }
 
     const itemId = String(context.params.itemId || '').trim();

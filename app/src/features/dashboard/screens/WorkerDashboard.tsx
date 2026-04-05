@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import {
-  View, Text, FlatList, TouchableOpacity, ActivityIndicator,
+  View, Text, FlatList, TouchableOpacity, ActivityIndicator, ScrollView,
   Image, StyleSheet, RefreshControl, TextInput, Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -269,12 +269,18 @@ export const WorkerDashboard = () => {
       </View>
 
       {loading && !refreshing ? (
-        <View style={s.centered}>
+        <ScrollView
+          contentContainerStyle={s.centered}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+        >
           <ActivityIndicator size="large" color={Colors.brand} />
           <Text style={s.loadingText}>Loading queue</Text>
-        </View>
+        </ScrollView>
       ) : visibleItems.length === 0 ? (
-        <View style={s.empty}>
+        <ScrollView
+          contentContainerStyle={s.empty}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+        >
           <Text style={s.emptyTitle}>Queue is clear</Text>
           <Text style={s.emptyText}>
             {search ? 'No items match your search.' : stageFilter === 'all' ? 'No items assigned to your stage right now.' : 'No items match the selected stage.'}
@@ -282,7 +288,7 @@ export const WorkerDashboard = () => {
           <TouchableOpacity style={s.scanBtn2} onPress={() => navigation.navigate('ScannerScreen')}>
             <Text style={s.scanBtn2Text}>Scan a barcode</Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       ) : (
         <FlatList
           data={visibleItems}

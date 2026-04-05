@@ -58,11 +58,17 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
 };
 
 const ACTIVE_ASSIGNMENT_STAGES = new Set([
+  'readyForCutting',
   'inCutting',
+  'readyForStitching',
   'inStitching',
+  'readyForHandwork',
   'inHandwork',
+  'readyForQc',
   'rework',
+  'readyForPackaging',
   'inPackaging',
+  'readyForShipping',
 ]);
 
 const shouldKeepAssignmentForStage = (stage: string) => ACTIVE_ASSIGNMENT_STAGES.has(stage);
@@ -431,9 +437,6 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       item.assignedWorkerName = undefined;
       return item;
     }
-
-    const alreadyBusy = state.items.find((entry) => entry.id !== item.id && entry.assignedWorkerId === workerId && !TERMINAL_STAGES.has(entry.currentStage || entry.workflowStatus));
-    if (alreadyBusy) throw new Error('Worker already has an active task');
 
     item.assignedWorkerId = workerId;
     item.assignedWorkerName = worker.name;

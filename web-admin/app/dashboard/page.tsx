@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
@@ -134,17 +135,43 @@ type CodeRow = {
   label: string;
   value: string;
   orderNumber: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  orderStatus: string;
+  createdAt?: string;
 };
 
 type CodeMode = 'barcode' | 'qr';
+type CodeFilterPreset = 'all' | 'not-manufacturing' | 'today' | 'yesterday' | 'week';
 
 const ACTIVE_ASSIGNMENT_STAGES = new Set([
+  'readyForCutting',
   'inCutting',
+  'readyForStitching',
   'inStitching',
+  'readyForHandwork',
   'inHandwork',
+  'readyForQc',
   'rework',
+  'readyForPackaging',
   'inPackaging',
+  'readyForShipping',
 ]);
+
+const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string[]> = {
+  readyForCutting: ['cutting'],
+  inCutting: ['cutting'],
+  readyForStitching: ['tailor'],
+  inStitching: ['tailor'],
+  rework: ['tailor'],
+  readyForHandwork: ['handwork'],
+  inHandwork: ['handwork'],
+  readyForQc: ['qc'],
+  readyForPackaging: ['packing'],
+  inPackaging: ['packing'],
+  readyForShipping: ['packing'],
+};
 
 type InventoryGroupedRow = {
   sku: string;
@@ -157,74 +184,21 @@ type InventoryGroupedRow = {
 
 const PDF_CARD_COLUMNS = 2;
 const PDF_PAGE_MARGIN_MM = 10;
+const CODES_PAGE_SIZE = 60;
+const PDF_EXPORT_BATCH_SIZE = 350;
 
-const CodePreview = ({ mode, value }: { mode: CodeMode; value: string }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const render = async () => {
-      const canvas = canvasRef.current;
-      if (!canvas || !value) return;
-
-      try {
-        if (mode === 'barcode') {
-          const { default: JsBarcode } = await import('jsbarcode');
-          if (cancelled) return;
-          JsBarcode(canvas, value, {
-            format: 'CODE128',
-            displayValue: false,
-            margin: 0,
-            width: 2.2,
-            height: 70,
-            lineColor: '#111111',
-            background: '#ffffff',
-          });
-        } else {
-          const QRCode = await import('qrcode');
-          if (cancelled) return;
-          await QRCode.toCanvas(canvas, value, {
-            width: 132,
-            margin: 1,
-            errorCorrectionLevel: 'H',
-            color: {
-              dark: '#111111',
-              light: '#ffffff',
-            },
-          });
-        }
-      } catch {
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#5a2b34';
-        ctx.font = 'bold 14px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('Preview unavailable', canvas.width / 2, canvas.height / 2);
-      }
-    };
-
-    void render();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [mode, value]);
-
-  return <canvas ref={canvasRef} width={mode === 'barcode' ? 320 : 180} height={mode === 'barcode' ? 120 : 180} className={`code-preview code-preview-${mode}`} />;
-};
-
-const canvasToDataUrl = async (mode: CodeMode, value: string) => {
-  const canvas = document.createElement('canvas');
-
+const renderCodeDataUrl = async (
+  canvas: HTMLCanvasElement,
+  mode: CodeMode,
+  value: string,
+  barcodeRenderer?: ((element: HTMLCanvasElement, content: string, options: Record<string, unknown>) => void) | null,
+  qrRenderer?: { toCanvas: (element: HTMLCanvasElement, content: string, options: Record<string, unknown>) => Promise<void> } | null,
+) => {
   if (mode === 'barcode') {
-    const { default: JsBarcode } = await import('jsbarcode');
+    if (!barcodeRenderer) throw new Error('Barcode renderer unavailable.');
     canvas.width = 900;
     canvas.height = 240;
-    JsBarcode(canvas, value, {
+    barcodeRenderer(canvas, value, {
       format: 'CODE128',
       displayValue: false,
       margin: 0,
@@ -234,10 +208,10 @@ const canvasToDataUrl = async (mode: CodeMode, value: string) => {
       background: '#ffffff',
     });
   } else {
-    const QRCode = await import('qrcode');
+    if (!qrRenderer) throw new Error('QR renderer unavailable.');
     canvas.width = 360;
     canvas.height = 360;
-    await QRCode.toCanvas(canvas, value, {
+    await qrRenderer.toCanvas(canvas, value, {
       width: 320,
       margin: 1,
       errorCorrectionLevel: 'H',
@@ -303,7 +277,6 @@ export default function DashboardPage() {
   const [filterFrom, setFilterFrom] = useState('');
   const [filterTo, setFilterTo] = useState('');
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
-  const [orderNotes, setOrderNotes] = useState('');
   const [address, setAddress] = useState('');
   const [phone, setPhone] = useState('');
   const [pincode, setPincode] = useState('');
@@ -340,11 +313,18 @@ export default function DashboardPage() {
   });
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
   const [codeMode, setCodeMode] = useState<CodeMode>('barcode');
+  const [codeSearch, setCodeSearch] = useState('');
+  const [codeFilterPreset, setCodeFilterPreset] = useState<CodeFilterPreset>('all');
+  const [codePage, setCodePage] = useState(1);
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [exportingCodes, setExportingCodes] = useState(false);
+  const [exportProgressLabel, setExportProgressLabel] = useState('');
 
   const isAdminView = currentUser?.interface === 'admin';
   const isShopifyReadOnly = false;
+  const canAssignWorkers = currentUser?.role === 'admin'
+    || currentUser?.role === 'manager'
+    || currentUser?.role === 'manufacturing_manager';
   const canManageTeamUsers = currentUser?.role === 'admin'
     || currentUser?.role === 'manager'
     || currentUser?.role === 'manufacturing_manager';
@@ -419,9 +399,7 @@ export default function DashboardPage() {
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
-      if (['admin', 'manager', 'manufacturing_manager'].includes(auth.user.role)) {
-        void loadTeamUsers(activeStateId);
-      } else {
+      if (!['admin', 'manager', 'manufacturing_manager'].includes(auth.user.role)) {
         setTeamUsers([]);
       }
 
@@ -437,11 +415,18 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [redirectToLogin, loadTeamUsers]);
+  }, [redirectToLogin]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => {
+    if (viewTab !== 'team') return;
+    if (!canManageTeamUsers) return;
+    if (teamLoading || teamUsers.length) return;
+    void loadTeamUsers(stateId);
+  }, [viewTab, canManageTeamUsers, teamLoading, teamUsers.length, loadTeamUsers, stateId]);
 
   const logout = async () => {
     setSaving(true);
@@ -517,7 +502,6 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!activeOrder) return;
-    setOrderNotes(activeOrder.orderNotes || '');
     setAddress(activeOrder.address || '');
     setPhone(activeOrder.phone || '');
     setPincode(activeOrder.pincode || '');
@@ -555,7 +539,7 @@ export default function DashboardPage() {
         }, stateId);
       }
 
-      if (isAdminView) {
+      if (canAssignWorkers) {
         const stageForAssignment = nextStage || item.currentStage;
         if (workerId && ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment)) {
           await apiPatch(`/api/items/${item.id}`, {
@@ -573,7 +557,7 @@ export default function DashboardPage() {
         itemNotes,
       }, stateId);
 
-      await loadDashboard();
+      await loadDashboard(stateId);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
     } catch (err) {
@@ -732,7 +716,6 @@ export default function DashboardPage() {
     try {
       await apiPatch(`/api/orders/${activeOrder.id}`, {
         action: 'update',
-        orderNotes,
         address,
         phone,
         pincode,
@@ -825,6 +808,11 @@ export default function DashboardPage() {
           label: item.productName,
           value: String(item.barcode || '').trim(),
           orderNumber: order.orderNumber,
+          sku: item.sku,
+          size: item.size,
+          quantity: Number(item.quantity || 1),
+          orderStatus: order.status,
+          createdAt: order.createdAt,
         }))
     );
 
@@ -835,6 +823,65 @@ export default function DashboardPage() {
     });
     return Array.from(unique.values());
   }, [payload]);
+
+  const filteredCodeRows = useMemo(() => {
+    const token = codeSearch.trim().toLowerCase();
+    const now = new Date();
+    const todayKey = now.toISOString().slice(0, 10);
+    const yesterday = new Date(now);
+    yesterday.setDate(yesterday.getDate() - 1);
+    const yesterdayKey = yesterday.toISOString().slice(0, 10);
+    const weekAgo = new Date(now);
+    weekAgo.setDate(weekAgo.getDate() - 7);
+
+    return codeRows.filter((row) => {
+      const createdAt = row.createdAt ? new Date(row.createdAt) : null;
+      const createdAtKey = createdAt ? createdAt.toISOString().slice(0, 10) : '';
+
+      if (codeFilterPreset === 'not-manufacturing' && row.orderStatus === 'inManufacturing') {
+        return false;
+      }
+      if (codeFilterPreset === 'today' && createdAtKey !== todayKey) {
+        return false;
+      }
+      if (codeFilterPreset === 'yesterday' && createdAtKey !== yesterdayKey) {
+        return false;
+      }
+      if (codeFilterPreset === 'week') {
+        if (!createdAt) return false;
+        if (createdAt < weekAgo) return false;
+      }
+
+      if (!token) return true;
+      const haystack = [
+        row.orderNumber,
+        row.label,
+        row.value,
+        row.sku,
+        row.size,
+        row.orderStatus,
+      ].join(' ').toLowerCase();
+      return haystack.includes(token);
+    });
+  }, [codeRows, codeSearch, codeFilterPreset]);
+
+  const codePageCount = useMemo(() => {
+    return Math.max(1, Math.ceil(filteredCodeRows.length / CODES_PAGE_SIZE));
+  }, [filteredCodeRows.length]);
+
+  const pagedCodeRows = useMemo(() => {
+    const safePage = Math.min(codePage, codePageCount);
+    const offset = (safePage - 1) * CODES_PAGE_SIZE;
+    return filteredCodeRows.slice(offset, offset + CODES_PAGE_SIZE);
+  }, [filteredCodeRows, codePage, codePageCount]);
+
+  useEffect(() => {
+    setCodePage((prev) => Math.min(prev, codePageCount));
+  }, [codePageCount]);
+
+  useEffect(() => {
+    setCodePage(1);
+  }, [codeSearch, codeFilterPreset]);
 
   const groupedInventoryRows = useMemo<InventoryGroupedRow[]>(() => {
     if (!payload) return [];
@@ -887,93 +934,115 @@ export default function DashboardPage() {
       .sort((a, b) => a.sku.localeCompare(b.sku));
   }, [payload]);
 
-  const selectedCodeRows = useMemo(() => codeRows.filter((row) => selectedCodes[row.id]), [codeRows, selectedCodes]);
+  const selectedCodeRows = useMemo(() => filteredCodeRows.filter((row) => selectedCodes[row.id]), [filteredCodeRows, selectedCodes]);
 
   const toggleCode = (id: string) => {
     setSelectedCodes((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const toggleAllCodes = () => {
-    if (!codeRows.length) return;
-    const areAllSelected = codeRows.every((row) => selectedCodes[row.id]);
+    if (!filteredCodeRows.length) return;
+    const areAllSelected = filteredCodeRows.every((row) => selectedCodes[row.id]);
     if (areAllSelected) {
       setSelectedCodes({});
       return;
     }
     const next: Record<string, boolean> = {};
-    codeRows.forEach((row) => {
+    filteredCodeRows.forEach((row) => {
       next[row.id] = true;
     });
     setSelectedCodes(next);
   };
 
   const exportCodesPdf = async () => {
-    const rows = selectedCodeRows.length ? selectedCodeRows : codeRows;
+    const rows = selectedCodeRows.length ? selectedCodeRows : filteredCodeRows;
     if (!rows.length) {
       setError('No barcodes available to export.');
       return;
     }
+
     setExportingCodes(true);
+    setExportProgressLabel('Preparing export...');
     try {
-      const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = PDF_PAGE_MARGIN_MM;
-      const gap = 6;
-      const columns = codeMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
-      const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
-      const cardHeight = codeMode === 'barcode' ? 58 : 78;
-      const imageHeight = codeMode === 'barcode' ? 22 : 34;
+      const barcodeRenderer = codeMode === 'barcode' ? (await import('jsbarcode')).default : null;
+      const qrRenderer = codeMode === 'qr' ? await import('qrcode') : null;
+      const canvas = document.createElement('canvas');
+      const totalBatches = Math.ceil(rows.length / PDF_EXPORT_BATCH_SIZE);
 
-      const images = await Promise.all(rows.map(async (row) => ({
-        ...row,
-        image: await canvasToDataUrl(codeMode, row.value),
-      })));
-
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(16);
-      pdf.text(`InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}`, margin, margin + 4);
-
-      let cursorY = margin + 10;
-      images.forEach((row, index) => {
-        const column = index % columns;
-        if (index > 0 && column === 0) {
-          cursorY += cardHeight + gap;
-        }
-
-        if (cursorY + cardHeight > pageHeight - margin) {
-          pdf.addPage();
-          cursorY = margin + 10;
-        }
-
-        const x = margin + column * (cardWidth + gap);
-        const y = cursorY;
-
-        pdf.setDrawColor(220);
-        pdf.setFillColor(255, 255, 255);
-        pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
+      for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
+        const batchStart = batchIndex * PDF_EXPORT_BATCH_SIZE;
+        const batchRows = rows.slice(batchStart, batchStart + PDF_EXPORT_BATCH_SIZE);
+        const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+        const pageWidth = pdf.internal.pageSize.getWidth();
+        const pageHeight = pdf.internal.pageSize.getHeight();
+        const margin = PDF_PAGE_MARGIN_MM;
+        const gap = 6;
+        const columns = codeMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
+        const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
+        const cardHeight = codeMode === 'barcode' ? 62 : 82;
+        const imageHeight = codeMode === 'barcode' ? 20 : 32;
 
         pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(10);
-        const labelLines = pdf.splitTextToSize(row.label, cardWidth - 8);
-        pdf.text(labelLines, x + 4, y + 7);
+        pdf.setFontSize(16);
+        pdf.text(`InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}`, margin, margin + 4);
 
-        const imageWidth = codeMode === 'barcode' ? (cardWidth - 8) : imageHeight;
-        const imageX = x + (cardWidth - imageWidth) / 2;
-        const imageY = y + 11;
-        pdf.addImage(row.image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+        let cursorY = margin + 10;
+        for (let index = 0; index < batchRows.length; index += 1) {
+          const row = batchRows[index];
+          const absoluteIndex = batchStart + index + 1;
+          const column = index % columns;
 
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(8);
-        const valueLines = pdf.splitTextToSize(row.value, cardWidth - 8);
-        pdf.text(valueLines, x + 4, y + cardHeight - 6);
-      });
+          if (index > 0 && column === 0) {
+            cursorY += cardHeight + gap;
+          }
 
-      const fileName = `indubindu-${codeMode}-codes-${new Date().toISOString().slice(0, 10)}.pdf`;
-      pdf.save(fileName);
+          if (cursorY + cardHeight > pageHeight - margin) {
+            pdf.addPage();
+            cursorY = margin + 10;
+          }
+
+          const x = margin + column * (cardWidth + gap);
+          const y = cursorY;
+          const image = await renderCodeDataUrl(canvas, codeMode, row.value, barcodeRenderer, qrRenderer);
+
+          pdf.setDrawColor(220);
+          pdf.setFillColor(255, 255, 255);
+          pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
+
+          pdf.setFont('helvetica', 'bold');
+          pdf.setFontSize(10);
+          pdf.text(pdf.splitTextToSize(row.label, cardWidth - 8), x + 4, y + 7);
+
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(8);
+          pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14);
+          pdf.text(`Qty ${row.quantity} • ${row.orderStatus}`, x + 4, y + 19);
+
+          const imageWidth = codeMode === 'barcode' ? (cardWidth - 8) : imageHeight;
+          const imageX = x + (cardWidth - imageWidth) / 2;
+          const imageY = y + 22;
+          pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+
+          pdf.setFont('helvetica', 'bold');
+          pdf.setFontSize(8);
+          pdf.text(pdf.splitTextToSize(row.value, cardWidth - 8), x + 4, y + cardHeight - 6);
+
+          if (absoluteIndex % 20 === 0 || absoluteIndex === rows.length) {
+            setExportProgressLabel(`Generating ${absoluteIndex}/${rows.length}`);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+
+        const baseName = `indubindu-${codeMode}-codes-${new Date().toISOString().slice(0, 10)}`;
+        const fileName = totalBatches > 1
+          ? `${baseName}-part-${batchIndex + 1}-of-${totalBatches}.pdf`
+          : `${baseName}.pdf`;
+        pdf.save(fileName);
+      }
     } catch (err) {
       setError((err as Error).message || 'Could not generate the PDF file.');
     } finally {
+      setExportProgressLabel('');
       setExportingCodes(false);
     }
   };
@@ -1516,10 +1585,16 @@ export default function DashboardPage() {
                   <p>{activeOrder.customerEmail || 'No email'} • {activeOrder.phone || 'No phone'} • {activeOrder.paymentType.toUpperCase()}</p>
                 </div>
                 <div className="action-row">
-                  <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || isShopifyReadOnly}>Confirm</button>
-                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || isShopifyReadOnly}>Mark Shipped</button>
-                  <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving || isShopifyReadOnly}>Mark Delivered</button>
-                  {isAdminView ? (
+                  {activeOrder.status === 'pendingConfirmation' ? (
+                    <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || isShopifyReadOnly}>Confirm</button>
+                  ) : null}
+                  {['inManufacturing', 'readyForShipping', 'confirmed'].includes(activeOrder.status) ? (
+                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || isShopifyReadOnly}>Mark Shipped</button>
+                  ) : null}
+                  {activeOrder.status === 'shipped' ? (
+                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving || isShopifyReadOnly}>Mark Delivered</button>
+                  ) : null}
+                  {isAdminView && !['cancelled', 'delivered'].includes(activeOrder.status) ? (
                     <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving || isShopifyReadOnly}>Cancel</button>
                   ) : null}
                 </div>
@@ -1528,11 +1603,7 @@ export default function DashboardPage() {
                 <div className="notes-grid">
                   <article className="note-card note-card-customer">
                     <div className="note-card-title">Customer Note</div>
-                    <p className="note-card-text">{activeOrder.customerNote || 'No customer note provided.'}</p>
-                  </article>
-                  <article className="note-card note-card-admin">
-                    <div className="note-card-title">Manager / Admin Note</div>
-                    <p className="note-card-text">{activeOrder.adminNote || activeOrder.orderNotes || 'No manager note yet.'}</p>
+                    <p className="note-card-text">{activeOrder.customerNote || activeOrder.orderNotes || 'No customer note provided.'}</p>
                   </article>
                 </div>
 
@@ -1557,13 +1628,6 @@ export default function DashboardPage() {
                   AWB Number
                   <input value={awbNumber} onChange={(e) => setAwbNumber(e.target.value)} placeholder="Enter AWB" />
                 </label>
-              </div>
-
-              <div className="notes-grid notes-grid-inline">
-                <article className="note-card note-card-admin note-card-editable">
-                  <div className="note-card-title">Edit Manager / Admin Note</div>
-                  <textarea value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} rows={3} />
-                </article>
               </div>
 
               <div className="action-row">
@@ -1612,7 +1676,7 @@ export default function DashboardPage() {
                   <article key={item.id} className={focusedItemId === item.id ? 'item-card highlighted' : 'item-card'}>
                     {item.productImage ? (
                       <a className="item-image-wrap" href={item.productImage} target="_blank" rel="noreferrer" aria-label={`Open ${item.productName} image in a new tab`}>
-                        <img src={item.productImage} alt={item.productName} className="item-image" loading="lazy" />
+                        <Image src={item.productImage} alt={item.productName} className="item-image" width={760} height={760} sizes="(max-width: 860px) 100vw, 180px" unoptimized />
                         <span className="item-image-hint">Open full image</span>
                       </a>
                     ) : null}
@@ -1650,7 +1714,7 @@ export default function DashboardPage() {
                       ))}
                     </div>
 
-                    <div className={isAdminView ? 'item-form-grid' : 'item-form-grid manager-grid'}>
+                    <div className={canAssignWorkers ? 'item-form-grid' : 'item-form-grid manager-grid'}>
                       <label>
                         Size
                         <input
@@ -1669,7 +1733,7 @@ export default function DashboardPage() {
                           ))}
                         </select>
                       </label>
-                      {isAdminView ? (
+                      {canAssignWorkers ? (
                         <label>
                           Worker
                           <select
@@ -1677,7 +1741,11 @@ export default function DashboardPage() {
                             onChange={(e) => setItemWorkerDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
                           >
                             <option value="">Unassigned</option>
-                            {payload.workers.map((worker) => (
+                            {payload.workers.filter((worker) => {
+                              const stageForAssignment = itemStageDraft[item.id] || item.currentStage;
+                              const allowedRoles = ASSIGNABLE_ROLE_BY_STAGE[stageForAssignment] || [];
+                              return !allowedRoles.length || allowedRoles.includes(worker.role);
+                            }).map((worker) => (
                               <option key={worker.id} value={worker.id}>{worker.name} ({worker.role})</option>
                             ))}
                           </select>
@@ -1695,11 +1763,21 @@ export default function DashboardPage() {
 
                     <div className="action-row">
                       <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving || isShopifyReadOnly}>Save Item</button>
-                      <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving || isShopifyReadOnly}>Use Inventory</button>
-                      <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving || isShopifyReadOnly}>Ignore Inventory</button>
-                      <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving || isShopifyReadOnly}>QC Approve</button>
-                      <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving || isShopifyReadOnly}>QC Reject</button>
-                      <button className="ghost-btn" onClick={() => void advancePacking(item)} disabled={saving || isShopifyReadOnly}>Advance Packing/Shipping</button>
+                      {['confirmed', 'readyForCutting'].includes(item.currentStage) ? (
+                        <>
+                          <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving || isShopifyReadOnly}>Use Inventory</button>
+                          <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving || isShopifyReadOnly}>Ignore Inventory</button>
+                        </>
+                      ) : null}
+                      {item.currentStage === 'readyForQc' ? (
+                        <>
+                          <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving || isShopifyReadOnly}>QC Approve</button>
+                          <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving || isShopifyReadOnly}>QC Reject</button>
+                        </>
+                      ) : null}
+                      {['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped'].includes(item.currentStage) ? (
+                        <button className="ghost-btn" onClick={() => void advancePacking(item)} disabled={saving || isShopifyReadOnly}>Advance Packing/Shipping</button>
+                      ) : null}
                     </div>
                   </article>
                 ))}
@@ -1804,7 +1882,7 @@ export default function DashboardPage() {
                   <strong>{item.reviewOrderNumber}</strong>
                   <span className={`status-pill status-${item.reviewStatus}`}>{item.reviewPaymentType.toUpperCase()}</span>
                 </div>
-                {item.productImage ? <img src={item.productImage} alt={item.productName} className="review-thumb" loading="lazy" /> : null}
+                {item.productImage ? <Image src={item.productImage} alt={item.productName} className="review-thumb" width={720} height={420} sizes="(max-width: 860px) 100vw, 50vw" unoptimized /> : null}
                 <p>{item.reviewCustomer}</p>
                 <p>{item.productName} • {item.sku} • Qty {item.quantity} • {item.currentStage}</p>
                 <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? `In Inventory${item.inventoryQuantityUsed ? ` (${item.inventoryQuantityUsed})` : ''}` : 'Not In Inventory') : 'Pending'}</p>
@@ -1841,7 +1919,7 @@ export default function DashboardPage() {
             <div className="inventory-product-grid">
               {groupedInventoryRows.map((inv) => (
                 <article key={inv.sku} className="inventory-product-card clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); setTab('all'); }}>
-                  {inv.image ? <img src={inv.image} alt={inv.sku} className="inventory-product-thumb" loading="lazy" /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
+                  {inv.image ? <Image src={inv.image} alt={inv.sku} className="inventory-product-thumb" width={96} height={96} sizes="96px" unoptimized /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
                   <div className="inventory-product-copy">
                     <strong>{inv.sku}</strong>
                     <span>{inv.productName || 'Product name unavailable'}</span>
@@ -1934,7 +2012,7 @@ export default function DashboardPage() {
               <article key={member.id} className="team-card">
                 <div className="team-top">
                   <strong>{member.name}</strong>
-                  <span className="status-pill status-confirmed">{member.role}</span>
+                  <span className="status-pill status-confirmed team-role-pill">{member.role}</span>
                 </div>
                 <p>{member.phone || 'No phone'} • {member.email || 'No email'}</p>
                 <p>Employee ID: {member.employeeId || 'N/A'}</p>
@@ -2005,30 +2083,57 @@ export default function DashboardPage() {
       {viewTab === 'codes' ? (
         <section className="panel codes-panel">
           <div className="codes-topbar">
-            <h3>QR / Barcode Export</h3>
+            <h3>Code Export</h3>
             <div className="action-row">
               <select value={codeMode} onChange={(event) => setCodeMode(event.target.value as 'barcode' | 'qr')}>
                 <option value="barcode">Barcode (CODE128)</option>
                 <option value="qr">QR</option>
               </select>
-              <button className="ghost-btn" onClick={toggleAllCodes}>{codeRows.every((row) => selectedCodes[row.id]) ? 'Clear All' : 'Select All'}</button>
-              <button className="solid-btn" onClick={() => void exportCodesPdf()} disabled={exportingCodes}>{exportingCodes ? 'Exporting…' : `Export PDF (${selectedCodeRows.length || codeRows.length})`}</button>
+              <select value={codeFilterPreset} onChange={(event) => setCodeFilterPreset(event.target.value as CodeFilterPreset)}>
+                <option value="all">All Orders</option>
+                <option value="not-manufacturing">Not In Manufacturing</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="week">Last 7 Days</option>
+              </select>
+              <input
+                className="search-input codes-search"
+                placeholder="Search order, SKU, product, barcode"
+                value={codeSearch}
+                onChange={(event) => setCodeSearch(event.target.value)}
+              />
+              <button className="ghost-btn" onClick={toggleAllCodes}>
+                {filteredCodeRows.length && filteredCodeRows.every((row) => selectedCodes[row.id]) ? 'Clear Filtered' : 'Select Filtered'}
+              </button>
+              <button className="solid-btn" onClick={() => void exportCodesPdf()} disabled={exportingCodes}>
+                {exportingCodes ? (exportProgressLabel || 'Exporting...') : `Export PDF (${selectedCodeRows.length || filteredCodeRows.length})`}
+              </button>
             </div>
           </div>
+
+          <p className="codes-meta">
+            Showing {pagedCodeRows.length} of {filteredCodeRows.length} rows. Selected {selectedCodeRows.length}.
+          </p>
+
           <div className="codes-grid">
-            {codeRows.map((row) => (
-              <label key={row.id} className={selectedCodes[row.id] ? 'code-row selected' : 'code-row'}>
-                <input type="checkbox" checked={!!selectedCodes[row.id]} onChange={() => toggleCode(row.id)} />
+            {pagedCodeRows.length ? pagedCodeRows.map((row) => (
+              <button type="button" key={row.id} className={selectedCodes[row.id] ? 'code-row selected' : 'code-row'} onClick={() => toggleCode(row.id)}>
                 <div className="code-row-body">
-                  <CodePreview mode={codeMode} value={row.value} />
                   <div className="code-row-copy">
-                  <strong>{row.label}</strong>
-                  <p>{row.orderNumber}</p>
-                  <p>{row.value}</p>
+                    <strong>{row.label}</strong>
+                    <p>Order {row.orderNumber} • {row.orderStatus}</p>
+                    <p>SKU {row.sku} • Size {row.size} • Qty {row.quantity}</p>
+                    <p>Barcode {row.value}</p>
                   </div>
                 </div>
-              </label>
-            ))}
+              </button>
+            )) : <p className="empty-text">No rows match this filter.</p>}
+          </div>
+
+          <div className="pager-row">
+            <button className="ghost-btn" onClick={() => setCodePage((prev) => Math.max(1, prev - 1))} disabled={codePage <= 1}>Previous</button>
+            <span>Page {Math.min(codePage, codePageCount)} / {codePageCount}</span>
+            <button className="ghost-btn" onClick={() => setCodePage((prev) => Math.min(codePageCount, prev + 1))} disabled={codePage >= codePageCount}>Next</button>
           </div>
         </section>
       ) : null}
@@ -2039,7 +2144,7 @@ export default function DashboardPage() {
             <h3>Worker Profile</h3>
             <div className="worker-profile-head">
               <strong>{workerProfile.name}</strong>
-              <span className="status-pill status-confirmed">{workerProfile.role}</span>
+              <span className="status-pill status-confirmed team-role-pill">{workerProfile.role}</span>
             </div>
             <p>{workerProfile.phone || 'No phone'} • {workerProfile.email || 'No email'} • Employee ID {workerProfile.employeeId || 'N/A'}</p>
 
