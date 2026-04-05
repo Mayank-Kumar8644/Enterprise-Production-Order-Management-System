@@ -851,7 +851,7 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
     }
     url.searchParams.set('_ts', String(Date.now()));
 
-    const previewAuthToken = String(SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    const previewAuthToken = String(SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY || '').trim();
     const previewHeaders: Record<string, string> = {
       Accept: 'application/json',
     };
@@ -866,16 +866,13 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
       cache: 'no-store',
     });
 
-    if (!response.ok) {
-      return fetchDirectShopifyPreviewPayload();
-    }
+    if (!response.ok) return null;
     const payload = await response.json().catch(() => null);
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
-
-    return fetchDirectShopifyPreviewPayload();
+    return null;
   } catch {
-    return fetchDirectShopifyPreviewPayload();
+    return null;
   }
 };
 
