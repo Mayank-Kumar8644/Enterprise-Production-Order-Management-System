@@ -1,5 +1,6 @@
 import { fail, ok } from '@/lib/server/http';
 import { loadState } from '@/lib/server/state';
+import { SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 import {
   createSessionCookieValue,
   sessionCookieHeader,
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
     const email = String(decoded.email || '').trim().toLowerCase();
     const phone = String(decoded.phone_number || '').trim();
 
-    const state = await loadState();
+    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID });
 
     let user = email ? findUserByIdentifier(state.users, email) : null;
     if (!user && phone) {
@@ -39,7 +40,7 @@ export async function POST(request: Request) {
     }
 
     if (!user || user.isActive === false) {
-      return fail('Firebase account is not registered in the factory user list.', 404);
+      return fail('Firebase account is not registered in the production user list.', 404);
     }
 
     const viewRole = resolveWebInterfaceRole(user.role);

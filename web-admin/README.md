@@ -49,7 +49,7 @@ Set these in Vercel Project Settings:
 - SUPABASE_SERVICE_ROLE_KEY (recommended for server routes)
 - SUPABASE_ANON_KEY (fallback)
 - SUPABASE_STATE_TABLE (optional, default: indubindu_app_state)
-- SUPABASE_FACTORY_STATE_ID (optional, default: factory)
+- SUPABASE_SHOPIFY_CACHE_ID (optional, default: shopify-cache)
 - NEXT_PUBLIC_FIREBASE_API_KEY
 - NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
 - NEXT_PUBLIC_FIREBASE_PROJECT_ID
@@ -73,20 +73,20 @@ Set these in Vercel Project Settings:
 - Admin login opens the admin interface.
 - Manager, manufacturing_manager, and customer_support logins open the manager interface.
 - Worker roles are blocked from web dashboard login.
-- Firebase identity must match an active user in the Supabase-backed factory state (email or phone).
+- Firebase identity must match an active user in the Supabase-backed production state (email or phone).
 - If needed, production can still use `Authorization: Bearer <supabase_access_token>`.
 - `WEB_ADMIN_AUTH_REQUIRED=0` remains available as fallback env-mode access.
 
 Current route protection:
 
 - Read dashboards/orders/workers/fabric/inventory/customer history:
-	- `admin`, `manager`, `manufacturing_manager`, `customer_support`
+  - `admin`, `manager`, `manufacturing_manager`, `customer_support`
 - Update orders:
-	- `admin`, `manager`, `manufacturing_manager`, `customer_support`
-	- `cancel` action is `admin` only
+  - `admin`, `manager`, `manufacturing_manager`, `customer_support`
+  - `cancel` action is `admin` only
 - Update items/stages/assignments:
-	- `admin`, `manager`, `manufacturing_manager`, `cutting`, `tailor`, `handwork`, `qc`, `packing`
-	- `assign` and `unassign` actions are `admin`/`manufacturing_manager` only
+  - `admin`, `manager`, `manufacturing_manager`, `cutting`, `tailor`, `handwork`, `qc`, `packing`
+  - `assign` and `unassign` actions are `admin`/`manufacturing_manager` only
 
 ## Local development
 

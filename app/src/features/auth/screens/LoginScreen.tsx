@@ -306,7 +306,7 @@ export const LoginScreen = () => {
             </View>
 
             <View style={s.footer}>
-              <Text style={s.footerText}>Version 2.4.1 (Factory Build)</Text>
+              <Text style={s.footerText}>Version 2.4.1 (Production Build)</Text>
               <Text style={s.footerSub}>Shopify data active</Text>
             </View>
 

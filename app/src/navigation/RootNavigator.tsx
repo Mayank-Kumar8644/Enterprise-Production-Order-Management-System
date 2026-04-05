@@ -4,7 +4,6 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { NavigationContainer } from '@react-navigation/native';
 import { useAuthStore } from '../store/useAuthStore';
 import { LoginScreen } from '../features/auth/screens/LoginScreen';
-import { AdminDashboard } from '../features/dashboard/screens/AdminDashboard';
 import { WorkerDashboard } from '../features/dashboard/screens/WorkerDashboard';
 import { ScannerScreen } from '../features/manufacturing/screens/ScannerScreen';
 import { ItemDetailScreen } from '../features/manufacturing/screens/ItemDetailScreen';
@@ -32,14 +31,7 @@ export const RootNavigator = () => {
           <Stack.Screen name="Login" component={LoginScreen} />
         ) : (
           <>
-            <Stack.Screen
-              name="DashboardRoot"
-              component={
-                user.role === 'admin' || user.role === 'manager'
-                  ? AdminDashboard
-                  : WorkerDashboard
-              }
-            />
+            <Stack.Screen name="DashboardRoot" component={WorkerDashboard} />
             <Stack.Group>
               <Stack.Screen name="ScannerScreen" component={ScannerScreen} />
               <Stack.Screen name="ItemDetailScreen" component={ItemDetailScreen} />

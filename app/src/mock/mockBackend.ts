@@ -23,13 +23,13 @@ export type MockDatabase = {
 };
 
 const SUPABASE_STATE_TABLE = 'indubindu_app_state';
-const SUPABASE_FACTORY_STATE_ID = String(process.env.EXPO_PUBLIC_SUPABASE_FACTORY_STATE_ID || 'factory').trim() || 'factory';
 const SUPABASE_SHOPIFY_CACHE_ID = String(process.env.EXPO_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID || 'shopify-cache').trim() || 'shopify-cache';
 const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SUPABASE_CACHE_TTL_MS || 120_000));
 const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
 const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
 const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_ANON_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+const APP_DIRECT_SHOPIFY_SYNC = false;
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
 const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.EXPO_PUBLIC_SHOPIFY_LOOKBACK_DAYS || 3650));
 const ACTIVE_STAGES = new Set([
@@ -81,6 +81,7 @@ const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 const generateOtp = () => String(Math.floor(100000 + Math.random() * 900000));
 
 const getShopifyPreviewUrl = () => {
+  if (!APP_DIRECT_SHOPIFY_SYNC) return '';
   if (SHOPIFY_PREVIEW_URL) return SHOPIFY_PREVIEW_URL;
   if (API_URL) return `${API_URL.replace(/\/+$/, '')}/shopify/preview`;
   if (SUPABASE_URL) return `${SUPABASE_URL}/functions/v1/shopify-preview`;
@@ -141,7 +142,7 @@ const isSupabaseConfigured = () => !!supabaseClient;
 
 const getMemoryDbForMode = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDb : memoryDb);
 
-const getSupabaseStateIdForMode = (mode: DataMode) => (mode === 'shopify' ? SUPABASE_SHOPIFY_CACHE_ID : SUPABASE_FACTORY_STATE_ID);
+const getSupabaseStateIdForMode = (_mode: DataMode) => SUPABASE_SHOPIFY_CACHE_ID;
 
 const getMemoryDbLoadedAt = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDbLoadedAt : memoryDbLoadedAt);
 
@@ -230,6 +231,14 @@ const stampShopifyInternalAudit = (db: MockDatabase, config: AxiosRequestConfig,
 const normalizeUpperToken = (value: string) => String(value || '').trim().toUpperCase();
 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
+
+const APP_BLOCKED_ROLES = new Set<User['role']>(['admin', 'manager']);
+
+const ensureAppRoleAllowed = (config: AxiosRequestConfig, user: User) => {
+  if (APP_BLOCKED_ROLES.has(user.role)) {
+    throw createError(config, 403, 'This account uses the web dashboard only. Sign in with a production role in the app.');
+  }
+};
 
 const formatLabelFromEmail = (value: unknown) => {
   const email = normalizeEmail(value);
@@ -1960,8 +1969,8 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     throw createError(config, 404, 'Order not found');
   }
   if (parts[0] === 'admin' && parts[1] === 'users') {
-    const factoryDb = await loadDb('factory').catch(() => null);
-    return createResponse(config, 200, factoryDb?.users || db.users);
+    const stateDb = await loadDb('shopify').catch(() => null);
+    return createResponse(config, 200, stateDb?.users || db.users);
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
@@ -1971,39 +1980,43 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
   const parts = getPathParts(pathname);
   if (pathname === '/auth/request-otp') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
-    const authDb = await loadDb('factory');
+    const authDb = await loadDb('shopify');
     const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
-    if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
+    if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
+    ensureAppRoleAllowed(config, user);
     const otp = generateOtp();
     authDb.otps[clean] = otp;
-    await persist('factory');
+    await persist('shopify');
     return createResponse(config, 200, { message: 'OTP sent', otp });
   }
   if (pathname === '/auth/verify-otp') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
     const otp = String(body.otp || '');
-    const authDb = await loadDb('factory');
+    const authDb = await loadDb('shopify');
     const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
-    if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
+    if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
+    ensureAppRoleAllowed(config, user);
     if (authDb.otps[clean] !== otp && otp !== '123456') throw createError(config, 401, 'Invalid OTP.');
     delete authDb.otps[clean];
-    await persist('factory');
+    await persist('shopify');
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
   if (pathname === '/auth/firebase-login') {
     const clean = String(body.phone || '').replace(/\D/g, '').slice(-10);
-    const authDb = await loadDb('factory');
+    const authDb = await loadDb('shopify');
     const user = authDb.users.find(entry => entry.phone.slice(-10) === clean);
-    if (!user) throw createError(config, 404, 'Phone number not registered in the factory system.');
+    if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
+    ensureAppRoleAllowed(config, user);
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
   if (pathname === '/auth/google-login') {
     const email = normalizeEmail(body.email);
     if (!email) throw createError(config, 400, 'Google account email is required.');
 
-    const authDb = await loadDb('factory');
+    const authDb = await loadDb('shopify');
     const user = authDb.users.find(entry => normalizeEmail(entry.email) === email);
-    if (!user) throw createError(config, 404, 'Google account not registered in the factory system.');
+    if (!user) throw createError(config, 404, 'Google account not registered in the production user list.');
+    ensureAppRoleAllowed(config, user);
 
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
@@ -2066,18 +2079,17 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     return createResponse(config, 200, normalizeItem(db, applyItemUpdate(db, config, parts[1], body)));
   }
   if (parts[0] === 'admin' && parts[1] === 'users' && !parts[2]) {
-    const factoryDb = await loadDb('factory');
-    const nextId = factoryDb.users.reduce((max, user) => Math.max(max, user.id), 0) + 1;
+    const stateDb = await loadDb('shopify');
+    const nextId = stateDb.users.reduce((max, user) => Math.max(max, user.id), 0) + 1;
     const newUser = {
       id: nextId,
       ...body,
       email: body.email !== undefined ? normalizeEmail(body.email) || undefined : undefined,
     } as User;
-    factoryDb.users.push(newUser);
-    setMemoryDbForMode('factory', factoryDb);
-    await persist('factory');
-    await syncFactoryUsersIntoShopify(factoryDb);
-    db.users = clone(factoryDb.users);
+    stateDb.users.push(newUser);
+    setMemoryDbForMode('shopify', stateDb);
+    await persist('shopify');
+    db.users = clone(stateDb.users);
     return createResponse(config, 200, newUser);
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
@@ -2086,12 +2098,11 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
 const handleDelete = async (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const parts = getPathParts(pathname);
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
-    const factoryDb = await loadDb('factory');
-    factoryDb.users = factoryDb.users.filter(user => String(user.id) !== parts[2]);
-    setMemoryDbForMode('factory', factoryDb);
-    await persist('factory');
-    await syncFactoryUsersIntoShopify(factoryDb);
-    db.users = clone(factoryDb.users);
+    const stateDb = await loadDb('shopify');
+    stateDb.users = stateDb.users.filter(user => String(user.id) !== parts[2]);
+    setMemoryDbForMode('shopify', stateDb);
+    await persist('shopify');
+    db.users = clone(stateDb.users);
     return createResponse(config, 200, { success: true });
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
@@ -2116,25 +2127,24 @@ const handlePut = async (db: MockDatabase, pathname: string, config: AxiosReques
   }
 
   if (parts[0] === 'admin' && parts[1] === 'users' && parts[2]) {
-    const factoryDb = await loadDb('factory');
-    const user = factoryDb.users.find(entry => String(entry.id) === parts[2]);
+    const stateDb = await loadDb('shopify');
+    const user = stateDb.users.find(entry => String(entry.id) === parts[2]);
     if (!user) throw createError(config, 404, 'User not found');
     if (body.name !== undefined) user.name = String(body.name || '').trim() || user.name;
     if (body.phone !== undefined) user.phone = String(body.phone || '').trim() || user.phone;
     if (body.email !== undefined) user.email = normalizeEmail(body.email) || undefined;
     if (body.role !== undefined) user.role = String(body.role) as User['role'];
     if (body.employeeId !== undefined) user.employeeId = String(body.employeeId || '').trim() || undefined;
-    setMemoryDbForMode('factory', factoryDb);
-    await persist('factory');
-    await syncFactoryUsersIntoShopify(factoryDb);
-    db.users = clone(factoryDb.users);
+    setMemoryDbForMode('shopify', stateDb);
+    await persist('shopify');
+    db.users = clone(stateDb.users);
     return createResponse(config, 200, user);
   }
   throw createError(config, 404, `Route not found: ${pathname}`);
 };
 
 export const mockAxiosAdapter: AxiosAdapter = async (config) => {
-  const mode = getDataMode();
+  const mode: DataMode = 'shopify';
   const db = await loadDb(mode);
   const url = parseUrl(config);
   const pathname = url.pathname.replace(/\/$/, '') || '/';

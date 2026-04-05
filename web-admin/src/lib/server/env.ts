@@ -16,19 +16,15 @@ export const SUPABASE_ANON_KEY = String(
 ).trim();
 
 export const SUPABASE_STATE_TABLE = String(process.env.SUPABASE_STATE_TABLE || 'indubindu_app_state').trim();
-export const FACTORY_STATE_ID = String(
-  process.env.SUPABASE_FACTORY_STATE_ID
-  || process.env.NEXT_PUBLIC_SUPABASE_FACTORY_STATE_ID
-  || process.env.EXPO_PUBLIC_SUPABASE_FACTORY_STATE_ID
-  || 'factory'
-).trim();
-
 export const SHOPIFY_CACHE_STATE_ID = String(
   process.env.SUPABASE_SHOPIFY_CACHE_ID
   || process.env.NEXT_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID
   || process.env.EXPO_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID
   || 'shopify-cache'
 ).trim();
+
+// Production now runs on a single Supabase state row.
+export const FACTORY_STATE_ID = SHOPIFY_CACHE_STATE_ID;
 
 export const FIREBASE_SERVICE_ACCOUNT_JSON = String(
   process.env.FIREBASE_SERVICE_ACCOUNT_JSON || ''

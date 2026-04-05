@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
-import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, setWebStateId, type WebStateId } from '@/lib/client/api';
+import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
 import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
 
@@ -289,7 +289,7 @@ export default function DashboardPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
-  const [stateId, setStateId] = useState<WebStateId>('factory');
+  const [stateId] = useState<WebStateId>('shopify-cache');
   const [viewTab, setViewTab] = useState<ViewTab>('workbench');
   const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
@@ -440,18 +440,8 @@ export default function DashboardPage() {
   }, [redirectToLogin, loadTeamUsers]);
 
   useEffect(() => {
-    setStateId(getWebStateId());
-  }, []);
-
-  useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
-
-  const changeStateId = (next: WebStateId) => {
-    setWebStateId(next);
-    setStateId(next);
-    void loadDashboard(next);
-  };
 
   const logout = async () => {
     setSaving(true);
@@ -1421,14 +1411,6 @@ export default function DashboardPage() {
             <strong>{currentUser?.name || 'User'}</strong>
             <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
           </div>
-          <select
-            value={stateId}
-            onChange={(event) => changeStateId(event.target.value as WebStateId)}
-            disabled={saving}
-          >
-            <option value="factory">factory</option>
-            <option value="shopify-cache">shopify-cache</option>
-          </select>
           <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
           <button className="solid-btn" onClick={() => void loadDashboard()} disabled={saving}>Refresh Sync</button>
         </div>

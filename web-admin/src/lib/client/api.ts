@@ -1,16 +1,11 @@
-const WEB_STATE_STORAGE_KEY = 'indubindu.web.state-id';
-
-export type WebStateId = 'factory' | 'shopify-cache';
+export type WebStateId = 'shopify-cache';
 
 export function getWebStateId(): WebStateId {
-  if (typeof window === 'undefined') return 'factory';
-  const token = String(window.localStorage.getItem(WEB_STATE_STORAGE_KEY) || '').trim();
-  return token === 'shopify-cache' ? 'shopify-cache' : 'factory';
+  return 'shopify-cache';
 }
 
-export function setWebStateId(stateId: WebStateId) {
-  if (typeof window === 'undefined') return;
-  window.localStorage.setItem(WEB_STATE_STORAGE_KEY, stateId);
+export function setWebStateId(_stateId: WebStateId) {
+  // Single-state mode: keep API contract but ignore writes.
 }
 
 function buildHeaders(stateId?: WebStateId) {

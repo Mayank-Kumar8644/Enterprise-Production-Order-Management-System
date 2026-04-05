@@ -1,6 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
-  FACTORY_STATE_ID,
   SHOPIFY_ADMIN_ACCESS_TOKEN,
   SHOPIFY_API_VERSION,
   SHOPIFY_CACHE_STATE_ID,
@@ -37,7 +36,7 @@ const globalState = globalThis as unknown as {
 };
 
 const STATE_ID_HEADER = 'x-indubindu-state-id';
-const ALLOWED_STATE_IDS = new Set([FACTORY_STATE_ID, SHOPIFY_CACHE_STATE_ID]);
+const ALLOWED_STATE_IDS = new Set([SHOPIFY_CACHE_STATE_ID]);
 const ACTIVE_ASSIGNMENT_STAGES = new Set<WorkflowStage>([
   'inCutting',
   'inStitching',
@@ -54,8 +53,8 @@ export const isReadOnlyStateId = (_stateId: string) => false;
 
 export const getStateIdFromRequest = (request: Request) => {
   const token = String(request.headers.get(STATE_ID_HEADER) || '').trim();
-  if (!token) return FACTORY_STATE_ID;
-  return ALLOWED_STATE_IDS.has(token) ? token : FACTORY_STATE_ID;
+  if (!token) return SHOPIFY_CACHE_STATE_ID;
+  return ALLOWED_STATE_IDS.has(token) ? token : SHOPIFY_CACHE_STATE_ID;
 };
 
 const getCachedState = (stateId: string) => {
@@ -1010,7 +1009,7 @@ const shouldSkipSync = (stateId: string) => {
 };
 
 export async function loadState(options?: { stateId?: string; forceSync?: boolean }): Promise<AppState> {
-  const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
+  const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
   const cached = getCachedState(stateId);
   if (cached && !options?.forceSync && shouldSkipSync(stateId)) {
     return clone(cached);
@@ -1030,7 +1029,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   let payload: AppState;
   if (!data?.payload) {
-    const fallbackState = normalizeState({
+    payload = normalizeState({
       users: [],
       inventory: [],
       fabricInventory: [],
@@ -1040,20 +1039,6 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       notifications: [],
       otps: {},
     });
-
-    if (stateId === SHOPIFY_CACHE_STATE_ID) {
-      const { data: fallbackData } = await supabaseClient
-        .from(SUPABASE_STATE_TABLE)
-        .select('payload')
-        .eq('id', FACTORY_STATE_ID)
-        .maybeSingle();
-
-      payload = fallbackData?.payload
-        ? normalizeState(unwrapStoredStatePayload(fallbackData.payload))
-        : fallbackState;
-    } else {
-      payload = fallbackState;
-    }
 
     const { error: bootstrapError } = await supabaseClient
       .from(SUPABASE_STATE_TABLE)
@@ -1086,26 +1071,6 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
     }
   }
 
-  if (stateId === SHOPIFY_CACHE_STATE_ID && isEffectivelyEmptyState(payload)) {
-    const { data: factoryData } = await supabaseClient
-      .from(SUPABASE_STATE_TABLE)
-      .select('payload')
-      .eq('id', FACTORY_STATE_ID)
-      .maybeSingle();
-
-    const normalizedFactory = normalizeState(unwrapStoredStatePayload(factoryData?.payload || {}));
-    if (!isEffectivelyEmptyState(normalizedFactory)) {
-      payload = normalizedFactory;
-      await supabaseClient
-        .from(SUPABASE_STATE_TABLE)
-        .upsert({
-          id: stateId,
-          payload,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'id' });
-    }
-  }
-
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;
 
   if (stateId === SHOPIFY_CACHE_STATE_ID && SHOPIFY_SYNC_FROM_PREVIEW) {
@@ -1114,33 +1079,8 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
     }
     if (previewPayload) {
-      let factoryState: AppState;
-      try {
-        const { data: factoryData, error: factoryError } = await supabaseClient
-          .from(SUPABASE_STATE_TABLE)
-          .select('payload')
-          .eq('id', FACTORY_STATE_ID)
-          .maybeSingle();
-
-        if (factoryError) {
-          throw factoryError;
-        }
-
-        const remoteFactoryState = factoryData?.payload
-          ? normalizeState(unwrapStoredStatePayload(factoryData.payload))
-          : null;
-
-        if (remoteFactoryState && !isEffectivelyEmptyState(remoteFactoryState)) {
-          factoryState = remoteFactoryState;
-          setCachedState(FACTORY_STATE_ID, clone(factoryState));
-        } else {
-          factoryState = getCachedState(FACTORY_STATE_ID) || normalizeState({});
-        }
-      } catch {
-        factoryState = getCachedState(FACTORY_STATE_ID) || normalizeState({});
-      }
-
-      const rebuiltState = buildShopifyPreviewState(previewPayload, factoryState, nextState);
+      const sourceState = nextState;
+      const rebuiltState = buildShopifyPreviewState(previewPayload, sourceState, nextState);
       if (signatureForState(rebuiltState) !== signatureForState(nextState)) {
         nextState = rebuiltState;
         const { error: upsertError } = await supabaseClient
@@ -1166,7 +1106,7 @@ export async function saveState(
   state: AppState,
   options?: { stateId?: string; allowReadOnlyWrite?: boolean }
 ): Promise<AppState> {
-  const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
+  const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
 
   const normalized = normalizeState(state);
   setCachedState(stateId, clone(normalized));
@@ -1194,7 +1134,7 @@ export async function mutateState(
 ): Promise<AppState> {
   const current = await loadState({ stateId: options?.stateId });
   await mutator(current);
-  const stateId = String(options?.stateId || FACTORY_STATE_ID).trim() || FACTORY_STATE_ID;
+  const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
   if (stateId === SHOPIFY_CACHE_STATE_ID) {
     const nextCount = Number(current.shopifyInternalAudit?.mutationCount || 0) + 1;
     current.shopifyInternalAudit = {
