@@ -197,9 +197,6 @@ export const WorkerDashboard = () => {
           <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']}</Text>
         </View>
         <View style={s.headerRight}>
-          <TouchableOpacity style={s.reloadBtn} onPress={onRefresh}>
-            <Text style={s.reloadBtnText}>Reload</Text>
-          </TouchableOpacity>
           <TouchableOpacity style={s.scanBtn} onPress={() => navigation.navigate('ScannerScreen')}>
             <Text style={s.scanBtnText}>Scan Code</Text>
           </TouchableOpacity>
@@ -312,8 +309,6 @@ const s = StyleSheet.create({
   brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
   userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
   headerRight:   { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'flex-end', alignItems: 'center' },
-  reloadBtn:     { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
-  reloadBtnText: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
   scanBtn:       { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.brand },
   scanBtnText:   { ...Typography.sm, color: Colors.white, fontWeight: '800' },
   logoutBtn:     { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.md, backgroundColor: Colors.bg0 },

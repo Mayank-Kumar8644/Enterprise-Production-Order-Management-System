@@ -897,37 +897,40 @@ textarea {
 
 .code-row-body {
   flex: 1;
-  display: grid;
-  grid-template-columns: minmax(200px, 1.25fr) minmax(0, 0.95fr);
-  gap: 12px;
+  display: flex;
+  flex-direction: row;
+  gap: 16px;
   align-items: center;
+  min-width: 0;
 }
 
 .code-row-copy {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 2px;
-  align-content: center;
+  justify-content: center;
+  min-width: 0;
 }
 
 .code-preview {
-  width: 100%;
+  flex-shrink: 0;
   max-width: 100%;
   background: #fff;
   border: 1px solid #edd0d6;
   border-radius: 10px;
+  object-fit: contain;
 }
 
 .code-preview-barcode {
   height: 104px;
+  width: auto;
   padding: 10px 12px;
 }
 
 .code-preview-qr {
-  width: min(160px, 100%);
-  height: auto;
-  aspect-ratio: 1;
+  width: 120px;
+  height: 120px;
   padding: 10px;
-  justify-self: start;
 }
 
 .code-row.selected {
@@ -944,7 +947,8 @@ textarea {
 
 @media (max-width: 860px) {
   .code-row-body {
-    grid-template-columns: 1fr;
+    flex-direction: column;
+    align-items: flex-start;
   }
 
   .code-preview-barcode {

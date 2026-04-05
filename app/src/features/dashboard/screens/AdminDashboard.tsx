@@ -508,58 +508,58 @@ export const AdminDashboard = () => {
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       <View style={s.header}>
-        <View>
-          <Text style={s.brandTitle}>{APP_NAME.toUpperCase()}</Text>
-          <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']} · {mode}</Text>
-        </View>
-        <View style={s.headerActions}>
-          <View style={s.modeSwitchRow}>
-            <TouchableOpacity
-              style={[s.modeChip, mode === 'factory' && s.modeChipActive]}
-              onPress={() => { void switchDataMode('factory'); }}
-              disabled={loading || actionLoading}
-            >
-              <Text style={[s.modeChipText, mode === 'factory' && s.modeChipTextActive]}>Factory DB</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[s.modeChip, mode === 'shopify' && s.modeChipActive]}
-              onPress={() => { void switchDataMode('shopify'); }}
-              disabled={loading || actionLoading}
-            >
-              <Text style={[s.modeChipText, mode === 'shopify' && s.modeChipTextActive]}>Shopify DB</Text>
-            </TouchableOpacity>
+          <View style={s.headerLeft}>
+            <Text style={s.brandTitle}>{APP_NAME.toUpperCase()}</Text>
+            <Text style={s.userName}>{user?.name} · {ROLE_LABELS[user?.role || '']}</Text>
           </View>
-          <View style={s.headerPrimaryActions}>
-            <TouchableOpacity style={[s.scanBtn, s.reloadBtn]} onPress={() => { void onRefresh(); }}>
-              <Text style={s.reloadBtnText}>Reload</Text>
-            </TouchableOpacity>
+          <View style={s.headerActions}>
             <TouchableOpacity style={s.scanBtn} onPress={openScanner}>
               <Text style={s.scanBtnText}>Scan QR</Text>
             </TouchableOpacity>
+            <TouchableOpacity style={s.logoutBtn} onPress={logout}>
+              <Text style={s.logoutText}>Sign Out</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <View style={s.subHeader}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.subHeaderScroll}>
+            <View style={s.modeSwitchRow}>
+              <TouchableOpacity
+                style={[s.modeChip, mode === 'factory' && s.modeChipActive]}
+                onPress={() => { void switchDataMode('factory'); }}
+                disabled={loading || actionLoading}
+              >
+                <Text style={[s.modeChipText, mode === 'factory' && s.modeChipTextActive]}>Factory DB</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.modeChip, mode === 'shopify' && s.modeChipActive]}
+                onPress={() => { void switchDataMode('shopify'); }}
+                disabled={loading || actionLoading}
+              >
+                <Text style={[s.modeChipText, mode === 'shopify' && s.modeChipTextActive]}>Shopify DB</Text>
+              </TouchableOpacity>
+            </View>
             {isAdmin && (
               <TouchableOpacity style={[s.scanBtn, s.exportBtn]} onPress={handleExportXlsx} disabled={exporting}>
                 <Text style={s.scanBtnText}>{exporting ? 'Exporting…' : 'Export XLSX'}</Text>
               </TouchableOpacity>
             )}
-          </View>
-          <TouchableOpacity style={s.logoutBtn} onPress={logout}>
-            <Text style={s.logoutText}>Sign Out</Text>
-          </TouchableOpacity>
+          </ScrollView>
         </View>
-      </View>
 
-      <View style={s.tabScrollContainer}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.tabBar}>
-          <TabItem label="Overview" active={tab === 'overview'} onPress={() => setTab('overview')} />
-          <TabItem label="All Orders" active={tab === 'orders'} onPress={() => setTab('orders')} badge={orders.length} />
-          <TabItem label="All Items" active={tab === 'items'} onPress={() => setTab('items')} badge={items.length} />
-          {canReviewQueue && <TabItem label="Inventory Queue" active={tab === 'review'} onPress={() => setTab('review')} badge={reviewCount} />}
-          {canReviewQueue && <TabItem label="COD Approvals" active={tab === 'cod'} onPress={() => setTab('cod')} badge={orders.filter(o => o.status === 'pendingConfirmation' && o.paymentType === 'cod').length} />}
-          {canReviewQueue && <TabItem label="Prepaid Queue" active={tab === 'prepaid'} onPress={() => setTab('prepaid')} badge={orders.filter(o => o.status === 'confirmed' && o.paymentType === 'prepaid').length} />}
-          {canManageUsers && <TabItem label="Inventory" active={tab === 'inventory'} onPress={() => setTab('inventory')} />}
-          {canManageUsers && <TabItem label="Team" active={tab === 'team'} onPress={() => setTab('team')} badge={workers.length} />}
-        </ScrollView>
-      </View>
+        <View style={s.tabScrollContainer}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.tabBar}>
+            <TabItem label="Overview" active={tab === 'overview'} onPress={() => setTab('overview')} />
+            <TabItem label="All Orders" active={tab === 'orders'} onPress={() => setTab('orders')} badge={orders.length} />
+            <TabItem label="All Items" active={tab === 'items'} onPress={() => setTab('items')} badge={items.length} />
+            {canReviewQueue && <TabItem label="Inventory Queue" active={tab === 'review'} onPress={() => setTab('review')} badge={reviewCount} />}
+            {canReviewQueue && <TabItem label="COD Approvals" active={tab === 'cod'} onPress={() => setTab('cod')} badge={orders.filter(o => o.status === 'pendingConfirmation' && o.paymentType === 'cod').length} />}
+            {canReviewQueue && <TabItem label="Prepaid Queue" active={tab === 'prepaid'} onPress={() => setTab('prepaid')} badge={orders.filter(o => o.status === 'confirmed' && o.paymentType === 'prepaid').length} />}
+            {canManageUsers && <TabItem label="Inventory" active={tab === 'inventory'} onPress={() => setTab('inventory')} />}
+            {canManageUsers && <TabItem label="Team" active={tab === 'team'} onPress={() => setTab('team')} badge={workers.length} />}
+          </ScrollView>
+        </View>
 
       <View style={s.searchWrap}>
         <TextInput
@@ -1096,9 +1096,12 @@ const shadow = Platform.select({
 
 const s = StyleSheet.create({
   safe:          { flex: 1, backgroundColor: Colors.bg0 },
-  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, paddingHorizontal: Spacing.xl, paddingVertical: Spacing.lg, backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border },
-  headerActions: { flexShrink: 1, alignItems: 'flex-end', justifyContent: 'flex-start' },
-  modeSwitchRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  header:        { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingHorizontal: Spacing.xl, paddingVertical: Spacing.md, backgroundColor: Colors.bg1 },
+  headerLeft:    { flex: 1 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  subHeader:     { backgroundColor: Colors.bg1, borderBottomWidth: 1, borderBottomColor: Colors.border, paddingBottom: Spacing.sm },
+  subHeaderScroll: { paddingHorizontal: Spacing.xl, flexDirection: 'row', gap: 12, alignItems: 'center' },
+  modeSwitchRow: { flexDirection: 'row', gap: 8 },
   modeChip: { paddingVertical: 6, paddingHorizontal: 10, borderRadius: Radius.full, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
   modeChipActive: { backgroundColor: Colors.brandDim, borderColor: Colors.brand },
   modeChipText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
@@ -1106,11 +1109,9 @@ const s = StyleSheet.create({
   headerPrimaryActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8, marginBottom: 8 },
   brandTitle:    { ...Typography.xl, fontWeight: '900', color: Colors.brand, letterSpacing: 2, fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif' },
   userName:      { ...Typography.sm, color: Colors.textSecondary, marginTop: 4 },
-  logoutBtn:     { alignSelf: 'flex-end', paddingVertical: 8, paddingHorizontal: 14, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
+  logoutBtn:     { paddingVertical: 8, paddingHorizontal: 14, borderRadius: Radius.md, backgroundColor: Colors.bg0 },
   logoutText:    { ...Typography.sm, color: Colors.brand, fontWeight: '700' },
   scanBtn:       { paddingVertical: 8, paddingHorizontal: 12, borderRadius: Radius.md, backgroundColor: Colors.brand },
-  reloadBtn:     { backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
-  reloadBtnText: { color: Colors.textPrimary, ...Typography.sm, fontWeight: '800' },
   exportBtn:     { backgroundColor: Colors.info },
   scanBtnText:   { color: Colors.white, ...Typography.sm, fontWeight: '800' },
   
