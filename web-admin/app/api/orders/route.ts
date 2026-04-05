@@ -1,7 +1,8 @@
 import { requireRoles } from '@/lib/server/auth';
 import { listOrders } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
-import { getStateIdFromRequest, loadState } from '@/lib/server/state';
+import { SHOPIFY_CACHE_STATE_ID, FACTORY_STATE_ID } from '@/lib/server/env';
+import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -13,12 +14,26 @@ export async function GET(request: Request) {
     const paymentType = String(url.searchParams.get('paymentType') || '').trim();
     const status = String(url.searchParams.get('status') || '').trim();
 
-    const state = await loadState({ stateId: getStateIdFromRequest(request) });
-    const orders = listOrders(state, {
+    const stateId = getStateIdFromRequest(request);
+    const state = await loadState({ stateId });
+    let orders = listOrders(state, {
       search,
       paymentType: paymentType || undefined,
       status: status || undefined,
     });
+
+    if (stateId === SHOPIFY_CACHE_STATE_ID && search && orders.length === 0) {
+      const previewPayload = await fetchShopifyPreviewPayload({ search });
+      if (previewPayload?.ok) {
+        const factoryState = await loadState({ stateId: FACTORY_STATE_ID });
+        const temporaryState = buildShopifyPreviewState(previewPayload, factoryState, state);
+        orders = listOrders(temporaryState, {
+          search,
+          paymentType: paymentType || undefined,
+          status: status || undefined,
+        });
+      }
+    }
 
     return ok(orders);
   } catch (error) {

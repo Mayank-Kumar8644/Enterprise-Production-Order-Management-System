@@ -62,7 +62,19 @@ function normalizeDomain(value: string | undefined) {
 function parsePreviewLimit(value: string | null, fallback: number) {
   const nextValue = Number.parseInt(value || '', 10);
   if (!Number.isFinite(nextValue) || nextValue <= 0) return fallback;
-  return Math.min(nextValue, 25);
+  return Math.min(nextValue, 250);
+}
+
+function parsePreviewLookbackDays(value: string | null, fallback: number) {
+  const nextValue = Number.parseInt(value || '', 10);
+  if (!Number.isFinite(nextValue) || nextValue <= 0) return fallback;
+  return Math.min(nextValue, 3650);
+}
+
+function normalizeSearchToken(value: string | null) {
+  const token = String(value || '').trim();
+  if (!token) return '';
+  return token.replace(/^O-/i, '').replace(/^#/, '').trim();
 }
 
 function parseBoolean(value: string | null, fallback: boolean) {
@@ -401,6 +413,7 @@ function mapShopifyOrder(order: any) {
     note: order.note || null,
     financialStatus: order.displayFinancialStatus,
     fulfillmentStatus: order.displayFulfillmentStatus,
+    cancelledAt: order.cancelledAt || null,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     totalPrice: order.totalPriceSet?.shopMoney || null,
@@ -514,8 +527,8 @@ const PRODUCTS_QUERY = `#graphql
 `;
 
 const ORDERS_QUERY = `#graphql
-  query ShopifyPreviewOrders($first: Int!) {
-    orders(first: $first, sortKey: PROCESSED_AT, reverse: true) {
+  query ShopifyPreviewOrders($first: Int!, $query: String, $after: String) {
+    orders(first: $first, query: $query, after: $after, sortKey: PROCESSED_AT, reverse: true) {
       nodes {
         id
         name
@@ -524,6 +537,7 @@ const ORDERS_QUERY = `#graphql
         note
         displayFinancialStatus
         displayFulfillmentStatus
+        cancelledAt
         createdAt
         updatedAt
         totalPriceSet {
@@ -595,20 +609,22 @@ const ORDERS_QUERY = `#graphql
       pageInfo {
         hasNextPage
         hasPreviousPage
+        endCursor
       }
     }
   }
 `;
 
 const ORDERS_QUERY_RESTRICTED = `#graphql
-  query ShopifyPreviewOrdersRestricted($first: Int!) {
-    orders(first: $first, sortKey: PROCESSED_AT, reverse: true) {
+  query ShopifyPreviewOrdersRestricted($first: Int!, $query: String, $after: String) {
+    orders(first: $first, query: $query, after: $after, sortKey: PROCESSED_AT, reverse: true) {
       nodes {
         id
         name
         note
         displayFinancialStatus
         displayFulfillmentStatus
+        cancelledAt
         createdAt
         updatedAt
         totalPriceSet {
@@ -653,6 +669,7 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
       pageInfo {
         hasNextPage
         hasPreviousPage
+        endCursor
       }
     }
   }
@@ -685,10 +702,48 @@ async function shopifyGraphQL(credentials: ResolvedShopifyCredentials, query: st
   return json;
 }
 
+async function fetchOrdersWithPagination(
+  candidate: ResolvedShopifyCredentials,
+  query: string,
+  ordersFirst: number,
+  ordersQuery: string,
+) {
+  const collectedNodes: any[] = [];
+  let hasNextPage = true;
+  let afterCursor: string | null = null;
+  let lastPageInfo: any = null;
+  let pageCount = 0;
+
+  while (hasNextPage && collectedNodes.length < ordersFirst && pageCount < 10) {
+    const batchSize = Math.min(50, ordersFirst - collectedNodes.length);
+    const result = await shopifyGraphQL(candidate, query, {
+      first: batchSize,
+      query: ordersQuery || null,
+      after: afterCursor,
+    });
+
+    const nodes = result?.data?.orders?.nodes || [];
+    const pageInfo = result?.data?.orders?.pageInfo || null;
+    collectedNodes.push(...nodes);
+    lastPageInfo = pageInfo;
+    hasNextPage = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
+    afterCursor = pageInfo?.endCursor || null;
+    pageCount += 1;
+
+    if (!nodes.length) break;
+  }
+
+  return {
+    nodes: collectedNodes.slice(0, ordersFirst),
+    pageInfo: lastPageInfo,
+  };
+}
+
 async function fetchPreviewPayloadForCandidate(
   candidate: ResolvedShopifyCredentials,
   productsFirst: number,
   ordersFirst: number,
+  ordersQuery: string,
   includeCustomerDetails: boolean
 ) {
   const [shopResult, productsResult] = await Promise.all([
@@ -696,11 +751,11 @@ async function fetchPreviewPayloadForCandidate(
     shopifyGraphQL(candidate, PRODUCTS_QUERY, { first: productsFirst }),
   ]);
 
-  let ordersResult;
+  let ordersData;
   let restricted = false;
   if (includeCustomerDetails) {
     try {
-      ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY, { first: ordersFirst });
+      ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY, ordersFirst, ordersQuery);
     } catch (error) {
       const details = (error as any)?.details || [];
       const accessDenied = Array.isArray(details)
@@ -710,12 +765,18 @@ async function fetchPreviewPayloadForCandidate(
       }
 
       restricted = true;
-      ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+      ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY_RESTRICTED, ordersFirst, ordersQuery);
     }
   } else {
     restricted = true;
-    ordersResult = await shopifyGraphQL(candidate, ORDERS_QUERY_RESTRICTED, { first: ordersFirst });
+    ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY_RESTRICTED, ordersFirst, ordersQuery);
   }
+
+  const ordersResult = {
+    data: {
+      orders: ordersData,
+    },
+  };
 
   return {
     shopResult,
@@ -737,6 +798,17 @@ Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
   const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
+  const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40);
+  const ordersFirst = 250;
+  const lookbackDays = Math.max(3650, parsePreviewLookbackDays(url.searchParams.get('lookbackDays'), 3650));
+  const excludeTerminal = parseBoolean(url.searchParams.get('excludeTerminal'), false);
+  const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
+  const searchToken = normalizeSearchToken(url.searchParams.get('search'));
+
+  const lookbackDate = new Date();
+  lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
+  const lookbackKey = lookbackDate.toISOString().slice(0, 10);
+  const ordersQuery = searchToken ? `name:#${searchToken}` : `created_at:>=${lookbackKey}`;
 
   let credentialCandidates = await resolveShopifyCredentialCandidates();
   if (ensureFreshToken) {
@@ -788,10 +860,6 @@ Deno.serve(async (req: Request) => {
     }, 400);
   }
 
-  const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 5);
-  const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5);
-  const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
-
   try {
     let lastError: unknown = null;
 
@@ -803,7 +871,12 @@ Deno.serve(async (req: Request) => {
           productsResult,
           ordersResult,
           restricted,
-        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, includeCustomerDetails);
+        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails);
+
+        const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
+        const orders = allOrders
+          .filter((order: any) => String(order.createdAt || '').slice(0, 10) >= lookbackKey || !searchToken)
+          .filter((order: any) => excludeTerminal ? !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase()) : true);
 
         return jsonResponse({
           ok: true,
@@ -818,7 +891,12 @@ Deno.serve(async (req: Request) => {
           tokenAutoRefreshConfigured: canAutoRefreshCredential(candidate),
           shop: mapShopifyShop(shopResult.data.shop),
           products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
-          orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
+          orders,
+          filters: {
+            lookbackDays,
+            excludeTerminal,
+            search: searchToken || null,
+          },
           restricted,
           includeCustomerDetails,
           pageInfo: {
@@ -840,7 +918,12 @@ Deno.serve(async (req: Request) => {
                 productsResult,
                 ordersResult,
                 restricted,
-              } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, includeCustomerDetails);
+              } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails);
+
+              const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
+              const orders = allOrders
+                .filter((order: any) => String(order.createdAt || '').slice(0, 10) >= lookbackKey || !searchToken)
+                .filter((order: any) => excludeTerminal ? !['FULFILLED', 'DELIVERED', 'CANCELLED'].includes(String(order.fulfillmentStatus || '').toUpperCase()) : true);
 
               return jsonResponse({
                 ok: true,
@@ -856,7 +939,12 @@ Deno.serve(async (req: Request) => {
                 tokenAutoRefreshConfigured: canAutoRefreshCredential(candidate),
                 shop: mapShopifyShop(shopResult.data.shop),
                 products: (productsResult.data.products?.nodes || []).map(mapShopifyProduct),
-                orders: (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder),
+                orders,
+                filters: {
+                  lookbackDays,
+                  excludeTerminal,
+                  search: searchToken || null,
+                },
                 restricted,
                 includeCustomerDetails,
                 pageInfo: {

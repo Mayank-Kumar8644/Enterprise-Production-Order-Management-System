@@ -359,7 +359,7 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   return 'confirmed';
 };
 
-const buildShopifyPreviewState = (
+export const buildShopifyPreviewState = (
   previewPayload: any,
   factoryState: AppState,
   existingState?: AppState,
@@ -805,8 +805,13 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
   try {
     const url = new URL(SHOPIFY_PREVIEW_URL);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
-    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', String(SHOPIFY_PREVIEW_ORDERS_FIRST));
-    if (!url.searchParams.get('lookbackDays')) url.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
+    const normalizedOrdersFirst = 250;
+    url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
+    const requestedLookbackDays = Number.parseInt(String(url.searchParams.get('lookbackDays') || SHOPIFY_LOOKBACK_DAYS), 10);
+    const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
+      ? Math.max(3650, requestedLookbackDays)
+      : 3650;
+    url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
     if (!url.searchParams.get('excludeTerminal')) {
       url.searchParams.set('excludeTerminal', '0');
     }
