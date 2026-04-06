@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
@@ -187,6 +187,29 @@ const PDF_PAGE_MARGIN_MM = 10;
 const CODES_PAGE_SIZE = 60;
 const PDF_EXPORT_BATCH_SIZE = 350;
 
+const toTime = (value?: string) => {
+  const parsed = Date.parse(String(value || ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const orderSortStamp = (order: OrderRow) => {
+  return toTime(order.createdAt) || toTime(order.dueDate);
+};
+
+const orderSyncSignature = (order: OrderRow) => {
+  return [
+    String(order.customer || ''),
+    String(order.phone || ''),
+    String(order.customerEmail || ''),
+    String(order.address || ''),
+    String(order.status || ''),
+    String(order.items?.length || 0),
+    String(order.orderValue || 0),
+    String(order.createdAt || ''),
+    String(order.dueDate || ''),
+  ].join('|');
+};
+
 const renderCodeDataUrl = async (
   canvas: HTMLCanvasElement,
   mode: CodeMode,
@@ -319,6 +342,10 @@ export default function DashboardPage() {
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [exportingCodes, setExportingCodes] = useState(false);
   const [exportProgressLabel, setExportProgressLabel] = useState('');
+  const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
+  const [syncingOrders, setSyncingOrders] = useState(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const didAutoSyncRef = useRef(false);
 
   const isAdminView = currentUser?.interface === 'admin';
   const isShopifyReadOnly = false;
@@ -342,6 +369,31 @@ export default function DashboardPage() {
     if (currentUser?.role === 'manufacturing_manager') return MANUFACTURING_TEAM_ROLES.includes(user.role);
     return false;
   }, [currentUser?.role]);
+
+  const showNotice = useCallback((type: 'info' | 'success' | 'error', message: string, options?: { persist?: boolean; durationMs?: number }) => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+
+    setFloatingNotice({ type, message });
+
+    if (options?.persist) return;
+
+    const duration = Math.max(1400, Number(options?.durationMs || 2800));
+    noticeTimerRef.current = setTimeout(() => {
+      setFloatingNotice(null);
+      noticeTimerRef.current = null;
+    }, duration);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const openWorkerProfile = useCallback((worker: TeamUser | Worker) => {
     const teamMatch = teamUsers.find((member) => member.id === worker.id);
@@ -387,15 +439,18 @@ export default function DashboardPage() {
     }
   }, []);
 
-  const loadDashboard = useCallback(async (selectedStateId?: WebStateId) => {
+  const loadDashboard = useCallback(async (selectedStateId?: WebStateId, forceSync?: boolean, silent?: boolean) => {
     const activeStateId = selectedStateId || getWebStateId();
-    setLoading(true);
+    if (!silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId);
       setCurrentUser(auth.user);
 
-      const data = await apiGet<DashboardPayload>('/api/dashboard', activeStateId);
+      const dashboardPath = forceSync ? '/api/dashboard?sync=1' : '/api/dashboard';
+      const data = await apiGet<DashboardPayload>(dashboardPath, activeStateId);
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
@@ -405,21 +460,72 @@ export default function DashboardPage() {
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
       setActiveOrderId((prev) => prev || firstOrder?.id || null);
+      return data;
     } catch (err) {
       const message = (err as Error).message || 'Failed to load dashboard';
       if (/unauthorized/i.test(message)) {
         redirectToLogin();
-        return;
+        return null;
       }
       setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+      return null;
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
-  }, [redirectToLogin]);
+  }, [redirectToLogin, showNotice]);
+
+  const summarizeOrderSync = useCallback((before: DashboardPayload | null, after: DashboardPayload) => {
+    const beforeById = new Map((before?.allOrders || []).map((order) => [order.id, order] as const));
+    let added = 0;
+    let updated = 0;
+
+    after.allOrders.forEach((order) => {
+      const previous = beforeById.get(order.id);
+      if (!previous) {
+        added += 1;
+        return;
+      }
+      if (orderSyncSignature(previous) !== orderSyncSignature(order)) {
+        updated += 1;
+      }
+    });
+
+    if (!added && !updated) return 'Sync complete. No new order changes.';
+    const parts = [];
+    if (added) parts.push(`${added} new`);
+    if (updated) parts.push(`${updated} updated`);
+    return `Sync complete. ${parts.join(' • ')} orders.`;
+  }, []);
+
+  const syncLatestOrders = useCallback(async () => {
+    if (syncingOrders) return;
+    const before = payload;
+
+    setSyncingOrders(true);
+    showNotice('info', 'Syncing latest orders from Shopify...', { persist: true });
+    try {
+      const data = await loadDashboard(stateId, true, true);
+      if (data) {
+        showNotice('success', summarizeOrderSync(before, data), { durationMs: 4200 });
+      }
+    } finally {
+      setSyncingOrders(false);
+    }
+  }, [syncingOrders, payload, loadDashboard, stateId, showNotice, summarizeOrderSync]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!payload) return;
+    if (didAutoSyncRef.current) return;
+    didAutoSyncRef.current = true;
+    void syncLatestOrders();
+  }, [payload, syncLatestOrders]);
 
   useEffect(() => {
     if (viewTab !== 'team') return;
@@ -473,6 +579,11 @@ export default function DashboardPage() {
           ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
         ].join(' ').toLowerCase();
         return row.includes(token);
+      })
+      .sort((a, b) => {
+        const timeDiff = orderSortStamp(b) - orderSortStamp(a);
+        if (timeDiff !== 0) return timeDiff;
+        return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''));
       });
   }, [payload, tab, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo]);
 
@@ -526,42 +637,63 @@ export default function DashboardPage() {
       const workerId = itemWorkerDraft[item.id] ? Number(itemWorkerDraft[item.id]) : undefined;
       const itemNotes = itemNoteDraft[item.id];
 
+      const batchPayload: Record<string, unknown> = {};
       if (nextSize && nextSize !== item.size) {
-        await apiPatch(`/api/items/${item.id}`, {
-          size: nextSize,
-        }, stateId);
+        batchPayload.size = nextSize;
       }
 
       if (nextStage && nextStage !== item.currentStage) {
-        await apiPatch(`/api/items/${item.id}`, {
-          action: 'transition',
-          nextStage,
-        }, stateId);
+        batchPayload.nextStage = nextStage;
       }
+
+      let assignmentAction: 'assign' | 'unassign' | null = null;
 
       if (canAssignWorkers) {
         const stageForAssignment = nextStage || item.currentStage;
-        if (workerId && ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment)) {
-          await apiPatch(`/api/items/${item.id}`, {
-            action: 'assign',
-            workerId,
-          }, stateId);
+        const orderStatusForAssignment = activeOrder?.status || '';
+        if (workerId) {
+          if (!ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment)) {
+            throw new Error(`Stage ${stageForAssignment} does not allow assignment.`);
+          }
+          if (['pendingConfirmation', 'cancelled', 'delivered'].includes(orderStatusForAssignment)) {
+            throw new Error(`Order status ${orderStatusForAssignment} does not allow assignment.`);
+          }
+          if (Number(item.assignedWorkerId || 0) !== Number(workerId)) {
+            assignmentAction = 'assign';
+          }
         } else if (item.assignedWorkerId) {
-          await apiPatch(`/api/items/${item.id}`, {
-            action: 'unassign',
-          }, stateId);
+          assignmentAction = 'unassign';
         }
       }
 
+      if ((itemNotes || '') !== (item.itemNotes || '')) {
+        batchPayload.itemNotes = itemNotes;
+      }
+
+      if (assignmentAction === 'assign') {
+        batchPayload.assignmentAction = 'assign';
+        batchPayload.workerId = workerId;
+      } else if (assignmentAction === 'unassign') {
+        batchPayload.assignmentAction = 'unassign';
+      }
+
+      if (!Object.keys(batchPayload).length) {
+        showNotice('info', 'No item changes to save.');
+        return;
+      }
+
       await apiPatch(`/api/items/${item.id}`, {
-        itemNotes,
+        batch: batchPayload,
       }, stateId);
 
-      await loadDashboard(stateId);
+      await loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
+      showNotice('success', 'Item updated successfully.');
     } catch (err) {
-      setError((err as Error).message || 'Could not save item update');
+      const message = (err as Error).message || 'Could not save item update';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -617,11 +749,14 @@ export default function DashboardPage() {
         inventoryId,
         inventoryQuantityUsed,
       }, stateId);
-      await loadDashboard();
+      await loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
+      showNotice('success', 'Inventory decision saved.');
     } catch (err) {
-      setError((err as Error).message || 'Inventory decision failed');
+      const message = (err as Error).message || 'Inventory decision failed';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -644,11 +779,14 @@ export default function DashboardPage() {
         inspectorId: currentUser?.id,
       }, stateId);
 
-      await loadDashboard();
+      await loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
+      showNotice('success', approved ? 'QC approved and updated.' : 'QC rejection saved.');
     } catch (err) {
-      setError((err as Error).message || 'QC action failed');
+      const message = (err as Error).message || 'QC action failed';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -670,11 +808,14 @@ export default function DashboardPage() {
         action: 'transition',
         nextStage,
       }, stateId);
-      await loadDashboard();
+      await loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
+      showNotice('success', 'Item stage advanced.');
     } catch (err) {
-      setError((err as Error).message || 'Packing transition failed');
+      const message = (err as Error).message || 'Packing transition failed';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -699,10 +840,13 @@ export default function DashboardPage() {
       }
 
       await apiPatch(`/api/orders/${orderId}`, payload, stateId);
-      await loadDashboard();
+      await loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
+      showNotice('success', 'Order status updated.');
     } catch (err) {
-      setError((err as Error).message || 'Could not update order.');
+      const message = (err as Error).message || 'Could not update order.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -710,6 +854,17 @@ export default function DashboardPage() {
 
   const saveOrderDetails = async () => {
     if (!activeOrder || !ensureWritableState()) return;
+
+    const unchanged =
+      String(address || '') === String(activeOrder.address || '')
+      && String(phone || '') === String(activeOrder.phone || '')
+      && String(pincode || '') === String(activeOrder.pincode || '')
+      && String(shippingMethod || '') === String(activeOrder.shippingMethod || '')
+      && String(awbNumber || '') === String(activeOrder.awbNumber || '');
+    if (unchanged) {
+      showNotice('info', 'No order detail changes to save.');
+      return;
+    }
 
     setSaving(true);
     setError(null);
@@ -722,10 +877,13 @@ export default function DashboardPage() {
         shippingMethod,
         awbNumber,
       }, stateId);
-      await loadDashboard();
+      await loadDashboard(stateId, false, true);
       setActiveOrderId(activeOrder.id);
+      showNotice('success', 'Order details updated.');
     } catch (err) {
-      setError((err as Error).message || 'Could not save order details.');
+      const message = (err as Error).message || 'Could not save order details.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -1211,19 +1369,25 @@ export default function DashboardPage() {
     const cleanEmail = String(userForm.email || '').trim().toLowerCase();
 
     if (!cleanName || cleanPhone.length !== 10) {
-      setError('Please enter a valid name and 10-digit phone number.');
+      const message = 'Please enter a valid name and 10-digit phone number.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
       return;
     }
 
     if (!manageableRoles.includes(userForm.role)) {
-      setError('You do not have permission to assign this role.');
+      const message = 'You do not have permission to assign this role.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
       return;
     }
 
     if (editingUserId) {
       const target = teamUsers.find((member) => member.id === editingUserId);
       if (!target || !canManageMember(target)) {
-        setError('You do not have permission to edit this user.');
+        const message = 'You do not have permission to edit this user.';
+        setError(message);
+        showNotice('error', message, { durationMs: 5000 });
         return;
       }
     }
@@ -1247,8 +1411,11 @@ export default function DashboardPage() {
       setTeamUsers(nextUsers);
       setShowUserModal(false);
       resetUserForm();
+      showNotice('success', editingUserId ? 'Team member updated.' : 'Team member added.');
     } catch (err) {
-      setError((err as Error).message || 'Could not save user.');
+      const message = (err as Error).message || 'Could not save user.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -1259,7 +1426,9 @@ export default function DashboardPage() {
 
     const target = teamUsers.find((member) => member.id === userId);
     if (!target || !canManageMember(target)) {
-      setError('You do not have permission to remove this user.');
+      const message = 'You do not have permission to remove this user.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
       return;
     }
 
@@ -1271,8 +1440,11 @@ export default function DashboardPage() {
     try {
       const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
       setTeamUsers(nextUsers);
+      showNotice('success', 'Team member removed.');
     } catch (err) {
-      setError((err as Error).message || 'Could not remove user.');
+      const message = (err as Error).message || 'Could not remove user.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -1408,7 +1580,9 @@ export default function DashboardPage() {
     const amountPerUnit = Number(fabricRuleForm.amountPerUnit || 0);
 
     if ((!skuPrefix && !productName) || amountPerUnit <= 0) {
-      setError('Please enter SKU prefix or product name and set a valid usage amount.');
+      const message = 'Please enter SKU prefix or product name and set a valid usage amount.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
       return;
     }
 
@@ -1429,8 +1603,11 @@ export default function DashboardPage() {
       }, stateId);
       setFabricRules(nextRules);
       setFabricRuleForm({ skuPrefix: '', productName: '', amountPerUnit: '' });
+      showNotice('success', 'Fabric rule saved.');
     } catch (err) {
-      setError((err as Error).message || 'Unable to save fabric usage rule.');
+      const message = (err as Error).message || 'Unable to save fabric usage rule.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -1446,8 +1623,11 @@ export default function DashboardPage() {
         rules: fabricRules.filter((rule) => rule.id !== ruleId),
       }, stateId);
       setFabricRules(nextRules);
+      showNotice('success', 'Fabric rule removed.');
     } catch (err) {
-      setError((err as Error).message || 'Unable to remove fabric usage rule.');
+      const message = (err as Error).message || 'Unable to remove fabric usage rule.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSaving(false);
     }
@@ -1481,7 +1661,7 @@ export default function DashboardPage() {
             <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
           </div>
           <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
-          <button className="solid-btn" onClick={() => void loadDashboard()} disabled={saving}>Refresh Sync</button>
+          <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
         </div>
       </header>
 
@@ -1495,6 +1675,13 @@ export default function DashboardPage() {
       </section>
 
       {error ? <p className="error-banner">{error}</p> : null}
+
+      {floatingNotice ? (
+        <div className={`floating-notice notice-${floatingNotice.type}`}>
+          {syncingOrders && floatingNotice.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
+          <span>{floatingNotice.message}</span>
+        </div>
+      ) : null}
 
       <section className="view-tabs">
         <button className={viewTab === 'workbench' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('workbench')}>Workbench</button>
@@ -1739,6 +1926,7 @@ export default function DashboardPage() {
                           <select
                             value={itemWorkerDraft[item.id] || ''}
                             onChange={(e) => setItemWorkerDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                            disabled={['pendingConfirmation', 'cancelled', 'delivered'].includes(activeOrder.status)}
                           >
                             <option value="">Unassigned</option>
                             {payload.workers.filter((worker) => {
@@ -1749,6 +1937,9 @@ export default function DashboardPage() {
                               <option key={worker.id} value={worker.id}>{worker.name} ({worker.role})</option>
                             ))}
                           </select>
+                          {['pendingConfirmation', 'cancelled', 'delivered'].includes(activeOrder.status) ? (
+                            <span className="field-hint">Assignment is locked for {activeOrder.status} orders.</span>
+                          ) : null}
                         </label>
                       ) : null}
                       <label>

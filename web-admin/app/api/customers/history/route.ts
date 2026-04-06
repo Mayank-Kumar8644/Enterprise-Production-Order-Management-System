@@ -14,7 +14,7 @@ export async function GET(request: Request) {
       return fail('Query parameter q is required.', 400);
     }
 
-    const state = await loadState({ stateId: getStateIdFromRequest(request) });
+    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
     return ok(getOrderHistoryForCustomer(state, customerKey));
   } catch (error) {
     return fail('Unable to load customer history.', 500, (error as Error).message);

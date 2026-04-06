@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     const status = String(url.searchParams.get('status') || '').trim();
 
     const stateId = getStateIdFromRequest(request);
-    const state = await loadState({ stateId });
+    const state = await loadState({ stateId, skipSync: true });
     let orders = listOrders(state, {
       search,
       paymentType: paymentType || undefined,

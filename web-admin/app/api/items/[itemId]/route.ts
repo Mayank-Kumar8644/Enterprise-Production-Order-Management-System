@@ -3,6 +3,48 @@ import { fail, ok } from '@/lib/server/http';
 import { updateItem } from '@/lib/server/operations';
 import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
 
+const MANAGE_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'manufacturing_manager']);
+
+const toRecord = (value: unknown): Record<string, unknown> | null => {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+};
+
+const applyBatchItemUpdate = (
+  state: Parameters<typeof updateItem>[0],
+  itemId: string,
+  batch: Record<string, unknown>
+) => {
+  if (batch.size !== undefined) {
+    updateItem(state, itemId, { size: batch.size });
+  }
+
+  const nextStage = String(batch.nextStage || '').trim();
+  if (nextStage) {
+    updateItem(state, itemId, {
+      action: 'transition',
+      nextStage,
+    });
+  }
+
+  const assignmentAction = String(batch.assignmentAction || '').trim();
+  if (assignmentAction === 'assign') {
+    updateItem(state, itemId, {
+      action: 'assign',
+      workerId: batch.workerId,
+    });
+  } else if (assignmentAction === 'unassign') {
+    updateItem(state, itemId, {
+      action: 'unassign',
+    });
+  }
+
+  if (batch.itemNotes !== undefined) {
+    updateItem(state, itemId, { itemNotes: batch.itemNotes });
+  }
+};
+
 export async function PATCH(
   request: Request,
   context: { params: { itemId: string } }
@@ -21,9 +63,13 @@ export async function PATCH(
 
   try {
     const payload = await request.json().catch(() => ({}));
+    const payloadRecord = toRecord(payload) || {};
     const action = String((payload as Record<string, unknown>).action || '').trim();
+    const batch = toRecord(payloadRecord.batch);
+    const batchAssignmentAction = String(batch?.assignmentAction || '').trim();
 
-    if ((action === 'assign' || action === 'unassign') && !['admin', 'manager', 'manufacturing_manager'].includes(auth.actor.role)) {
+    const assignmentRequested = action === 'assign' || action === 'unassign' || batchAssignmentAction === 'assign' || batchAssignmentAction === 'unassign';
+    if (assignmentRequested && !MANAGE_ASSIGNMENT_ROLES.has(auth.actor.role)) {
       return fail('Only admin, manager, or manufacturing manager can assign workers.', 403);
     }
 
@@ -35,8 +81,12 @@ export async function PATCH(
     const stateId = getStateIdFromRequest(request);
 
     const nextState = await mutateState(async (state) => {
-      updateItem(state, itemId, payload as Record<string, any>);
-    }, { stateId });
+      if (batch) {
+        applyBatchItemUpdate(state, itemId, batch);
+        return;
+      }
+      updateItem(state, itemId, payloadRecord as Record<string, any>);
+    }, { stateId, skipSync: true });
 
     const item = nextState.items.find((entry) => entry.id === itemId || entry.barcode === itemId);
     return ok(item || null);

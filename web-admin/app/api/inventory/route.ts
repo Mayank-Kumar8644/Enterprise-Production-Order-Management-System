@@ -11,7 +11,7 @@ export async function GET(request: Request) {
     const sku = String(url.searchParams.get('sku') || '').trim();
     const size = String(url.searchParams.get('size') || '').trim();
 
-    const state = await loadState({ stateId: getStateIdFromRequest(request) });
+    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
     let rows = [...state.inventory];
 
     if (sku) {

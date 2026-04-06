@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
   Image, StyleSheet, RefreshControl, Alert, Platform, Modal, TextInput, Linking
@@ -39,6 +39,11 @@ const INITIAL_TEAM_RENDER = 40;
 const INITIAL_INVENTORY_RENDER = 80;
 const LIST_RENDER_STEP = 80;
 
+type BannerState = {
+  type: 'info' | 'success' | 'error';
+  message: string;
+};
+
 const getOrderPriority = (order: Order) => {
   if (order.priority) return order.priority;
   const best = order.items?.reduce((current, item) => {
@@ -50,13 +55,17 @@ const getOrderPriority = (order: Order) => {
 };
 
 const sortOrders = (list: Order[]) => [...list].sort((a, b) => {
+  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.dueDate || '')) || 0;
+  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.dueDate || '')) || 0;
+  if (aTime !== bTime) return bTime - aTime;
+
   const ap = PRIORITY_SCORE[getOrderPriority(a) || 'low'];
   const bp = PRIORITY_SCORE[getOrderPriority(b) || 'low'];
   if (ap !== bp) return ap - bp;
   const apm = PAYMENT_SCORE[a.paymentType || 'prepaid'];
   const bpm = PAYMENT_SCORE[b.paymentType || 'prepaid'];
   if (apm !== bpm) return apm - bpm;
-  return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+  return String(b.id || '').localeCompare(String(a.id || ''));
 });
 
 const sortItems = (list: any[]) => [...list].sort((a, b) => {
@@ -107,6 +116,10 @@ export const AdminDashboard = () => {
   const [search, setSearch] = useState('');
   const [exporting, setExporting] = useState(false);
   const [stageFilter, setStageFilter] = useState<string>('all');
+  const [syncingOrders, setSyncingOrders] = useState(false);
+  const [banner, setBanner] = useState<BannerState | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoSyncDoneRef = useRef(false);
   const { mode, setMode } = useDataModeStore();
 
   const isAdmin = user?.role === 'admin';
@@ -120,8 +133,32 @@ export const AdminDashboard = () => {
     return ADD_USER_ROLE_OPTIONS;
   }, [editingUserId, newUserRole]);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const showBanner = useCallback((type: BannerState['type'], message: string, options?: { persist?: boolean; durationMs?: number }) => {
+    if (bannerTimerRef.current) {
+      clearTimeout(bannerTimerRef.current);
+      bannerTimerRef.current = null;
+    }
+    setBanner({ type, message });
+    if (options?.persist) return;
+    const duration = Math.max(1500, Number(options?.durationMs || 3000));
+    bannerTimerRef.current = setTimeout(() => {
+      setBanner(null);
+      bannerTimerRef.current = null;
+    }, duration);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current) {
+        clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  const fetchData = useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent) {
+      setLoading(true);
+    }
     try {
       const [sRes, oRes, itRes, wRes, iRes, fRes, cRes, nRes] = await Promise.all([
         apiClient.get('/stats').catch(() => ({ data: {} })),
@@ -152,10 +189,14 @@ export const AdminDashboard = () => {
       setNotifications(nRes.data || []);
       void prefetchOrdersMedia(modeOrders.slice(0, 120));
       void prefetchItemsMedia(modeItems.slice(0, 160));
+      return { orders: modeOrders };
     } catch (e: any) {
       // Non-blocking fetch
+      return { orders: [] as Order[] };
     } finally {
-      setLoading(false);
+      if (!options?.silent) {
+        setLoading(false);
+      }
       setRefreshing(false);
     }
   }, []);
@@ -168,10 +209,66 @@ export const AdminDashboard = () => {
     }, [fetchData])
   );
 
+  const syncOrdersInBackground = useCallback(async () => {
+    if (mode !== 'shopify' || syncingOrders) return;
+
+    const previousById = new Map(orders.map((order) => [String(order.id), order] as const));
+
+    setSyncingOrders(true);
+    showBanner('info', 'Syncing latest Shopify orders...', { persist: true });
+    try {
+      await refreshActiveDatabase().catch(() => undefined);
+      const refreshed = await fetchData({ silent: true });
+      const nextOrders = refreshed?.orders || [];
+
+      let added = 0;
+      let updated = 0;
+      nextOrders.forEach((order) => {
+        const previous = previousById.get(String(order.id));
+        if (!previous) {
+          added += 1;
+          return;
+        }
+        const previousSig = [previous.customer, previous.phone, previous.customerEmail, previous.address, previous.status, previous.totalItems, previous.createdAt].join('|');
+        const nextSig = [order.customer, order.phone, order.customerEmail, order.address, order.status, order.totalItems, order.createdAt].join('|');
+        if (previousSig !== nextSig) updated += 1;
+      });
+
+      if (!added && !updated) {
+        showBanner('success', 'Sync complete. No new order changes.');
+      } else {
+        const parts = [];
+        if (added) parts.push(`${added} new`);
+        if (updated) parts.push(`${updated} updated`);
+        showBanner('success', `Sync complete. ${parts.join(' • ')} orders.`);
+      }
+    } catch {
+      showBanner('error', 'Sync failed. Showing cached orders.', { durationMs: 5000 });
+    } finally {
+      setSyncingOrders(false);
+    }
+  }, [mode, syncingOrders, orders, showBanner, fetchData]);
+
+  useEffect(() => {
+    if (mode !== 'shopify') {
+      autoSyncDoneRef.current = false;
+      return;
+    }
+    if (loading || autoSyncDoneRef.current) return;
+    autoSyncDoneRef.current = true;
+    void syncOrdersInBackground();
+  }, [mode, loading, syncOrdersInBackground]);
+
   const onRefresh = async () => {
     setRefreshing(true);
+    if (mode === 'shopify') {
+      await syncOrdersInBackground();
+      setRefreshing(false);
+      return;
+    }
     await refreshActiveDatabase().catch(() => undefined);
     await fetchData();
+    showBanner('success', 'Data refreshed.');
   };
 
   const fabricHealth = (fabric: any) => {
@@ -1068,6 +1165,31 @@ export const AdminDashboard = () => {
           </View>
         </View>
       </Modal>
+
+      {banner ? (
+        <View pointerEvents="none" style={s.bannerWrap}>
+          <View
+            style={[
+              s.bannerCard,
+              banner.type === 'success' ? s.bannerSuccess : null,
+              banner.type === 'error' ? s.bannerError : null,
+              banner.type === 'info' ? s.bannerInfo : null,
+            ]}
+          >
+            {syncingOrders && banner.type === 'info' ? <ActivityIndicator color={Colors.info} size="small" /> : null}
+            <Text
+              style={[
+                s.bannerText,
+                banner.type === 'success' ? s.bannerTextSuccess : null,
+                banner.type === 'error' ? s.bannerTextError : null,
+                banner.type === 'info' ? s.bannerTextInfo : null,
+              ]}
+            >
+              {banner.message}
+            </Text>
+          </View>
+        </View>
+      ) : null}
     </SafeAreaView>
   );
 };
@@ -1376,5 +1498,49 @@ const s = StyleSheet.create({
   profileItemRow: { backgroundColor: Colors.bg0, borderRadius: Radius.md, padding: 10 },
   profileItemTitle: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
   profileItemMeta: { ...Typography.xs, color: Colors.textSecondary, marginTop: 2 },
+  bannerWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 16,
+    alignItems: 'center',
+  },
+  bannerCard: {
+    width: '100%',
+    borderRadius: Radius.lg,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    ...shadow,
+  },
+  bannerInfo: {
+    backgroundColor: Colors.infoDim,
+    borderColor: Colors.info + '44',
+  },
+  bannerSuccess: {
+    backgroundColor: Colors.successDim,
+    borderColor: Colors.success + '44',
+  },
+  bannerError: {
+    backgroundColor: Colors.dangerDim,
+    borderColor: Colors.danger + '44',
+  },
+  bannerText: {
+    ...Typography.sm,
+    fontWeight: '800',
+    flexShrink: 1,
+  },
+  bannerTextInfo: {
+    color: Colors.info,
+  },
+  bannerTextSuccess: {
+    color: Colors.success,
+  },
+  bannerTextError: {
+    color: Colors.danger,
+  },
 });
 

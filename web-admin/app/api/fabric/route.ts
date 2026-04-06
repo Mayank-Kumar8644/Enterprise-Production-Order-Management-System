@@ -7,7 +7,7 @@ export async function GET(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
-    const state = await loadState({ stateId: getStateIdFromRequest(request) });
+    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
     return ok(state.fabricInventory);
   } catch (error) {
     return fail('Unable to load fabric inventory.', 500, (error as Error).message);

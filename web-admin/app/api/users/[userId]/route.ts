@@ -37,7 +37,7 @@ export async function PATCH(
 
       assertCanMutateTeamUser(auth.actor.role, target.role, nextRole);
       updateTeamUser(state, userId, payload as Record<string, any>);
-    }, { stateId: SHOPIFY_CACHE_STATE_ID });
+    }, { stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
 
     return ok(listTeamUsers(nextState));
   } catch (error) {
@@ -66,7 +66,7 @@ export async function DELETE(
 
       assertCanMutateTeamUser(auth.actor.role, target.role);
       removeTeamUser(state, userId);
-    }, { stateId: SHOPIFY_CACHE_STATE_ID });
+    }, { stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
 
     return ok(listTeamUsers(nextState));
   } catch (error) {

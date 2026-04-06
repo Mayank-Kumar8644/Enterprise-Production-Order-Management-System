@@ -10,7 +10,7 @@ export async function GET(request: Request) {
       return fail('Unauthorized.', 401);
     }
 
-    const state = await loadState().catch(() => null);
+    const state = await loadState({ skipSync: true }).catch(() => null);
     const user = state?.users.find((entry) => String(entry.id) === String(actor.userId)) || null;
     const role = user?.role || actor.role;
     const viewRole = resolveWebInterfaceRole(role);

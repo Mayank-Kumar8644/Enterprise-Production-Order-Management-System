@@ -783,6 +783,64 @@ textarea {
   font-weight: 700;
 }
 
+.floating-notice {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  max-width: min(440px, calc(100vw - 32px));
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  box-shadow: 0 18px 34px rgba(58, 10, 19, 0.24);
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.notice-info {
+  color: #1f3d5c;
+  background: #edf5ff;
+  border-color: #c6d9f2;
+}
+
+.notice-success {
+  color: #135033;
+  background: #e9f9ef;
+  border-color: #b8e4c8;
+}
+
+.notice-error {
+  color: #6f1122;
+  background: #ffecee;
+  border-color: #f3c0c8;
+}
+
+.notice-spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid rgba(31, 61, 92, 0.25);
+  border-top-color: #1f3d5c;
+  animation: notice-spin 0.8s linear infinite;
+}
+
+@keyframes notice-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.field-hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: #8b5360;
+  font-weight: 700;
+}
+
 .empty-text {
   color: #7d4f57;
   font-size: 14px;

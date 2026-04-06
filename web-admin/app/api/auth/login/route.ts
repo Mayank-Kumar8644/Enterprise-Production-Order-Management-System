@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     const email = String(decoded.email || '').trim().toLowerCase();
     const phone = String(decoded.phone_number || '').trim();
 
-    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID });
+    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
 
     let user = email ? findUserByIdentifier(state.users, email) : null;
     if (!user && phone) {

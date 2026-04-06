@@ -12,7 +12,7 @@ export async function GET(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
-    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID });
+    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
     return ok(listTeamUsers(state));
   } catch (error) {
     return fail('Unable to load team users.', 500, (error as Error).message);
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
 
     const nextState = await mutateState((state) => {
       createTeamUser(state, payload as Record<string, any>);
-    }, { stateId: SHOPIFY_CACHE_STATE_ID });
+    }, { stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
 
     return ok(listTeamUsers(nextState));
   } catch (error) {

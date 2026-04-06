@@ -9,8 +9,9 @@ export async function GET(request: Request) {
   const auth = await requireRoles(request, [...ALLOWED_ROLES]);
   if (!auth.ok) return auth.response;
 
+  const stateId = getStateIdFromRequest(request);
   try {
-    const state = await loadState({ stateId: getStateIdFromRequest(request) });
+    const state = await loadState({ stateId, skipSync: true });
     return ok(state.productFabricRules || []);
   } catch (error) {
     return fail('Unable to load product fabric rules.', 500, (error as Error).message);
@@ -21,14 +22,14 @@ export async function PATCH(request: Request) {
   const auth = await requireRoles(request, [...ALLOWED_ROLES]);
   if (!auth.ok) return auth.response;
 
+  const stateId = getStateIdFromRequest(request);
   try {
     const body = await request.json().catch(() => ({}));
     const rules = Array.isArray((body as any).rules) ? (body as any).rules : [];
-    const stateId = getStateIdFromRequest(request);
 
     const nextState = await mutateState((state) => {
       setProductFabricRules(state, rules as any);
-    }, { stateId });
+    }, { stateId, skipSync: true });
 
     return ok(nextState.productFabricRules || []);
   } catch (error) {

@@ -916,10 +916,11 @@ const normalizePreviewPayloadShape = (payload: any): any | null => {
   return null;
 };
 
-export const fetchShopifyPreviewPayload = async (options?: { search?: string }): Promise<any | null> => {
+export const fetchShopifyPreviewPayload = async (options?: { search?: string; timeoutMs?: number; allowSlowFallback?: boolean }): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
   if (!SHOPIFY_PREVIEW_URL) return null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
   try {
     const url = new URL(SHOPIFY_PREVIEW_URL);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
@@ -957,19 +958,31 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string }):
       previewHeaders.Authorization = `Bearer ${previewAuthToken}`;
     }
 
+    const controller = new AbortController();
+    const timeoutMs = Math.max(3_000, Number(options?.timeoutMs || 12_000));
+    timeoutId = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+
     const response = await fetch(url.toString(), {
       method: 'GET',
       headers: previewHeaders,
       cache: 'no-store',
+      signal: controller.signal,
     });
 
-    if (!response.ok) return fetchDirectShopifyPreviewPayload(options);
+    if (!response.ok) {
+      return null;
+    }
+
     const payload = await response.json().catch(() => null);
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
-    return fetchDirectShopifyPreviewPayload(options);
+    return null;
   } catch {
-    return fetchDirectShopifyPreviewPayload(options);
+    return null;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 };
 
@@ -1008,7 +1021,7 @@ const shouldSkipSync = (stateId: string) => {
   return Date.now() - last < SHOPIFY_SYNC_INTERVAL_MS;
 };
 
-export async function loadState(options?: { stateId?: string; forceSync?: boolean }): Promise<AppState> {
+export async function loadState(options?: { stateId?: string; forceSync?: boolean; skipSync?: boolean }): Promise<AppState> {
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
   const cached = getCachedState(stateId);
   if (cached && !options?.forceSync && shouldSkipSync(stateId)) {
@@ -1019,7 +1032,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   const { data, error } = await supabaseClient
     .from(SUPABASE_STATE_TABLE)
-    .select('payload')
+    .select('payload, updated_at')
     .eq('id', stateId)
     .maybeSingle();
 
@@ -1073,8 +1086,18 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   let nextState = stateId === SHOPIFY_CACHE_STATE_ID ? pruneShopifyState(payload) : payload;
 
-  if (stateId === SHOPIFY_CACHE_STATE_ID && SHOPIFY_SYNC_FROM_PREVIEW) {
-    const previewPayload = await fetchShopifyPreviewPayload();
+  const rowUpdatedAtMs = Date.parse(String((data as any)?.updated_at || '')) || 0;
+  const rowIsFresh = rowUpdatedAtMs > 0 && Date.now() - rowUpdatedAtMs < SHOPIFY_SYNC_INTERVAL_MS;
+  const shouldRunPreviewSync = stateId === SHOPIFY_CACHE_STATE_ID
+    && SHOPIFY_SYNC_FROM_PREVIEW
+    && !options?.skipSync
+    && (options?.forceSync || (!shouldSkipSync(stateId) && !rowIsFresh));
+
+  if (shouldRunPreviewSync) {
+    const previewPayload = await fetchShopifyPreviewPayload({
+      timeoutMs: options?.forceSync ? 60_000 : 12_000,
+      allowSlowFallback: false,
+    });
     if (!previewPayload && options?.forceSync) {
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
     }
@@ -1130,9 +1153,9 @@ export async function saveState(
 
 export async function mutateState(
   mutator: (state: AppState) => void | Promise<void>,
-  options?: { stateId?: string }
+  options?: { stateId?: string; skipSync?: boolean }
 ): Promise<AppState> {
-  const current = await loadState({ stateId: options?.stateId });
+  const current = await loadState({ stateId: options?.stateId, skipSync: options?.skipSync });
   await mutator(current);
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
   if (stateId === SHOPIFY_CACHE_STATE_ID) {

@@ -1203,8 +1203,13 @@ export const syncShopifyDatabase = async () => {
       );
       const mergedSnapshot = preserveInternalShopifyState(incomingSnapshot, existingSnapshot);
 
+      const previousSignature = existingSnapshot ? buildShopifySnapshotSignature(existingSnapshot) : '';
+      const nextSignature = buildShopifySnapshotSignature(mergedSnapshot);
+
       setMemoryDbForMode('shopify', mergedSnapshot);
-      await persist('shopify');
+      if (!existingSnapshot || previousSignature !== nextSignature) {
+        await persist('shopify');
+      }
       return mergedSnapshot;
     } catch {
       // fall back to cached Supabase snapshot when refresh is unavailable
@@ -1303,13 +1308,17 @@ const normalizeOrder = (db: MockDatabase, order: Order): Order => ({
 });
 
 const sortOrdersByPriority = (a: Order, b: Order) => {
+  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.dueDate || '')) || 0;
+  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.dueDate || '')) || 0;
+  if (aTime !== bTime) return bTime - aTime;
+
   const ap = PRIORITY_SCORE[a.priority || 'low'];
   const bp = PRIORITY_SCORE[b.priority || 'low'];
   if (ap !== bp) return ap - bp;
   const apm = PAYMENT_SCORE[a.paymentType || 'prepaid'];
   const bpm = PAYMENT_SCORE[b.paymentType || 'prepaid'];
   if (apm !== bpm) return apm - bpm;
-  return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+  return String(b.id || '').localeCompare(String(a.id || ''));
 };
 
 const sortItemsByPriority = (a: ManufacturingItem, b: ManufacturingItem) => {

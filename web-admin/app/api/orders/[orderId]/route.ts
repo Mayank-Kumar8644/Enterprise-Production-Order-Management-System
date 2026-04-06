@@ -27,7 +27,7 @@ export async function PATCH(
 
     const nextState = await mutateState(async (state) => {
       updateOrder(state, orderId, payload as Record<string, any>);
-    }, { stateId });
+    }, { stateId, skipSync: true });
 
     const updated = nextState.orders.find((entry) => entry.id === orderId);
     return ok({

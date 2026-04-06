@@ -8,9 +8,14 @@ export async function GET(request: Request) {
   if (!auth.ok) return auth.response;
 
   const requestedStateId = getStateIdFromRequest(request);
+  const syncRequested = new URL(request.url).searchParams.get('sync') === '1';
 
   try {
-    const state = await loadState({ stateId: requestedStateId });
+    const state = await loadState({
+      stateId: requestedStateId,
+      forceSync: syncRequested,
+      skipSync: !syncRequested,
+    });
     return ok(getDashboardPayload(state));
   } catch (error) {
     return fail('Unable to load dashboard data.', 500, (error as Error).message);

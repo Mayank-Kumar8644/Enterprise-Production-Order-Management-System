@@ -157,6 +157,10 @@ const deductFabricForItem = (state: AppState, item: OrderItem) => {
 };
 
 const sortOrders = (a: Order, b: Order) => {
+  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.updatedAt || '')) || Date.parse(String(a.dueDate || '')) || 0;
+  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.updatedAt || '')) || Date.parse(String(b.dueDate || '')) || 0;
+  if (aTime !== bTime) return bTime - aTime;
+
   const ap = PRIORITY_RANK[(a as any).priority || 'low'] ?? 3;
   const bp = PRIORITY_RANK[(b as any).priority || 'low'] ?? 3;
   if (ap !== bp) return ap - bp;
@@ -432,10 +436,23 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     if (!worker) throw new Error('Worker not found');
 
     const currentStage = String(item.currentStage || item.workflowStatus || '');
+    const order = state.orders.find((entry) => entry.id === item.orderId);
+    if (order && ['pendingConfirmation', 'cancelled', 'delivered'].includes(String(order.status || '').trim())) {
+      throw new Error('This order status does not allow worker assignment.');
+    }
+
     if (!shouldKeepAssignmentForStage(currentStage)) {
       item.assignedWorkerId = undefined;
       item.assignedWorkerName = undefined;
       return item;
+    }
+
+    const expectedRole = ASSIGNABLE_ROLE_BY_STAGE[currentStage];
+    if (!expectedRole) {
+      throw new Error(`Stage ${currentStage} is not assignable.`);
+    }
+    if (worker.role !== expectedRole) {
+      throw new Error(`Only ${expectedRole} workers can be assigned in ${currentStage}.`);
     }
 
     item.assignedWorkerId = workerId;
