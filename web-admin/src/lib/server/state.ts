@@ -51,6 +51,14 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set<WorkflowStage>([
   'inPackaging',
 ]);
 
+const ROLE_EARNING_RATE: Record<string, number> = {
+  cutting: 140,
+  tailor: 180,
+  handwork: 160,
+  qc: 110,
+  packing: 90,
+};
+
 const shouldKeepAssignmentForStage = (stage: unknown) => {
   return ACTIVE_ASSIGNMENT_STAGES.has(String(stage || '').trim() as WorkflowStage);
 };
@@ -324,6 +332,29 @@ const normalizeState = (raw: any): AppState => {
           : {},
         qcDecisionCount: Math.max(0, Number(state.archivedMetrics.qcDecisionCount || 0)),
         qcRejectedCount: Math.max(0, Number(state.archivedMetrics.qcRejectedCount || 0)),
+        workerCompletedById: state.archivedMetrics.workerCompletedById && typeof state.archivedMetrics.workerCompletedById === 'object'
+          ? Object.fromEntries(
+            Object.entries(state.archivedMetrics.workerCompletedById).map(([workerId, count]) => [String(workerId), Math.max(0, Number(count || 0))])
+          )
+          : {},
+        workerDailyById: state.archivedMetrics.workerDailyById && typeof state.archivedMetrics.workerDailyById === 'object'
+          ? Object.fromEntries(
+            Object.entries(state.archivedMetrics.workerDailyById).map(([workerId, daily]) => [
+              String(workerId),
+              daily && typeof daily === 'object'
+                ? Object.fromEntries(
+                  Object.entries(daily).map(([day, row]) => {
+                    const record = row && typeof row === 'object' ? row as { completedItems?: unknown; earnings?: unknown } : {};
+                    return [String(day), {
+                      completedItems: Math.max(0, Number(record.completedItems || 0)),
+                      earnings: Math.max(0, Number(record.earnings || 0)),
+                    }];
+                  })
+                )
+                : {},
+            ])
+          )
+          : {},
       }
       : {
         archivedOrderCount: 0,
@@ -333,6 +364,8 @@ const normalizeState = (raw: any): AppState => {
         productCounts: {},
         qcDecisionCount: 0,
         qcRejectedCount: 0,
+        workerCompletedById: {},
+        workerDailyById: {},
       },
   };
 
@@ -359,6 +392,8 @@ const getArchivedMetrics = (state: AppState) => state.archivedMetrics || {
   productCounts: {},
   qcDecisionCount: 0,
   qcRejectedCount: 0,
+  workerCompletedById: {},
+  workerDailyById: {},
 };
 
 const getOrderTerminalTimestamp = (order: Order, items: OrderItem[]) => {
@@ -433,6 +468,21 @@ const pruneShopifyState = (state: AppState): AppState => {
   const archivedNext = {
     ...archivedBase,
     productCounts: { ...(archivedBase.productCounts || {}) },
+    workerCompletedById: { ...(archivedBase.workerCompletedById || {}) },
+    workerDailyById: Object.fromEntries(
+      Object.entries(archivedBase.workerDailyById || {}).map(([workerId, daily]) => [
+        workerId,
+        Object.fromEntries(
+          Object.entries(daily || {}).map(([day, row]) => [
+            day,
+            {
+              completedItems: Math.max(0, Number(row?.completedItems || 0)),
+              earnings: Math.max(0, Number(row?.earnings || 0)),
+            },
+          ])
+        ),
+      ])
+    ),
   };
 
   if (prunedOrderIds.size) {
@@ -451,6 +501,35 @@ const pruneShopifyState = (state: AppState): AppState => {
         archivedNext.qcDecisionCount += 1;
         if (!item.qcDecision.approved) archivedNext.qcRejectedCount += 1;
       }
+
+      const contributingWorkers = new Set<string>();
+      const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+      timeline.forEach((entry) => {
+        const workerId = Number(entry?.workerId || 0);
+        const completedAt = String(entry?.completedAt || '').trim();
+        if (!workerId || !completedAt) return;
+
+        const workerKey = String(workerId);
+        const day = completedAt.slice(0, 10);
+        if (!archivedNext.workerDailyById[workerKey]) archivedNext.workerDailyById[workerKey] = {};
+        if (!archivedNext.workerDailyById[workerKey][day]) {
+          archivedNext.workerDailyById[workerKey][day] = { completedItems: 0, earnings: 0 };
+        }
+
+        const dayRow = archivedNext.workerDailyById[workerKey][day];
+        dayRow.completedItems += 1;
+
+        const workerRole = state.users.find((user) => Number(user.id) === workerId)?.role || '';
+        dayRow.earnings += ROLE_EARNING_RATE[workerRole] || 0;
+
+        if (['readyForShipping', 'shipped', 'delivered'].includes(String(entry?.stage || ''))) {
+          contributingWorkers.add(workerKey);
+        }
+      });
+
+      contributingWorkers.forEach((workerKey) => {
+        archivedNext.workerCompletedById[workerKey] = (archivedNext.workerCompletedById[workerKey] || 0) + 1;
+      });
     });
   }
 

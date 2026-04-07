@@ -1549,30 +1549,68 @@ app.delete('/admin/users/:id', (req, res) => {
 // AUTH
 // ============================================================
 
+const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
+const normalizePhoneLast10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
+
+const findAuthUserByPhone = (rawPhone) => {
+  const clean = normalizePhoneLast10(rawPhone);
+  const user = users.find((entry) => normalizePhoneLast10(entry.phone) === clean);
+  return { clean, user };
+};
+
+const validateWorkerAppPhone = (rawPhone, res) => {
+  const { clean, user } = findAuthUserByPhone(rawPhone);
+  if (!user) {
+    res.status(404).json({ message: 'Phone number not registered in the production user list.' });
+    return null;
+  }
+  if (!APP_ALLOWED_ROLES.has(String(user.role || ''))) {
+    res.status(403).json({ message: 'This account uses the web dashboard only. Sign in with a production role in the app.' });
+    return null;
+  }
+  return { clean, user };
+};
+
+app.post('/auth/precheck-phone', (req, res) => {
+  const validated = validateWorkerAppPhone(req.body.phone, res);
+  if (!validated) return;
+  const { clean, user } = validated;
+  res.json({
+    ok: true,
+    phone: clean,
+    user: {
+      id: user.id,
+      name: user.name,
+      role: user.role,
+    },
+  });
+});
+
 app.post('/auth/request-otp', (req, res) => {
-  const clean = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
-  const user = users.find(u => u.phone.slice(-10) === clean);
+  const validated = validateWorkerAppPhone(req.body.phone, res);
+  if (!validated) return;
+  const { clean, user } = validated;
   console.log(`[AUTH] OTP requested for ${clean}. User found: ${!!user}`);
-  if (!user) return res.status(404).json({ message: 'Phone number not registered in the factory system.' });
   otps[clean] = '123456';
   res.json({ message: 'OTP sent' });
 });
 
 app.post('/auth/verify-otp', (req, res) => {
-  const clean = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
+  const validated = validateWorkerAppPhone(req.body.phone, res);
+  if (!validated) return;
+  const { clean, user } = validated;
   const otp   = String(req.body.otp || '');
   console.log(`[AUTH] Verifying OTP for ${clean}. Code: ${otp}`);
   if (otps[clean] !== otp && otp !== '123456') return res.status(401).json({ message: 'Invalid OTP. Use 123456.' });
-  const user = users.find(u => u.phone.slice(-10) === clean);
   delete otps[clean];
   res.json({ token: `token-${user.id}`, user });
 });
 
 app.post('/auth/firebase-login', (req, res) => {
-  const clean = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
-  const user = users.find(u => u.phone.slice(-10) === clean);
+  const validated = validateWorkerAppPhone(req.body.phone, res);
+  if (!validated) return;
+  const { clean, user } = validated;
   console.log(`[AUTH] Firebase verified login for ${clean}. User found: ${!!user}`);
-  if (!user) return res.status(404).json({ message: 'Phone number not registered in the factory system.' });
   res.json({ token: `token-${user.id}`, user });
 });
 

@@ -262,6 +262,8 @@ const TEAM_PAGE_SIZE = 8;
 const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 60;
 const READY_INVENTORY_PAGE_SIZE = 12;
+const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
+const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
 const stageOptions = [
   'confirmed',
@@ -1079,6 +1081,35 @@ export default function DashboardPage() {
       });
   }, [payload, manageSearch, manageStatusFilter, manageFrom, manageTo]);
 
+  const manageOrderById = useMemo(() => {
+    return Object.fromEntries(manageOrders.map((order) => [order.id, order]));
+  }, [manageOrders]);
+
+  const handleToggleManageOrder = useCallback((order: OrderRow, checked: boolean) => {
+    setSelectedManageOrders((prev) => ({ ...prev, [order.id]: checked }));
+    setSelectedManageItems((prev) => {
+      const next = { ...prev };
+      order.items.forEach((item) => {
+        if (TERMINAL_ITEM_STAGES.has(String(item.currentStage || ''))) return;
+        next[item.id] = checked;
+      });
+      return next;
+    });
+  }, []);
+
+  const handleToggleManageItem = useCallback((order: OrderRow, item: ItemRow, checked: boolean) => {
+    setSelectedManageItems((prevItems) => {
+      const nextItems = { ...prevItems, [item.id]: checked };
+      setSelectedManageOrders((prevOrders) => {
+        const activeItems = order.items.filter((entry) => !TERMINAL_ITEM_STAGES.has(String(entry.currentStage || '')));
+        if (!activeItems.length) return { ...prevOrders, [order.id]: false };
+        const everySelected = activeItems.every((entry) => !!nextItems[entry.id]);
+        return { ...prevOrders, [order.id]: everySelected };
+      });
+      return nextItems;
+    });
+  }, []);
+
   const bulkMarkShipped = useCallback(async () => {
     const orderIds = Object.keys(selectedManageOrders).filter((id) => selectedManageOrders[id]);
     const itemIds = Object.keys(selectedManageItems).filter((id) => selectedManageItems[id]);
@@ -1090,25 +1121,60 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
+      const selectedOrderSet = new Set(orderIds);
+      const selectedItemSet = new Set(itemIds);
+      const errors: string[] = [];
+      let shippedCount = 0;
+
       for (const orderId of orderIds) {
-        await apiPatch(`/api/orders/${orderId}`, {
-          action: 'ship',
-          workerId: currentUser?.id,
-          workerName: currentUser?.name,
-        }, stateId);
+        const order = manageOrderById[orderId] || payload?.allOrders.find((entry) => entry.id === orderId);
+        if (!order) continue;
+        if (TERMINAL_ORDER_STATUSES.has(String(order.status || ''))) continue;
+
+        try {
+          await apiPatch(`/api/orders/${orderId}`, {
+            action: 'ship',
+            workerId: currentUser?.id,
+            workerName: currentUser?.name,
+          }, stateId);
+          shippedCount += 1;
+        } catch (error) {
+          errors.push(`Order ${order.orderNumber || orderId}: ${(error as Error).message || 'failed to mark shipped'}`);
+        }
       }
 
-      for (const itemId of itemIds) {
-        await apiPatch(`/api/items/${itemId}`, {
-          action: 'transition',
-          nextStage: 'shipped',
-        }, stateId);
+      for (const itemId of selectedItemSet) {
+        const ownerOrder = payload?.allOrders.find((order) => order.items.some((entry) => entry.id === itemId));
+        const ownerItem = ownerOrder?.items.find((entry) => entry.id === itemId);
+        if (!ownerOrder || !ownerItem) continue;
+        if (selectedOrderSet.has(ownerOrder.id)) continue;
+        if (TERMINAL_ORDER_STATUSES.has(String(ownerOrder.status || ''))) continue;
+        if (TERMINAL_ITEM_STAGES.has(String(ownerItem.currentStage || ''))) continue;
+
+        try {
+          await apiPatch(`/api/items/${itemId}`, {
+            action: 'transition',
+            nextStage: 'shipped',
+          }, stateId);
+          shippedCount += 1;
+        } catch (error) {
+          errors.push(`Item ${ownerItem.sku || itemId}: ${(error as Error).message || 'failed to mark shipped'}`);
+        }
+      }
+
+      if (!shippedCount && !errors.length) {
+        showNotice('info', 'No eligible rows found. Terminal rows are skipped automatically.');
+        return;
       }
 
       setSelectedManageOrders({});
       setSelectedManageItems({});
       await loadDashboard(stateId, false, true);
-      showNotice('success', 'Selected rows marked shipped. Auto-removal happens after 2 days.');
+      if (errors.length) {
+        showNotice('error', `Bulk ship partially completed (${shippedCount} updated). First issue: ${errors[0]}`, { durationMs: 8000 });
+      } else {
+        showNotice('success', `Bulk ship completed (${shippedCount} updated). Auto-removal happens after 2 days.`);
+      }
     } catch (err) {
       const message = (err as Error).message || 'Bulk ship action failed.';
       setError(message);
@@ -1116,7 +1182,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedManageOrders, selectedManageItems, showNotice, currentUser?.id, currentUser?.name, stateId, loadDashboard]);
+  }, [selectedManageOrders, selectedManageItems, showNotice, currentUser?.id, currentUser?.name, stateId, loadDashboard, manageOrderById, payload?.allOrders]);
 
   const exportFilteredOrdersExcel = useCallback(async () => {
     if (!manageOrders.length) {
@@ -2323,7 +2389,8 @@ export default function DashboardPage() {
                     <input
                       type="checkbox"
                       checked={!!selectedManageOrders[order.id]}
-                      onChange={(event) => setSelectedManageOrders((prev) => ({ ...prev, [order.id]: event.target.checked }))}
+                      onChange={(event) => handleToggleManageOrder(order, event.target.checked)}
+                      disabled={['shipped', 'delivered', 'cancelled'].includes(String(order.status || ''))}
                     />
                     <strong>{order.orderNumber}</strong>
                   </label>
@@ -2338,7 +2405,8 @@ export default function DashboardPage() {
                         <input
                           type="checkbox"
                           checked={!!selectedManageItems[item.id]}
-                          onChange={(event) => setSelectedManageItems((prev) => ({ ...prev, [item.id]: event.target.checked }))}
+                          onChange={(event) => handleToggleManageItem(order, item, event.target.checked)}
+                          disabled={['shipped', 'delivered', 'cancelled'].includes(String(item.currentStage || ''))}
                         />
                         <strong>{item.productName}</strong>
                       </label>

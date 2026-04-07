@@ -65,7 +65,7 @@ export const LoginScreen = () => {
   }, []);
 
   const focusOtpInput = () => {
-    setTimeout(() => otpInputRef.current?.focus(), 80);
+    otpInputRef.current?.focus();
   };
 
   const resetOtpFlow = () => {
@@ -97,8 +97,12 @@ export const LoginScreen = () => {
     }
 
     setLoading(true);
-    setLoadingMessage('Sending verification code...');
+    setLoadingMessage('Validating phone number...');
     try {
+      const normalizedPhone = normalizePhone(phoneNumber);
+      await apiClient.post('/auth/precheck-phone', { phone: normalizedPhone });
+
+      setLoadingMessage('Sending verification code...');
       const nextConfirmation = await auth().signInWithPhoneNumber(normalizePhone(phoneNumber));
       setConfirmation(nextConfirmation);
       Alert.alert('OTP sent', 'Firebase OTP has been sent.');
@@ -107,7 +111,8 @@ export const LoginScreen = () => {
       focusOtpInput();
     } catch (error: any) {
       const code = String(error?.code || '');
-      const message = String(error?.message || 'Unable to send OTP.');
+      const backendMessage = String(error?.response?.data?.message || '').trim();
+      const message = backendMessage || String(error?.message || 'Unable to send OTP.');
       if (code.includes('missing-activity-for-recaptcha') || message.toLowerCase().includes('recaptcha')) {
         Alert.alert('Verification required', 'Firebase needs to verify this device before sending the code.');
       } else {
@@ -196,7 +201,12 @@ export const LoginScreen = () => {
   return (
     <SafeAreaView style={s.safe}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={s.flex}>
-        <ScrollView contentContainerStyle={s.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <ScrollView
+          contentContainerStyle={s.scroll}
+          keyboardShouldPersistTaps="always"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'none'}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={s.container}>
             <View style={s.brandBox}>
               <Text style={s.brandLogo}>{APP_NAME.toUpperCase()}</Text>
@@ -252,7 +262,7 @@ export const LoginScreen = () => {
                       />
                     </View>
                   ) : (
-                    <TouchableOpacity activeOpacity={1} onPress={focusOtpInput} style={s.otpWrap}>
+                    <View style={s.otpWrap}>
                       <TextInput
                         ref={otpInputRef}
                         style={s.otpHiddenInput}
@@ -275,13 +285,18 @@ export const LoginScreen = () => {
                         {otpDigits.map((digit, index) => {
                           const isActive = index === Math.min(otp.length, 5);
                           return (
-                            <View key={index} style={[s.otpBox, isActive && s.otpBoxActive]}>
+                            <TouchableOpacity
+                              key={index}
+                              activeOpacity={0.9}
+                              onPress={focusOtpInput}
+                              style={[s.otpBox, isActive && s.otpBoxActive]}
+                            >
                               <Text style={[s.otpBoxText, !digit && s.otpBoxPlaceholderText]}>{digit || '•'}</Text>
-                            </View>
+                            </TouchableOpacity>
                           );
                         })}
                       </View>
-                    </TouchableOpacity>
+                    </View>
                   )}
 
                   <TouchableOpacity
@@ -351,10 +366,10 @@ const s = StyleSheet.create({
   prefix:    { paddingHorizontal: 15, borderRightWidth: 1, borderRightColor: Colors.border },
   prefixText:{ ...Typography.base, color: Colors.textSecondary, fontWeight: '700' },
   input:     { flex: 1, padding: 15, ...Typography.base, color: Colors.textPrimary },
-  otpWrap:   { marginBottom: 0 },
-  otpHiddenInput: { position: 'absolute', opacity: 0.01, width: 1, height: 1 },
-  otpBoxesRow: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: Colors.bg0, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, padding: 10, minHeight: 76, alignItems: 'center' },
-  otpBox:    { flex: 1, minWidth: 42, height: 52, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, backgroundColor: Colors.white, alignItems: 'center', justifyContent: 'center', marginHorizontal: 3 },
+  otpWrap:   { marginBottom: 0, width: '100%' },
+  otpHiddenInput: { position: 'absolute', opacity: 0.01, width: 1, height: 1, left: 0, top: 0 },
+  otpBoxesRow: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: Colors.bg0, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: 8, paddingVertical: 10, minHeight: 76, alignItems: 'center', gap: 6 },
+  otpBox:    { flex: 1, maxWidth: 52, height: 52, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, backgroundColor: Colors.white, alignItems: 'center', justifyContent: 'center' },
   otpBoxActive: { borderColor: Colors.brand, backgroundColor: Colors.brandDim },
   otpBoxText: { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
   otpBoxPlaceholderText: { color: Colors.textDisabled },

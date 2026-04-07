@@ -184,6 +184,8 @@ export type AppState = {
     productCounts: Record<string, number>;
     qcDecisionCount: number;
     qcRejectedCount: number;
+    workerCompletedById?: Record<string, number>;
+    workerDailyById?: Record<string, Record<string, { completedItems: number; earnings: number }>>;
   };
 };
 

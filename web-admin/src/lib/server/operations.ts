@@ -93,6 +93,8 @@ const MANUFACTURING_QUEUE_STAGES = new Set([
   'readyForShipping',
 ]);
 
+const INVENTORY_DECISION_REQUIRED_STAGES = new Set(['confirmed', 'readyForCutting', 'inCutting']);
+
 const CANCEL_RESTORE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
 const shouldKeepAssignmentForStage = (stage: string) => ACTIVE_ASSIGNMENT_STAGES.has(stage);
@@ -460,8 +462,15 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   const action = String(payload.action || '').trim();
 
   const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
-  if ((action === 'transition' || action === 'assign' || action === 'unassign') && inventoryDecisionPending) {
+  const stageForDecision = String(item.currentStage || item.workflowStatus || '');
+  const shouldRequireInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(stageForDecision);
+  if ((action === 'transition' || action === 'assign' || action === 'unassign') && inventoryDecisionPending && shouldRequireInventoryDecision) {
     throw new Error('Decide inventory first (In Inventory / Not In Inventory) before stage or worker updates.');
+  }
+  if ((action === 'transition' || action === 'assign' || action === 'unassign') && inventoryDecisionPending && !shouldRequireInventoryDecision) {
+    item.inventoryUsed = false;
+    item.inventoryQuantityUsed = 0;
+    item.inventorySource = undefined;
   }
 
   if (payload.size !== undefined) {
@@ -714,6 +723,8 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 export function listWorkers(state: AppState) {
   const workers = state.users.filter((user) => user.role !== 'admin' && user.role !== 'manager');
   const today = new Date().toISOString().slice(0, 10);
+  const archivedWorkerCompletedById = state.archivedMetrics?.workerCompletedById || {};
+  const archivedWorkerDailyById = state.archivedMetrics?.workerDailyById || {};
 
   const buildDateKeys = (days = 7) => {
     const keys: string[] = [];
@@ -729,6 +740,14 @@ export function listWorkers(state: AppState) {
   const buildDailySeries = (worker: User, days = 7) => {
     const keys = buildDateKeys(days);
     const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+    const archivedDaily = archivedWorkerDailyById[String(worker.id)] || {};
+
+    keys.forEach((date) => {
+      const row = archivedDaily[date];
+      if (!row) return;
+      seed[date].completedItems += Math.max(0, Number(row.completedItems || 0));
+      seed[date].earnings += Math.max(0, Number(row.earnings || 0));
+    });
 
     state.items.forEach((item) => {
       item.stageTimeline.forEach((stage) => {
@@ -746,16 +765,20 @@ export function listWorkers(state: AppState) {
 
   return workers.map((worker) => {
     const activeItems = state.items.filter((item) => item.assignedWorkerId === worker.id && !TERMINAL_STAGES.has(item.currentStage || item.workflowStatus));
-    const completedToday = state.items.filter((item) =>
+    const completedTodayCurrent = state.items.filter((item) =>
       item.stageTimeline.some((stage) =>
         stage.workerId === worker.id
         && stage.completedAt
         && String(stage.completedAt).slice(0, 10) === today
       )
     ).length;
+    const completedTodayArchived = Math.max(0, Number(archivedWorkerDailyById[String(worker.id)]?.[today]?.completedItems || 0));
+    const completedToday = completedTodayCurrent + completedTodayArchived;
 
     const workerItems = state.items.filter((item) => item.assignedWorkerId === worker.id || item.stageTimeline.some((stage) => stage.workerId === worker.id));
-    const completedItems = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage || item.workflowStatus)).length;
+    const completedItemsCurrent = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage || item.workflowStatus)).length;
+    const completedItemsArchived = Math.max(0, Number(archivedWorkerCompletedById[String(worker.id)] || 0));
+    const completedItems = completedItemsCurrent + completedItemsArchived;
     const delayedItems = workerItems.filter((item) => {
       const due = String(item.dueDate || '').slice(0, 10);
       const stage = item.currentStage || item.workflowStatus;
@@ -823,6 +846,8 @@ const generateEmployeeId = (role: User['role'], userId: number) => {
 export function listTeamUsers(state: AppState) {
   const users = state.users.filter((entry) => entry.role !== 'admin');
   const today = new Date().toISOString().slice(0, 10);
+  const archivedWorkerCompletedById = state.archivedMetrics?.workerCompletedById || {};
+  const archivedWorkerDailyById = state.archivedMetrics?.workerDailyById || {};
   const buildDateKeys = (days = 7) => {
     const keys: string[] = [];
     const now = new Date();
@@ -839,15 +864,19 @@ export function listTeamUsers(state: AppState) {
     .map((user) => {
       const activeItems = state.items.filter((item) => item.assignedWorkerId === user.id && !TERMINAL_STAGES.has(item.currentStage || item.workflowStatus));
       const workerItems = state.items.filter((item) => item.assignedWorkerId === user.id || item.stageTimeline.some((stage) => stage.workerId === user.id));
-      const completedToday = state.items.filter((item) =>
+      const completedTodayCurrent = state.items.filter((item) =>
         item.stageTimeline.some((stage) =>
           stage.workerId === user.id
           && stage.completedAt
           && String(stage.completedAt).slice(0, 10) === today
         )
       ).length;
+      const completedTodayArchived = Math.max(0, Number(archivedWorkerDailyById[String(user.id)]?.[today]?.completedItems || 0));
+      const completedToday = completedTodayCurrent + completedTodayArchived;
 
-      const completedItems = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage || item.workflowStatus)).length;
+      const completedItemsCurrent = workerItems.filter((item) => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage || item.workflowStatus)).length;
+      const completedItemsArchived = Math.max(0, Number(archivedWorkerCompletedById[String(user.id)] || 0));
+      const completedItems = completedItemsCurrent + completedItemsArchived;
       const delayedItems = workerItems.filter((item) => {
         const due = String(item.dueDate || '').slice(0, 10);
         const stage = item.currentStage || item.workflowStatus;
@@ -870,6 +899,13 @@ export function listTeamUsers(state: AppState) {
       const averageLeadHours = leadHours.length ? Math.round((leadHours.reduce((sum, value) => sum + value, 0) / leadHours.length) * 10) / 10 : 0;
 
       const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+      const archivedDaily = archivedWorkerDailyById[String(user.id)] || {};
+      keys.forEach((date) => {
+        const row = archivedDaily[date];
+        if (!row) return;
+        seed[date].completedItems += Math.max(0, Number(row.completedItems || 0));
+        seed[date].earnings += Math.max(0, Number(row.earnings || 0));
+      });
       state.items.forEach((item) => {
         item.stageTimeline.forEach((stage) => {
           if (stage.workerId !== user.id || !stage.completedAt) return;

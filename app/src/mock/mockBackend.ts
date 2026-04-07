@@ -86,6 +86,8 @@ const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
 };
 
+const INVENTORY_DECISION_REQUIRED_STAGES = new Set(['confirmed', 'readyForCutting', 'inCutting']);
+
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
 
@@ -1679,7 +1681,16 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const order = getOrderForItem(db, item);
   const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
-  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before stage or assignment updates.');
+  const currentStage = String(item.currentStage || '').trim();
+  const needsInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(currentStage);
+  if (item.inventoryReviewed !== true && needsInventoryDecision) {
+    throw createError(config, 409, 'Decide inventory first before stage or assignment updates.');
+  }
+  if (item.inventoryReviewed !== true && !needsInventoryDecision) {
+    item.inventoryReviewed = true;
+    item.inventoryAvailable = item.inventoryAvailable ?? false;
+    item.inventoryQuantityUsed = item.inventoryQuantityUsed ?? 0;
+  }
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before workflow actions.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before starting work.');
 
@@ -1923,7 +1934,14 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const order = getOrderForItem(db, item);
   const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
-  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before assignment.');
+  const currentStage = String(item.currentStage || '').trim();
+  const needsInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(currentStage);
+  if (item.inventoryReviewed !== true && needsInventoryDecision) throw createError(config, 409, 'Decide inventory first before assignment.');
+  if (item.inventoryReviewed !== true && !needsInventoryDecision) {
+    item.inventoryReviewed = true;
+    item.inventoryAvailable = item.inventoryAvailable ?? false;
+    item.inventoryQuantityUsed = item.inventoryQuantityUsed ?? 0;
+  }
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before assignment.');
   if (!shouldKeepAssignmentForStage(item.currentStage)) {
@@ -2143,12 +2161,31 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
 const handlePost = async (db: MockDatabase, pathname: string, config: AxiosRequestConfig) => {
   const body = parseBody(config.data);
   const parts = getPathParts(pathname);
-  if (pathname === '/auth/request-otp') {
-    const clean = normalizePhoneLast10(body.phone);
+
+  const validatePhoneForWorkerApp = async (rawPhone: unknown) => {
+    const clean = normalizePhoneLast10(rawPhone);
     const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
     const user = authDb.users.find(entry => normalizePhoneLast10(entry.phone) === clean);
     if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
     ensureAppRoleAllowed(config, user);
+    return { clean, user, authDb };
+  };
+
+  if (pathname === '/auth/precheck-phone') {
+    const { clean, user } = await validatePhoneForWorkerApp(body.phone);
+    return createResponse(config, 200, {
+      ok: true,
+      phone: clean,
+      user: {
+        id: user.id,
+        name: user.name,
+        role: user.role,
+      },
+    });
+  }
+
+  if (pathname === '/auth/request-otp') {
+    const { clean, authDb } = await validatePhoneForWorkerApp(body.phone);
     const otp = generateOtp();
     authDb.otps[clean] = otp;
     await persist('shopify');
@@ -2157,21 +2194,14 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
   if (pathname === '/auth/verify-otp') {
     const clean = normalizePhoneLast10(body.phone);
     const otp = String(body.otp || '');
-    const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
-    const user = authDb.users.find(entry => normalizePhoneLast10(entry.phone) === clean);
-    if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
-    ensureAppRoleAllowed(config, user);
+    const { user, authDb } = await validatePhoneForWorkerApp(clean);
     if (authDb.otps[clean] !== otp && otp !== '123456') throw createError(config, 401, 'Invalid OTP.');
     delete authDb.otps[clean];
     await persist('shopify');
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
   if (pathname === '/auth/firebase-login') {
-    const clean = normalizePhoneLast10(body.phone);
-    const authDb = await hydrateDbFromRemote('shopify') || await loadDb('shopify');
-    const user = authDb.users.find(entry => normalizePhoneLast10(entry.phone) === clean);
-    if (!user) throw createError(config, 404, 'Phone number not registered in the production user list.');
-    ensureAppRoleAllowed(config, user);
+    const { user } = await validatePhoneForWorkerApp(body.phone);
     return createResponse(config, 200, { token: `token-${user.id}`, user });
   }
   if (pathname === '/auth/google-login') {
