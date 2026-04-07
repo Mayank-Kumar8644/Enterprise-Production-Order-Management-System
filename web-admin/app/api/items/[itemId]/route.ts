@@ -4,6 +4,7 @@ import { updateItem } from '@/lib/server/operations';
 import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
 
 const MANAGE_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'manufacturing_manager']);
+const WORKER_REQUIRED_STAGES = new Set(['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework']);
 
 const toRecord = (value: unknown): Record<string, unknown> | null => {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -21,18 +22,32 @@ const applyBatchItemUpdate = (
   }
 
   const nextStage = String(batch.nextStage || '').trim();
+  const assignmentAction = String(batch.assignmentAction || '').trim();
+  const workerId = batch.workerId;
+
+  if (nextStage.startsWith('readyFor') && assignmentAction === 'assign') {
+    throw new Error(`Worker cannot be assigned when stage is ${nextStage}. Move to in-stage first.`);
+  }
+
+  if (WORKER_REQUIRED_STAGES.has(nextStage) && assignmentAction !== 'assign') {
+    const item = state.items.find((entry) => entry.id === itemId || entry.barcode === itemId);
+    if (!item?.assignedWorkerId) {
+      throw new Error(`Selecting a worker is required when moving to ${nextStage}.`);
+    }
+  }
+
   if (nextStage) {
     updateItem(state, itemId, {
       action: 'transition',
       nextStage,
+      workerId: assignmentAction === 'assign' ? workerId : undefined,
     });
   }
 
-  const assignmentAction = String(batch.assignmentAction || '').trim();
-  if (assignmentAction === 'assign') {
+  if (assignmentAction === 'assign' && !nextStage) {
     updateItem(state, itemId, {
       action: 'assign',
-      workerId: batch.workerId,
+      workerId,
     });
   } else if (assignmentAction === 'unassign') {
     updateItem(state, itemId, {

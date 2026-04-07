@@ -28,6 +28,8 @@ export type ManufacturingStage =
   | 'inCutting'
   | 'readyForStitching'
   | 'inStitching'
+  | 'readyForRework'
+  | 'inRework'
   | 'readyForHandwork'
   | 'inHandwork'
   | 'readyForQc'
@@ -212,6 +214,8 @@ export interface FactoryStats {
   readyForCutting: number;
   inStitching: number;
   readyForStitching: number;
+  readyForRework: number;
+  inRework: number;
   readyForHandwork: number;
   readyForQc: number;
   rework: number;

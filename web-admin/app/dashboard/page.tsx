@@ -80,6 +80,8 @@ type OrderRow = {
   sizeVerified?: boolean;
   shippingMethod?: string;
   awbNumber?: string;
+  cancelReason?: string;
+  cancelledAt?: string;
   items: ItemRow[];
 };
 
@@ -92,6 +94,15 @@ type DashboardPayload = {
   fabricInventory: FabricRow[];
   productFabricRules: ProductFabricRule[];
   readyInventory: InventoryRow[];
+  archivedMetrics?: {
+    archivedOrderCount: number;
+    archivedShippedCount: number;
+    archivedCancelledCount: number;
+    archivedDeliveredCount: number;
+    productCounts: Record<string, number>;
+    qcDecisionCount: number;
+    qcRejectedCount: number;
+  };
 };
 
 type SessionUser = {
@@ -111,7 +122,7 @@ type CustomerHistory = {
   previousProducts: string[];
 };
 
-type ViewTab = 'workbench' | 'review' | 'inventory' | 'team' | 'reports' | 'codes';
+type ViewTab = 'workbench' | 'review' | 'inventory' | 'manage' | 'team' | 'reports' | 'codes';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -146,17 +157,21 @@ type CodeMode = 'barcode' | 'qr';
 type CodeFilterPreset = 'all' | 'not-manufacturing' | 'today' | 'yesterday' | 'week';
 
 const ACTIVE_ASSIGNMENT_STAGES = new Set([
-  'readyForCutting',
   'inCutting',
-  'readyForStitching',
   'inStitching',
-  'readyForHandwork',
   'inHandwork',
-  'readyForQc',
+  'inRework',
   'rework',
-  'readyForPackaging',
   'inPackaging',
-  'readyForShipping',
+]);
+
+const WORKER_REQUIRED_STAGES = new Set([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'inRework',
+  'rework',
+  'inPackaging',
 ]);
 
 const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string[]> = {
@@ -164,6 +179,8 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string[]> = {
   inCutting: ['cutting'],
   readyForStitching: ['tailor'],
   inStitching: ['tailor'],
+  readyForRework: ['tailor'],
+  inRework: ['tailor'],
   rework: ['tailor'],
   readyForHandwork: ['handwork'],
   inHandwork: ['handwork'],
@@ -186,15 +203,6 @@ const PDF_CARD_COLUMNS = 2;
 const PDF_PAGE_MARGIN_MM = 10;
 const CODES_PAGE_SIZE = 60;
 const PDF_EXPORT_BATCH_SIZE = 350;
-
-const toTime = (value?: string) => {
-  const parsed = Date.parse(String(value || ''));
-  return Number.isFinite(parsed) ? parsed : 0;
-};
-
-const orderSortStamp = (order: OrderRow) => {
-  return toTime(order.createdAt) || toTime(order.dueDate);
-};
 
 const orderSyncSignature = (order: OrderRow) => {
   return [
@@ -253,6 +261,7 @@ const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packin
 const TEAM_PAGE_SIZE = 8;
 const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 60;
+const READY_INVENTORY_PAGE_SIZE = 12;
 
 const stageOptions = [
   'confirmed',
@@ -260,10 +269,11 @@ const stageOptions = [
   'inCutting',
   'readyForStitching',
   'inStitching',
+  'readyForRework',
+  'inRework',
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
-  'rework',
   'readyForPackaging',
   'inPackaging',
   'readyForShipping',
@@ -275,7 +285,7 @@ const workflowBuckets = {
   cutting: ['readyForCutting', 'inCutting'],
   stitching: ['readyForStitching', 'inStitching'],
   handwork: ['readyForHandwork', 'inHandwork'],
-  qc: ['readyForQc', 'rework'],
+  qc: ['readyForQc', 'readyForRework', 'inRework', 'rework'],
   packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
 };
 
@@ -288,11 +298,11 @@ export default function DashboardPage() {
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [stateId] = useState<WebStateId>('shopify-cache');
   const [viewTab, setViewTab] = useState<ViewTab>('workbench');
-  const [tab, setTab] = useState<'cod' | 'prepaid' | 'all'>('cod');
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
   const [reviewSearch, setReviewSearch] = useState('');
   const [reviewPage, setReviewPage] = useState(1);
   const [orderPage, setOrderPage] = useState(1);
+  const [readyInventoryPage, setReadyInventoryPage] = useState(1);
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -340,6 +350,12 @@ export default function DashboardPage() {
   const [codeFilterPreset, setCodeFilterPreset] = useState<CodeFilterPreset>('all');
   const [codePage, setCodePage] = useState(1);
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
+  const [manageSearch, setManageSearch] = useState('');
+  const [manageStatusFilter, setManageStatusFilter] = useState<'all' | 'readyForShipping' | 'shipped' | 'cancelled'>('all');
+  const [manageFrom, setManageFrom] = useState('');
+  const [manageTo, setManageTo] = useState('');
+  const [selectedManageOrders, setSelectedManageOrders] = useState<Record<string, boolean>>({});
+  const [selectedManageItems, setSelectedManageItems] = useState<Record<string, boolean>>({});
   const [exportingCodes, setExportingCodes] = useState(false);
   const [exportProgressLabel, setExportProgressLabel] = useState('');
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
@@ -347,7 +363,7 @@ export default function DashboardPage() {
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didAutoSyncRef = useRef(false);
 
-  const isAdminView = currentUser?.interface === 'admin';
+  const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
   const canAssignWorkers = currentUser?.role === 'admin'
     || currentUser?.role === 'manager'
@@ -548,7 +564,7 @@ export default function DashboardPage() {
 
   const currentOrders = useMemo(() => {
     if (!payload) return [];
-    const base = tab === 'cod' ? payload.codPendingOrders : tab === 'prepaid' ? payload.prepaidPendingOrders : payload.allOrders;
+    const base = payload.allOrders;
     const token = search.trim().toLowerCase();
     const skuToken = filterSku.trim().toLowerCase();
 
@@ -581,11 +597,12 @@ export default function DashboardPage() {
         return row.includes(token);
       })
       .sort((a, b) => {
-        const timeDiff = orderSortStamp(b) - orderSortStamp(a);
-        if (timeDiff !== 0) return timeDiff;
+        const dueDiff = (Date.parse(String(a.dueDate || '')) || 0) - (Date.parse(String(b.dueDate || '')) || 0);
+        if (dueDiff !== 0) return dueDiff;
+        if (a.paymentType !== b.paymentType) return a.paymentType === 'prepaid' ? -1 : 1;
         return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''));
       });
-  }, [payload, tab, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo]);
+  }, [payload, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo]);
 
   const orderPageCount = useMemo(() => {
     return Math.max(1, Math.ceil(currentOrders.length / WORKBENCH_ORDER_PAGE_SIZE));
@@ -603,13 +620,18 @@ export default function DashboardPage() {
 
   useEffect(() => {
     setOrderPage(1);
-  }, [tab, search, filterPayment, filterStatus, filterSku, filterFrom, filterTo, stateId]);
+  }, [search, filterPayment, filterStatus, filterSku, filterFrom, filterTo, stateId]);
 
   const activeOrder = useMemo(() => {
     if (!payload) return null;
     const all = currentOrders;
     return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
   }, [payload, currentOrders, activeOrderId]);
+
+  const hasPendingInventoryDecision = useMemo(() => {
+    if (!activeOrder) return false;
+    return activeOrder.items.some((item) => typeof item.inventoryUsed !== 'boolean');
+  }, [activeOrder]);
 
   useEffect(() => {
     if (!activeOrder) return;
@@ -634,8 +656,13 @@ export default function DashboardPage() {
     try {
       const nextStage = itemStageDraft[item.id];
       const nextSize = String(itemSizeDraft[item.id] ?? item.size ?? '').trim();
-      const workerId = itemWorkerDraft[item.id] ? Number(itemWorkerDraft[item.id]) : undefined;
       const itemNotes = itemNoteDraft[item.id];
+      const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
+      const stageForAssignment = nextStage || item.currentStage;
+      let selectedWorkerId = itemWorkerDraft[item.id] ? Number(itemWorkerDraft[item.id]) : undefined;
+      if (!ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment)) {
+        selectedWorkerId = undefined;
+      }
 
       const batchPayload: Record<string, unknown> = {};
       if (nextSize && nextSize !== item.size) {
@@ -648,21 +675,47 @@ export default function DashboardPage() {
 
       let assignmentAction: 'assign' | 'unassign' | null = null;
 
+      if (inventoryDecisionPending && (
+        (nextStage && nextStage !== item.currentStage)
+        || Number(selectedWorkerId || 0) !== Number(item.assignedWorkerId || 0)
+      )) {
+        throw new Error('Decide inventory first (In Inventory / Not In Inventory) before stage or worker updates.');
+      }
+
       if (canAssignWorkers) {
-        const stageForAssignment = nextStage || item.currentStage;
         const orderStatusForAssignment = activeOrder?.status || '';
-        if (workerId) {
+        const allowedRoles = ASSIGNABLE_ROLE_BY_STAGE[stageForAssignment] || [];
+        const existingWorker = payload?.workers.find((worker) => Number(worker.id) === Number(item.assignedWorkerId || 0));
+        const selectedWorker = payload?.workers.find((worker) => Number(worker.id) === Number(selectedWorkerId || 0));
+
+        if (selectedWorkerId) {
           if (!ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment)) {
-            throw new Error(`Stage ${stageForAssignment} does not allow assignment.`);
+            throw new Error(`Worker cannot be selected in ${stageForAssignment}. Move to an in-stage first.`);
           }
           if (['pendingConfirmation', 'cancelled', 'delivered'].includes(orderStatusForAssignment)) {
             throw new Error(`Order status ${orderStatusForAssignment} does not allow assignment.`);
           }
-          if (Number(item.assignedWorkerId || 0) !== Number(workerId)) {
+          if (allowedRoles.length && selectedWorker && !allowedRoles.includes(selectedWorker.role)) {
+            throw new Error(`Selected worker role does not match ${stageForAssignment}.`);
+          }
+          if (Number(item.assignedWorkerId || 0) !== Number(selectedWorkerId)) {
             assignmentAction = 'assign';
           }
-        } else if (item.assignedWorkerId) {
+        } else if (item.assignedWorkerId && !WORKER_REQUIRED_STAGES.has(stageForAssignment)) {
           assignmentAction = 'unassign';
+        }
+
+        if (WORKER_REQUIRED_STAGES.has(stageForAssignment)) {
+          if (['pendingConfirmation', 'cancelled', 'delivered'].includes(orderStatusForAssignment)) {
+            throw new Error(`Order status ${orderStatusForAssignment} does not allow assignment.`);
+          }
+          const effectiveWorkerRole = selectedWorker?.role || existingWorker?.role;
+          if (!effectiveWorkerRole) {
+            throw new Error(`Please select a ${allowedRoles[0] || 'worker'} to move item to ${stageForAssignment}.`);
+          }
+          if (allowedRoles.length && !allowedRoles.includes(effectiveWorkerRole)) {
+            throw new Error(`Please select a ${allowedRoles[0] || 'worker'} for ${stageForAssignment}.`);
+          }
         }
       }
 
@@ -672,7 +725,7 @@ export default function DashboardPage() {
 
       if (assignmentAction === 'assign') {
         batchPayload.assignmentAction = 'assign';
-        batchPayload.workerId = workerId;
+        batchPayload.workerId = selectedWorkerId;
       } else if (assignmentAction === 'unassign') {
         batchPayload.assignmentAction = 'unassign';
       }
@@ -685,7 +738,6 @@ export default function DashboardPage() {
       await apiPatch(`/api/items/${item.id}`, {
         batch: batchPayload,
       }, stateId);
-
       await loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
@@ -821,7 +873,7 @@ export default function DashboardPage() {
     }
   };
 
-  const runOrderAction = async (orderId: string, action: 'confirm' | 'ship' | 'deliver' | 'cancel') => {
+  const runOrderAction = async (orderId: string, action: 'confirm' | 'ship' | 'deliver' | 'cancel' | 'restore') => {
     if (!ensureWritableState()) return;
 
     setSaving(true);
@@ -837,6 +889,14 @@ export default function DashboardPage() {
       if (action === 'ship') {
         payload.shippingMethod = shippingMethod || activeOrder?.shippingMethod || undefined;
         payload.awbNumber = awbNumber || activeOrder?.awbNumber || undefined;
+      }
+
+      if (action === 'cancel') {
+        const cancelReason = window.prompt('Cancellation reason is required', 'Customer requested cancellation') || '';
+        if (!cancelReason.trim()) {
+          throw new Error('Cancellation reason is required.');
+        }
+        payload.cancelReason = cancelReason.trim();
       }
 
       await apiPatch(`/api/orders/${orderId}`, payload, stateId);
@@ -925,10 +985,22 @@ export default function DashboardPage() {
 
   const analytics = useMemo(() => {
     if (!payload) return null;
+    const archived = payload.archivedMetrics || {
+      archivedOrderCount: 0,
+      archivedShippedCount: 0,
+      archivedCancelledCount: 0,
+      archivedDeliveredCount: 0,
+      productCounts: {},
+      qcDecisionCount: 0,
+      qcRejectedCount: 0,
+    };
     const allItems = payload.allOrders.flatMap((order) => order.items);
     const byProduct = new Map<string, number>();
     allItems.forEach((item) => {
       byProduct.set(item.productName, (byProduct.get(item.productName) || 0) + 1);
+    });
+    Object.entries(archived.productCounts || {}).forEach(([name, count]) => {
+      byProduct.set(name, (byProduct.get(name) || 0) + Number(count || 0));
     });
 
     const productRows = Array.from(byProduct.entries())
@@ -939,8 +1011,9 @@ export default function DashboardPage() {
     const slowMoving = [...productRows].reverse().slice(0, 3);
 
     const qcRows = allItems.filter((item) => item.qcDecision);
-    const rejected = qcRows.filter((item) => item.qcDecision && !item.qcDecision.approved).length;
-    const qcRejectionRate = qcRows.length ? Math.round((rejected / qcRows.length) * 100) : 0;
+    const rejected = qcRows.filter((item) => item.qcDecision && !item.qcDecision.approved).length + Number(archived.qcRejectedCount || 0);
+    const qcTotal = qcRows.length + Number(archived.qcDecisionCount || 0);
+    const qcRejectionRate = qcTotal ? Math.round((rejected / qcTotal) * 100) : 0;
 
     const stageCounts = allItems.reduce<Record<string, number>>((acc, item) => {
       const stage = item.currentStage || 'unknown';
@@ -948,13 +1021,135 @@ export default function DashboardPage() {
       return acc;
     }, {});
 
+    const now = new Date();
+    const dayMs = 24 * 60 * 60 * 1000;
+    const weekWindowStart = now.getTime() - (7 * dayMs);
+    const monthWindowStart = now.getTime() - (30 * dayMs);
+    const ordersWithCreatedAt = payload.allOrders.filter((order) => !!order.createdAt);
+    const weekOrders = ordersWithCreatedAt.filter((order) => (Date.parse(String(order.createdAt || '')) || 0) >= weekWindowStart).length;
+    const monthOrders = ordersWithCreatedAt.filter((order) => (Date.parse(String(order.createdAt || '')) || 0) >= monthWindowStart).length;
+    const avgPerDay = monthOrders ? Number((monthOrders / 30).toFixed(2)) : 0;
+    const avgPerWeek = monthOrders ? Number(((monthOrders / 30) * 7).toFixed(2)) : 0;
+    const avgPerMonth = monthOrders;
+
     return {
       fastMoving,
       slowMoving,
       qcRejectionRate,
       stageCounts,
+      weekOrders,
+      avgPerDay,
+      avgPerWeek,
+      avgPerMonth,
     };
   }, [payload]);
+
+  const manageOrders = useMemo(() => {
+    if (!payload) return [] as OrderRow[];
+    const token = manageSearch.trim().toLowerCase();
+    const from = manageFrom ? Date.parse(`${manageFrom}T00:00:00`) : Number.NEGATIVE_INFINITY;
+    const to = manageTo ? Date.parse(`${manageTo}T23:59:59`) : Number.POSITIVE_INFINITY;
+
+    return payload.allOrders
+      .filter((order) => {
+        if (manageStatusFilter === 'all') return true;
+        return order.status === manageStatusFilter;
+      })
+      .filter((order) => {
+        const dueStamp = Date.parse(String(order.dueDate || '')) || 0;
+        return dueStamp >= from && dueStamp <= to;
+      })
+      .filter((order) => {
+        if (!token) return true;
+        const row = [
+          order.orderNumber,
+          order.customer,
+          order.phone,
+          order.customerEmail,
+          order.status,
+          ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
+        ].join(' ').toLowerCase();
+        return row.includes(token);
+      })
+      .sort((a, b) => {
+        const dueDiff = (Date.parse(a.dueDate || '') || 0) - (Date.parse(b.dueDate || '') || 0);
+        if (dueDiff !== 0) return dueDiff;
+        if (a.paymentType !== b.paymentType) return a.paymentType === 'prepaid' ? -1 : 1;
+        return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
+      });
+  }, [payload, manageSearch, manageStatusFilter, manageFrom, manageTo]);
+
+  const bulkMarkShipped = useCallback(async () => {
+    const orderIds = Object.keys(selectedManageOrders).filter((id) => selectedManageOrders[id]);
+    const itemIds = Object.keys(selectedManageItems).filter((id) => selectedManageItems[id]);
+    if (!orderIds.length && !itemIds.length) {
+      showNotice('info', 'Select at least one order or item first.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      for (const orderId of orderIds) {
+        await apiPatch(`/api/orders/${orderId}`, {
+          action: 'ship',
+          workerId: currentUser?.id,
+          workerName: currentUser?.name,
+        }, stateId);
+      }
+
+      for (const itemId of itemIds) {
+        await apiPatch(`/api/items/${itemId}`, {
+          action: 'transition',
+          nextStage: 'shipped',
+        }, stateId);
+      }
+
+      setSelectedManageOrders({});
+      setSelectedManageItems({});
+      await loadDashboard(stateId, false, true);
+      showNotice('success', 'Selected rows marked shipped. Auto-removal happens after 2 days.');
+    } catch (err) {
+      const message = (err as Error).message || 'Bulk ship action failed.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [selectedManageOrders, selectedManageItems, showNotice, currentUser?.id, currentUser?.name, stateId, loadDashboard]);
+
+  const exportFilteredOrdersExcel = useCallback(async () => {
+    if (!manageOrders.length) {
+      showNotice('info', 'No filtered orders available for export.');
+      return;
+    }
+
+    const XLSX = await import('xlsx');
+    const rows = manageOrders.flatMap((order) =>
+      order.items.map((item) => ({
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        customer: order.customer,
+        paymentType: order.paymentType,
+        orderStatus: order.status,
+        dueDate: order.dueDate,
+        cancelReason: order.cancelReason || '',
+        itemId: item.id,
+        productName: item.productName,
+        sku: item.sku,
+        size: item.size,
+        quantity: item.quantity,
+        stage: item.currentStage,
+        assignedWorker: item.assignedWorkerName || '',
+        barcode: item.barcode,
+      }))
+    );
+
+    const sheet = XLSX.utils.json_to_sheet(rows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Orders');
+    XLSX.writeFile(workbook, `indubindu-filtered-orders-${new Date().toISOString().slice(0, 10)}.xlsx`);
+  }, [manageOrders, showNotice]);
 
   const codeRows = useMemo<CodeRow[]>(() => {
     if (!payload) return [];
@@ -1091,6 +1286,26 @@ export default function DashboardPage() {
       }))
       .sort((a, b) => a.sku.localeCompare(b.sku));
   }, [payload]);
+
+  const readyInventoryPageCount = useMemo(() => {
+    return Math.max(1, Math.ceil(groupedInventoryRows.length / READY_INVENTORY_PAGE_SIZE));
+  }, [groupedInventoryRows.length]);
+
+  const pagedGroupedInventoryRows = useMemo(() => {
+    const safePage = Math.min(readyInventoryPage, readyInventoryPageCount);
+    const offset = (safePage - 1) * READY_INVENTORY_PAGE_SIZE;
+    return groupedInventoryRows.slice(offset, offset + READY_INVENTORY_PAGE_SIZE);
+  }, [groupedInventoryRows, readyInventoryPage, readyInventoryPageCount]);
+
+  useEffect(() => {
+    setReadyInventoryPage((prev) => Math.min(prev, readyInventoryPageCount));
+  }, [readyInventoryPageCount]);
+
+  useEffect(() => {
+    if (viewTab === 'inventory') {
+      setReadyInventoryPage(1);
+    }
+  }, [viewTab]);
 
   const selectedCodeRows = useMemo(() => filteredCodeRows.filter((row) => selectedCodes[row.id]), [filteredCodeRows, selectedCodes]);
 
@@ -1453,7 +1668,6 @@ export default function DashboardPage() {
   const openStatusWorkbench = (status: string) => {
     setViewTab('workbench');
     setFilterStatus(status);
-    setTab('all');
   };
 
   const downloadWorkerTrendCsv = useCallback(() => {
@@ -1687,6 +1901,7 @@ export default function DashboardPage() {
         <button className={viewTab === 'workbench' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('workbench')}>Workbench</button>
         <button className={viewTab === 'review' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('review')}>Inventory Queue {reviewCount > 0 ? `(${reviewCount})` : ''}</button>
         <button className={viewTab === 'inventory' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
+        <button className={viewTab === 'manage' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('manage')}>Manage Orders</button>
         {canManageTeamUsers ? (
           <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
         ) : null}
@@ -1698,11 +1913,7 @@ export default function DashboardPage() {
       <section className={isAdminView ? 'dashboard-grid' : 'dashboard-grid manager-layout'}>
         <aside className="panel list-panel">
           <div className="list-topbar">
-            <div className="tab-strip">
-              <button className={tab === 'cod' ? 'tab-btn active' : 'tab-btn'} onClick={() => setTab('cod')}>COD Confirmation</button>
-              <button className={tab === 'prepaid' ? 'tab-btn active' : 'tab-btn'} onClick={() => setTab('prepaid')}>Prepaid Review</button>
-              <button className={tab === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setTab('all')}>All Orders</button>
-            </div>
+            <p className="field-hint">Use payment/status filters below instead of separate COD/Prepaid tabs.</p>
             <input
               className="search-input"
               placeholder="Search order/customer/phone/SKU"
@@ -1769,13 +1980,18 @@ export default function DashboardPage() {
               <div className="order-header">
                 <div>
                   <h2>{activeOrder.orderNumber} • {activeOrder.customer}</h2>
-                  <p>{activeOrder.customerEmail || 'No email'} • {activeOrder.phone || 'No phone'} • {activeOrder.paymentType.toUpperCase()}</p>
+                  <p>
+                    Due {activeOrder.dueDate} • {activeOrder.customerEmail || 'No email'} • {activeOrder.phone || 'No phone'} • {activeOrder.paymentType.toUpperCase()}
+                  </p>
+                  {activeOrder.status === 'cancelled' && activeOrder.cancelReason ? (
+                    <p>Cancel reason: {activeOrder.cancelReason}</p>
+                  ) : null}
                 </div>
                 <div className="action-row">
                   {activeOrder.status === 'pendingConfirmation' ? (
                     <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || isShopifyReadOnly}>Confirm</button>
                   ) : null}
-                  {['inManufacturing', 'readyForShipping', 'confirmed'].includes(activeOrder.status) ? (
+                  {['inManufacturing', 'readyForShipping'].includes(activeOrder.status) && !hasPendingInventoryDecision ? (
                     <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || isShopifyReadOnly}>Mark Shipped</button>
                   ) : null}
                   {activeOrder.status === 'shipped' ? (
@@ -1784,7 +2000,13 @@ export default function DashboardPage() {
                   {isAdminView && !['cancelled', 'delivered'].includes(activeOrder.status) ? (
                     <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving || isShopifyReadOnly}>Cancel</button>
                   ) : null}
+                  {activeOrder.status === 'cancelled' ? (
+                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'restore')} disabled={saving || isShopifyReadOnly}>Restore (within 2 days)</button>
+                  ) : null}
                 </div>
+                {hasPendingInventoryDecision ? (
+                  <p className="field-hint">Some items are pending inventory decision, so stage-dependent order actions are locked.</p>
+                ) : null}
               </div>
 
                 <div className="notes-grid">
@@ -1853,13 +2075,19 @@ export default function DashboardPage() {
               <section className="history-grid">
                 <div className="mini-row"><strong>Total Products</strong><span>{activeOrder.items.length}</span></div>
                 <div className="mini-row"><strong>Completed Products</strong><span>{activeOrder.items.filter((entry) => ['shipped', 'delivered'].includes(entry.currentStage)).length}</span></div>
-                <div className="mini-row"><strong>Rework Products</strong><span>{activeOrder.items.filter((entry) => entry.currentStage === 'rework').length}</span></div>
+                <div className="mini-row"><strong>Rework Products</strong><span>{activeOrder.items.filter((entry) => ['readyForRework', 'inRework', 'rework'].includes(entry.currentStage)).length}</span></div>
                 <div className="mini-row"><strong>Ready to Ship</strong><span>{activeOrder.items.filter((entry) => entry.currentStage === 'readyForShipping').length}</span></div>
               </section>
 
               <h3 className="section-title">Order Items</h3>
               <div className="items-grid">
-                {activeOrder.items.map((item) => (
+                {activeOrder.items.map((item) => {
+                  const stageForAssignment = itemStageDraft[item.id] || item.currentStage;
+                  const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
+                  const orderStatusLockedForAssignment = ['pendingConfirmation', 'cancelled', 'delivered'].includes(activeOrder.status);
+                  const workerSelectionDisabled = inventoryDecisionPending || orderStatusLockedForAssignment || !ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment);
+
+                  return (
                   <article key={item.id} className={focusedItemId === item.id ? 'item-card highlighted' : 'item-card'}>
                     {item.productImage ? (
                       <a className="item-image-wrap" href={item.productImage} target="_blank" rel="noreferrer" aria-label={`Open ${item.productName} image in a new tab`}>
@@ -1888,13 +2116,14 @@ export default function DashboardPage() {
 
                     <div className="item-history">
                       <strong>Product Status History</strong>
-                      {(item.stageTimeline || []).slice().sort((a, b) => {
+                      {(item.stageTimeline || [])
+                        .slice().sort((a, b) => {
                         const as = new Date(a.completedAt || a.startedAt || 0).getTime();
                         const bs = new Date(b.completedAt || b.startedAt || 0).getTime();
                         return as - bs;
                       }).map((entry, index) => (
                         <div key={`${item.id}-${entry.stage}-${index}`} className="item-history-row">
-                          <span className="item-history-stage">{entry.stage}</span>
+                          <span className="item-history-stage">{entry.stage === 'confirmed' ? 'confirmed (order placed)' : entry.stage}</span>
                           <span className="item-history-time">{formatTimelineEntry(entry)}</span>
                           <span className="item-history-actor">{entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System')}</span>
                         </div>
@@ -1913,12 +2142,22 @@ export default function DashboardPage() {
                         Stage
                         <select
                           value={itemStageDraft[item.id] || item.currentStage}
-                          onChange={(e) => setItemStageDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            setItemStageDraft((prev) => ({ ...prev, [item.id]: next }));
+                            if (!ACTIVE_ASSIGNMENT_STAGES.has(next)) {
+                              setItemWorkerDraft((prev) => ({ ...prev, [item.id]: '' }));
+                            }
+                          }}
+                          disabled={inventoryDecisionPending}
                         >
                           {stageOptions.map((stage) => (
                             <option key={stage} value={stage}>{stage}</option>
                           ))}
                         </select>
+                        {inventoryDecisionPending ? (
+                          <span className="field-hint">Decide inventory first before changing stage.</span>
+                        ) : null}
                       </label>
                       {canAssignWorkers ? (
                         <label>
@@ -1926,18 +2165,23 @@ export default function DashboardPage() {
                           <select
                             value={itemWorkerDraft[item.id] || ''}
                             onChange={(e) => setItemWorkerDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                            disabled={['pendingConfirmation', 'cancelled', 'delivered'].includes(activeOrder.status)}
+                            disabled={workerSelectionDisabled}
                           >
                             <option value="">Unassigned</option>
                             {payload.workers.filter((worker) => {
-                              const stageForAssignment = itemStageDraft[item.id] || item.currentStage;
                               const allowedRoles = ASSIGNABLE_ROLE_BY_STAGE[stageForAssignment] || [];
                               return !allowedRoles.length || allowedRoles.includes(worker.role);
                             }).map((worker) => (
                               <option key={worker.id} value={worker.id}>{worker.name} ({worker.role})</option>
                             ))}
                           </select>
-                          {['pendingConfirmation', 'cancelled', 'delivered'].includes(activeOrder.status) ? (
+                          {inventoryDecisionPending ? (
+                            <span className="field-hint">Decide inventory first before assigning worker.</span>
+                          ) : null}
+                          {!inventoryDecisionPending && !ACTIVE_ASSIGNMENT_STAGES.has(stageForAssignment) ? (
+                            <span className="field-hint">Worker assignment is allowed only in active in-stages.</span>
+                          ) : null}
+                          {orderStatusLockedForAssignment ? (
                             <span className="field-hint">Assignment is locked for {activeOrder.status} orders.</span>
                           ) : null}
                         </label>
@@ -1971,7 +2215,7 @@ export default function DashboardPage() {
                       ) : null}
                     </div>
                   </article>
-                ))}
+                );})}
               </div>
             </>
           )}
@@ -2045,6 +2289,69 @@ export default function DashboardPage() {
       </section>
       ) : null}
 
+      {viewTab === 'manage' ? (
+        <section className="panel manage-panel">
+          <div className="team-header">
+            <h3>Manage Orders</h3>
+            <div className="action-row">
+              <button className="ghost-btn" onClick={() => void exportFilteredOrdersExcel()} disabled={saving}>Export Filtered Excel</button>
+              <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving}>Bulk Mark Shipped</button>
+            </div>
+          </div>
+          <div className="control-row two-col">
+            <input
+              className="search-input"
+              placeholder="Search order/customer/SKU/barcode"
+              value={manageSearch}
+              onChange={(event) => setManageSearch(event.target.value)}
+            />
+            <select value={manageStatusFilter} onChange={(event) => setManageStatusFilter(event.target.value as 'all' | 'readyForShipping' | 'shipped' | 'cancelled')}>
+              <option value="all">All Statuses</option>
+              <option value="readyForShipping">readyForShipping</option>
+              <option value="shipped">shipped</option>
+              <option value="cancelled">cancelled</option>
+            </select>
+            <input type="date" value={manageFrom} onChange={(event) => setManageFrom(event.target.value)} />
+            <input type="date" value={manageTo} onChange={(event) => setManageTo(event.target.value)} />
+          </div>
+
+          <div className="stack-list">
+            {manageOrders.length ? manageOrders.map((order) => (
+              <article key={order.id} className="item-card">
+                <div className="item-topline">
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={!!selectedManageOrders[order.id]}
+                      onChange={(event) => setSelectedManageOrders((prev) => ({ ...prev, [order.id]: event.target.checked }))}
+                    />
+                    <strong>{order.orderNumber}</strong>
+                  </label>
+                  <span className={`status-pill status-${order.status}`}>{order.status}</span>
+                </div>
+                <p className="item-meta">{order.customer} • {order.paymentType.toUpperCase()} • Due {order.dueDate} • Items {order.items.length}</p>
+                {order.cancelReason ? <p className="item-meta">Cancel reason: {order.cancelReason}</p> : null}
+                <div className="stack-list">
+                  {order.items.map((item) => (
+                    <div key={item.id} className="mini-row">
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={!!selectedManageItems[item.id]}
+                          onChange={(event) => setSelectedManageItems((prev) => ({ ...prev, [item.id]: event.target.checked }))}
+                        />
+                        <strong>{item.productName}</strong>
+                      </label>
+                      <span>{item.sku} • {item.size} • {item.currentStage}</span>
+                    </div>
+                  ))}
+                </div>
+              </article>
+            )) : <p className="empty-text">No orders match these filters.</p>}
+          </div>
+        </section>
+      ) : null}
+
       {viewTab === 'review' ? (
         <section className="panel review-panel">
           <div className="review-filter-row">
@@ -2108,8 +2415,8 @@ export default function DashboardPage() {
           <article className="panel inventory-panel">
             <h3>Ready Product Inventory</h3>
             <div className="inventory-product-grid">
-              {groupedInventoryRows.map((inv) => (
-                <article key={inv.sku} className="inventory-product-card clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); setTab('all'); }}>
+              {pagedGroupedInventoryRows.map((inv) => (
+                <article key={inv.sku} className="inventory-product-card clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); }}>
                   {inv.image ? <Image src={inv.image} alt={inv.sku} className="inventory-product-thumb" width={96} height={96} sizes="96px" unoptimized /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
                   <div className="inventory-product-copy">
                     <strong>{inv.sku}</strong>
@@ -2122,6 +2429,13 @@ export default function DashboardPage() {
               ))}
               {!groupedInventoryRows.length ? <p className="empty-text">No ready inventory available.</p> : null}
             </div>
+            {groupedInventoryRows.length > READY_INVENTORY_PAGE_SIZE ? (
+              <div className="pager-row">
+                <button className="ghost-btn" onClick={() => setReadyInventoryPage((prev) => Math.max(1, prev - 1))} disabled={readyInventoryPage <= 1}>Previous</button>
+                <span>Page {Math.min(readyInventoryPage, readyInventoryPageCount)} / {readyInventoryPageCount}</span>
+                <button className="ghost-btn" onClick={() => setReadyInventoryPage((prev) => Math.min(readyInventoryPageCount, prev + 1))} disabled={readyInventoryPage >= readyInventoryPageCount}>Next</button>
+              </div>
+            ) : null}
           </article>
           <article className="panel inventory-panel inventory-rules-panel">
             <h3>Product Fabric Usage Rules</h3>
@@ -2250,15 +2564,19 @@ export default function DashboardPage() {
               <div className="mini-row"><strong>Fast Moving</strong><span>{analytics?.fastMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span></div>
               <div className="mini-row"><strong>Slow Moving</strong><span>{analytics?.slowMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span></div>
               <div className="mini-row"><strong>QC Rejection Rate</strong><span>{analytics?.qcRejectionRate ?? 0}%</span></div>
+              <div className="mini-row"><strong>Avg Orders / Day (30d)</strong><span>{analytics?.avgPerDay ?? 0}</span></div>
+              <div className="mini-row"><strong>Avg Orders / Week (30d basis)</strong><span>{analytics?.avgPerWeek ?? 0}</span></div>
+              <div className="mini-row"><strong>Orders This Week</strong><span>{analytics?.weekOrders ?? 0}</span></div>
+              <div className="mini-row"><strong>Orders This Month</strong><span>{analytics?.avgPerMonth ?? 0}</span></div>
               <div className="mini-row"><strong>Delayed Orders</strong><span>{payload.stats.delayedOrders}</span></div>
               <div className="mini-row"><strong>Low Fabric Alerts</strong><span>{payload.stats.lowFabricAlerts}</span></div>
             </div>
           </article>
           <article className="panel reports-panel">
             <h3>Worker Productivity</h3>
-            <div className="stack-list">
+            <div className="worker-productivity-grid">
               {payload.workers.map((worker) => (
-                <div key={worker.id} className="mini-row clickable" onClick={() => { setViewTab('team'); setTeamSearch(worker.name); }}>
+                <div key={worker.id} className="mini-row worker-productivity-card clickable" onClick={() => { setViewTab('team'); setTeamSearch(worker.name); }}>
                   <strong>{worker.name}</strong>
                   <span>{worker.role} • active {worker.activeItems} • done {worker.completedToday} • productivity {worker.productivityScore || 0}%</span>
                   <span>Earnings today Rs {worker.earningsToday || 0} • week Rs {worker.earningsWeek || 0}</span>

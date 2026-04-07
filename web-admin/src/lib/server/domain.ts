@@ -27,6 +27,8 @@ export type WorkflowStage =
   | 'inCutting'
   | 'readyForStitching'
   | 'inStitching'
+  | 'readyForRework'
+  | 'inRework'
   | 'readyForHandwork'
   | 'inHandwork'
   | 'readyForQc'
@@ -148,6 +150,8 @@ export type Order = {
   sizeVerified?: boolean;
   shippingMethod?: string;
   awbNumber?: string;
+  cancelReason?: string;
+  cancelledAt?: string;
 };
 
 export type Notification = {
@@ -171,6 +175,15 @@ export type AppState = {
     lastEditedAt: string;
     mutationCount: number;
     source?: string;
+  };
+  archivedMetrics?: {
+    archivedOrderCount: number;
+    archivedShippedCount: number;
+    archivedCancelledCount: number;
+    archivedDeliveredCount: number;
+    productCounts: Record<string, number>;
+    qcDecisionCount: number;
+    qcRejectedCount: number;
   };
 };
 

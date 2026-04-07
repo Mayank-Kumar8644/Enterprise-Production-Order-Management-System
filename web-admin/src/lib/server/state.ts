@@ -37,10 +37,16 @@ const globalState = globalThis as unknown as {
 
 const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([SHOPIFY_CACHE_STATE_ID]);
+const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
+const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 45;
+const SHOPIFY_SYNC_MAX_LOOKBACK_DAYS = 60;
+const SHOPIFY_SYNC_MAX_ORDERS_FIRST = 1200;
+const TERMINAL_ORDER_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
 const ACTIVE_ASSIGNMENT_STAGES = new Set<WorkflowStage>([
   'inCutting',
   'inStitching',
   'inHandwork',
+  'inRework',
   'rework',
   'inPackaging',
 ]);
@@ -102,7 +108,8 @@ const normalizeOrderStatus = (value: unknown): OrderStatus => {
 };
 
 const normalizeStage = (value: unknown): WorkflowStage => {
-  const token = String(value || '').trim();
+  const rawToken = String(value || '').trim();
+  const token = rawToken === 'rework' ? 'readyForRework' : rawToken;
   const allowed: WorkflowStage[] = [
     'pendingConfirmation',
     'confirmed',
@@ -110,6 +117,8 @@ const normalizeStage = (value: unknown): WorkflowStage => {
     'inCutting',
     'readyForStitching',
     'inStitching',
+    'readyForRework',
+    'inRework',
     'readyForHandwork',
     'inHandwork',
     'readyForQc',
@@ -149,6 +158,8 @@ const normalizeOrders = (raw: any[]): Order[] => {
     sizeVerified: !!entry?.sizeVerified,
     shippingMethod: String(entry?.shippingMethod || '').trim() || undefined,
     awbNumber: String(entry?.awbNumber || '').trim() || undefined,
+    cancelReason: String(entry?.cancelReason || '').trim() || undefined,
+    cancelledAt: String(entry?.cancelledAt || '').trim() || undefined,
   }));
 };
 
@@ -249,6 +260,27 @@ const normalizeState = (raw: any): AppState => {
         source: String(state.shopifyInternalAudit.source || '').trim() || undefined,
       }
       : undefined,
+    archivedMetrics: state.archivedMetrics && typeof state.archivedMetrics === 'object'
+      ? {
+        archivedOrderCount: Math.max(0, Number(state.archivedMetrics.archivedOrderCount || 0)),
+        archivedShippedCount: Math.max(0, Number(state.archivedMetrics.archivedShippedCount || 0)),
+        archivedCancelledCount: Math.max(0, Number(state.archivedMetrics.archivedCancelledCount || 0)),
+        archivedDeliveredCount: Math.max(0, Number(state.archivedMetrics.archivedDeliveredCount || 0)),
+        productCounts: state.archivedMetrics.productCounts && typeof state.archivedMetrics.productCounts === 'object'
+          ? Object.fromEntries(Object.entries(state.archivedMetrics.productCounts).map(([key, value]) => [key, Math.max(0, Number(value || 0))]))
+          : {},
+        qcDecisionCount: Math.max(0, Number(state.archivedMetrics.qcDecisionCount || 0)),
+        qcRejectedCount: Math.max(0, Number(state.archivedMetrics.qcRejectedCount || 0)),
+      }
+      : {
+        archivedOrderCount: 0,
+        archivedShippedCount: 0,
+        archivedCancelledCount: 0,
+        archivedDeliveredCount: 0,
+        productCounts: {},
+        qcDecisionCount: 0,
+        qcRejectedCount: 0,
+      },
   };
 
   normalized.orders = normalized.orders.map((order) => ({
@@ -260,10 +292,47 @@ const normalizeState = (raw: any): AppState => {
   return normalized;
 };
 
+const getArchivedMetrics = (state: AppState) => state.archivedMetrics || {
+  archivedOrderCount: 0,
+  archivedShippedCount: 0,
+  archivedCancelledCount: 0,
+  archivedDeliveredCount: 0,
+  productCounts: {},
+  qcDecisionCount: 0,
+  qcRejectedCount: 0,
+};
+
+const getOrderTerminalTimestamp = (order: Order, items: OrderItem[]) => {
+  if (order.status === 'cancelled') {
+    return Date.parse(String(order.cancelledAt || order.updatedAt || '')) || 0;
+  }
+
+  const stageTimestamps = items
+    .flatMap((item) => item.stageTimeline || [])
+    .filter((entry) => ['shipped', 'delivered', 'cancelled'].includes(String(entry.stage || '')))
+    .map((entry) => Date.parse(String(entry.completedAt || entry.startedAt || '')) || 0)
+    .filter((stamp) => stamp > 0);
+
+  const latestStageTs = stageTimestamps.length ? Math.max(...stageTimestamps) : 0;
+  return latestStageTs || Date.parse(String(order.updatedAt || order.createdAt || '')) || 0;
+};
+
+const isOrderReadyForTerminalPrune = (order: Order, items: OrderItem[]) => {
+  if (!['shipped', 'cancelled'].includes(String(order.status || ''))) return false;
+  if (order.status === 'shipped') {
+    const allTerminal = items.every((item) => ['shipped', 'delivered', 'cancelled'].includes(String(item.currentStage || item.workflowStatus || '')));
+    if (!allTerminal) return false;
+  }
+  const terminalAt = getOrderTerminalTimestamp(order, items);
+  if (!terminalAt) return false;
+  return Date.now() - terminalAt >= TERMINAL_ORDER_RETENTION_MS;
+};
+
 const pruneShopifyState = (state: AppState): AppState => {
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - SHOPIFY_LOOKBACK_DAYS);
   const cutoffKey = cutoff.toISOString().slice(0, 10);
+  const dueDateCutoffKey = dateDaysAgoKey(SHOPIFY_DUE_DATE_MAX_AGE_DAYS);
 
   const preservedOrderIds = new Set(
     (state.orders || [])
@@ -273,18 +342,64 @@ const pruneShopifyState = (state: AppState): AppState => {
   );
 
   const orders = state.orders.filter((order) => {
+    const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
+    if (dueDate && dueDate < dueDateCutoffKey) return false;
     if (order.createdAt < cutoffKey && !preservedOrderIds.has(String(order.id || ''))) return false;
     return true;
   });
 
-  const orderIdSet = new Set(orders.map((order) => order.id));
+  const itemsByOrderId = new Map<string, OrderItem[]>();
+  state.items.forEach((item) => {
+    const orderId = String(item.orderId || '');
+    if (!itemsByOrderId.has(orderId)) itemsByOrderId.set(orderId, []);
+    itemsByOrderId.get(orderId)!.push(item);
+  });
+
+  const prunedOrderIds = new Set<string>();
+  const keptOrders = orders.filter((order) => {
+    const orderItems = itemsByOrderId.get(String(order.id || '')) || [];
+    const shouldPrune = isOrderReadyForTerminalPrune(order, orderItems);
+    if (shouldPrune) {
+      prunedOrderIds.add(String(order.id || ''));
+      return false;
+    }
+    return true;
+  });
+
+  const orderIdSet = new Set(keptOrders.map((order) => order.id));
   preservedOrderIds.forEach((orderId) => orderIdSet.add(orderId));
-  const items = state.items.filter((item) => orderIdSet.has(item.orderId));
+  const items = state.items.filter((item) => orderIdSet.has(item.orderId) && !prunedOrderIds.has(String(item.orderId || '')));
+
+  const archivedBase = getArchivedMetrics(state);
+  const archivedNext = {
+    ...archivedBase,
+    productCounts: { ...(archivedBase.productCounts || {}) },
+  };
+
+  if (prunedOrderIds.size) {
+    const prunedOrders = orders.filter((order) => prunedOrderIds.has(String(order.id || '')));
+    const prunedItems = state.items.filter((item) => prunedOrderIds.has(String(item.orderId || '')));
+
+    archivedNext.archivedOrderCount += prunedOrders.length;
+    archivedNext.archivedShippedCount += prunedOrders.filter((order) => order.status === 'shipped').length;
+    archivedNext.archivedCancelledCount += prunedOrders.filter((order) => order.status === 'cancelled').length;
+    archivedNext.archivedDeliveredCount += prunedOrders.filter((order) => order.status === 'delivered').length;
+
+    prunedItems.forEach((item) => {
+      const productKey = String(item.productName || 'Unknown Product').trim() || 'Unknown Product';
+      archivedNext.productCounts[productKey] = (archivedNext.productCounts[productKey] || 0) + Math.max(1, Number(item.quantity || 1));
+      if (item.qcDecision) {
+        archivedNext.qcDecisionCount += 1;
+        if (!item.qcDecision.approved) archivedNext.qcRejectedCount += 1;
+      }
+    });
+  }
 
   return normalizeState({
     ...state,
-    orders,
+    orders: keptOrders,
     items,
+    archivedMetrics: archivedNext,
   });
 };
 
@@ -329,6 +444,12 @@ const toDatePlusDays = (value: string, days: number) => {
   return date.toISOString().slice(0, 10);
 };
 
+const dateDaysAgoKey = (days: number) => {
+  const stamp = new Date();
+  stamp.setDate(stamp.getDate() - days);
+  return stamp.toISOString().slice(0, 10);
+};
+
 const mapShopifyFinancialStatusToPaymentType = (financialStatus: string | null | undefined): PaymentType => {
   const normalized = String(financialStatus || '')
     .trim()
@@ -353,7 +474,7 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
     .replace(/\s+/g, '_');
 
   if (normalized === 'fulfilled') return 'shipped';
-  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'inManufacturing';
+  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'confirmed';
   if (normalized === 'delivered') return 'delivered';
   if (['cancelled', 'returned', 'return_to_sender', 'rto', 'failure'].includes(normalized)) return 'cancelled';
   return 'confirmed';
@@ -375,6 +496,7 @@ export const buildShopifyPreviewState = (
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - SHOPIFY_LOOKBACK_DAYS);
   const cutoffKey = cutoff.toISOString().slice(0, 10);
+  const dueDateCutoffKey = dateDaysAgoKey(SHOPIFY_DUE_DATE_MAX_AGE_DAYS);
 
   const inventory: ReadyInventory[] = products.flatMap((product: any, productIndex: number) => {
     const variants = Array.isArray(product?.variants) ? product.variants : [];
@@ -395,14 +517,18 @@ export const buildShopifyPreviewState = (
     const rawOrderId = String(order?.id || `shopify-order-${orderIndex + 1}`).replace(/^gid:\/\/shopify\/Order\//, '');
     const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
     const orderNumber = String(order?.name || `#${rawOrderId || orderIndex + 1}`);
-    const createdAt = String(order?.createdAt || new Date().toISOString()).slice(0, 10);
+    const createdAtIso = String(order?.createdAt || new Date().toISOString());
+    const createdAt = createdAtIso.slice(0, 10);
     const paymentType = mapShopifyFinancialStatusToPaymentType(order?.financialStatus || order?.displayFinancialStatus);
     const status = mapShopifyFulfillmentStatusToOrderStatus(
       order?.fulfillmentStatus || order?.displayFulfillmentStatus,
       order?.cancelledAt,
     );
+    const previousOrder = previousOrdersById.get(orderId);
+    const computedDueDate = String(previousOrder?.dueDate || toDatePlusDays(createdAt, 7)).slice(0, 10);
 
     if (createdAt < cutoffKey && isTerminalOrderStatus(status)) return;
+    if (computedDueDate < dueDateCutoffKey) return;
 
     const customerName = (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(
@@ -472,13 +598,13 @@ export const buildShopifyPreviewState = (
           customer: customerName,
           customerPhone,
           customerEmail,
-          dueDate: toDatePlusDays(createdAt, 7),
+          dueDate: computedDueDate,
           createdAt,
           handworkRequired: previousItem?.handworkRequired ?? false,
           priority: previousItem?.priority || 'medium',
           stageTimeline: Array.isArray(previousItem?.stageTimeline) && previousItem.stageTimeline.length
             ? previousItem.stageTimeline
-            : [{ stage: currentStage, startedAt: new Date().toISOString() }],
+            : [{ stage: currentStage, startedAt: currentStage === 'confirmed' ? createdAtIso : new Date().toISOString() }],
           qcDecision: previousItem?.qcDecision,
           assignedWorkerId: previousItem?.assignedWorkerId,
           assignedWorkerName: previousItem?.assignedWorkerName,
@@ -500,7 +626,6 @@ export const buildShopifyPreviewState = (
     const pincode = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(order?.shippingAddress?.zip || '').trim()
       : '';
-    const previousOrder = previousOrdersById.get(orderId);
 
     shopifyOrders.push({
       id: orderId,
@@ -520,7 +645,7 @@ export const buildShopifyPreviewState = (
       totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),
       createdAt,
       updatedAt: new Date().toISOString(),
-      dueDate: previousOrder?.dueDate || toDatePlusDays(createdAt, 7),
+      dueDate: computedDueDate,
       sizeVerified: previousOrder?.sizeVerified ?? false,
       shippingMethod: previousOrder?.shippingMethod || 'Shopify',
       awbNumber: previousOrder?.awbNumber,
@@ -551,7 +676,11 @@ export const buildShopifyPreviewState = (
 
   const preservedOrders = (existingState?.orders || []).filter((order) => !['shipped', 'delivered', 'cancelled'].includes(String(order.status || '').trim()));
   const incomingOrderIds = new Set(shopifyOrders.map((order) => String(order.id || '')));
-  const missingPreservedOrders = preservedOrders.filter((order) => !incomingOrderIds.has(String(order.id || '')));
+  const missingPreservedOrders = preservedOrders.filter((order) => {
+    if (incomingOrderIds.has(String(order.id || ''))) return false;
+    const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
+    return !!dueDate && dueDate >= dueDateCutoffKey;
+  });
   const preservedOrderIds = new Set(missingPreservedOrders.map((order) => String(order.id || '')));
   const preservedItems = (existingState?.items || []).filter((item) => preservedOrderIds.has(String(item.orderId || '')));
 
@@ -924,18 +1053,28 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
   try {
     const url = new URL(SHOPIFY_PREVIEW_URL);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
-    const normalizedOrdersFirst = 5000;
+    const requestedOrdersFirst = Number.parseInt(
+      String(url.searchParams.get('ordersFirst') || SHOPIFY_PREVIEW_ORDERS_FIRST || SHOPIFY_SYNC_MAX_ORDERS_FIRST),
+      10
+    );
+    const normalizedOrdersFirst = Number.isFinite(requestedOrdersFirst)
+      ? Math.max(200, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, requestedOrdersFirst))
+      : SHOPIFY_SYNC_MAX_ORDERS_FIRST;
     url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
-    const requestedLookbackDays = Number.parseInt(String(url.searchParams.get('lookbackDays') || SHOPIFY_LOOKBACK_DAYS), 10);
+    const requestedLookbackDays = Number.parseInt(
+      String(url.searchParams.get('lookbackDays') || SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
+      10
+    );
     const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
-      ? Math.max(3650, requestedLookbackDays)
-      : 3650;
+      ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
+      : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
     url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
     if (!url.searchParams.get('excludeTerminal')) {
       url.searchParams.set('excludeTerminal', '1');
     }
     if (!url.searchParams.get('activeOnly')) {
-      url.searchParams.set('activeOnly', '1');
+      // Created-at bounded sync queries avoid edge timeout spikes on large stores.
+      url.searchParams.set('activeOnly', '0');
     }
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -1012,6 +1151,7 @@ const signatureForState = (state: AppState) => {
       size: entry.size,
       quantity: entry.quantity,
     })),
+    archivedMetrics: getArchivedMetrics(state),
   });
 };
 
@@ -1098,7 +1238,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       timeoutMs: options?.forceSync ? 60_000 : 12_000,
       allowSlowFallback: false,
     });
-    if (!previewPayload && options?.forceSync) {
+    if (!previewPayload && options?.forceSync && isEffectivelyEmptyState(nextState)) {
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
     }
     if (previewPayload) {
@@ -1119,6 +1259,16 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         }
       }
     }
+  }
+
+  if (signatureForState(nextState) !== signatureForState(payload)) {
+    await supabaseClient
+      .from(SUPABASE_STATE_TABLE)
+      .upsert({
+        id: stateId,
+        payload: nextState,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'id' });
   }
 
   setCachedState(stateId, nextState);

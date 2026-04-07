@@ -31,6 +31,6 @@ export function findUserByIdentifier(users: User[], identifier: string) {
 
 export function resolveWebInterfaceRole(role: UserRole): WebInterfaceRole | null {
   if (role === 'admin') return 'admin';
-  if (MANAGER_ROLES.has(role)) return 'manager';
+  if (MANAGER_ROLES.has(role)) return 'admin';
   return null;
 }

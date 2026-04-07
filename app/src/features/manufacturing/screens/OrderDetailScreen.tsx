@@ -22,6 +22,21 @@ const formatTimeline = (entry: StageTimestamp) => {
   return completed || started || 'Time unavailable';
 };
 
+const formatPhoneDisplay = (value: string) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 10) {
+    return `${digits.slice(0, 5)} ${digits.slice(5)}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+  }
+  return String(value || '').trim();
+};
+
+const toDialNumber = (value: string) => {
+  return String(value || '').replace(/[^\d+]/g, '').trim();
+};
+
 const normalizeOrderLookupToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/\s+/g, '');
 
 const resolveOrderFromList = (orders: Order[], lookup: string) => {
@@ -122,7 +137,7 @@ export const OrderDetailScreen = () => {
     await fetchOrder();
   };
 
-  const isManager = user?.role === 'manager' || user?.role === 'admin';
+  const canEditItemDetails = false;
 
   const openEditItem = (item: ManufacturingItem) => {
     setEditingItem(item);
@@ -174,8 +189,12 @@ export const OrderDetailScreen = () => {
   };
 
   const callCustomer = () => {
-    if (!order?.phone) return;
-    Linking.openURL(`tel:${order.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'));
+    const dialNumber = toDialNumber(order?.phone || '');
+    if (!dialNumber) {
+      Alert.alert('No phone', 'Customer phone number is not available for this order.');
+      return;
+    }
+    Linking.openURL(`tel:${dialNumber}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'));
   };
 
   // ---- Section 14 PDF: Shipping Actions ----
@@ -259,6 +278,30 @@ export const OrderDetailScreen = () => {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
         showsVerticalScrollIndicator={false}
       >
+        <View style={s.card}>
+          <Text style={s.sectionTitle}>Order Summary</Text>
+          <View style={s.customerRow}>
+            <View style={s.infoBlock}>
+              <Text style={s.label}>Order Number</Text>
+              <Text style={s.value}>{order.orderNumber}</Text>
+            </View>
+            <View style={s.infoBlock}>
+              <Text style={s.label}>Due Date</Text>
+              <Text style={[s.value, { color: Colors.danger }]}>{order.dueDate}</Text>
+            </View>
+          </View>
+          <View style={s.customerRow}>
+            <View style={s.infoBlock}>
+              <Text style={s.label}>Payment</Text>
+              <Text style={s.value}>{order.paymentType.toUpperCase()}</Text>
+            </View>
+            <View style={s.infoBlock}>
+              <Text style={s.label}>Status</Text>
+              <Text style={s.value}>{order.status}</Text>
+            </View>
+          </View>
+        </View>
+
         {/* Section 3.1: Customer Info */}
         <View style={s.card}>
           <Text style={s.sectionTitle}>Customer & Payment</Text>
@@ -278,11 +321,13 @@ export const OrderDetailScreen = () => {
             <Text style={s.label}>Shipping Address</Text>
             <Text style={s.value}>{order.address}, {order.pincode}</Text>
           </View>
-          {isManager && (
-            <TouchableOpacity style={s.callBtn} onPress={callCustomer}>
+          <View style={s.callCard}>
+            <Text style={s.callLabel}>Customer Phone</Text>
+            <Text style={s.callNumber}>{formatPhoneDisplay(order.phone || '') || 'Not available'}</Text>
+            <TouchableOpacity style={s.callBtn} onPress={callCustomer} disabled={!toDialNumber(order.phone || '')}>
               <Text style={s.callBtnText}>Call Customer</Text>
             </TouchableOpacity>
-          )}
+          </View>
         </View>
 
         <View style={s.noteRow}>
@@ -373,7 +418,7 @@ export const OrderDetailScreen = () => {
               </View>
             </TouchableOpacity>
 
-            {isManager && order.paymentType === 'prepaid' && (
+            {canEditItemDetails && order.paymentType === 'prepaid' && (
               <View style={s.managerActions}>
                 <TouchableOpacity style={[s.managerBtn, s.managerEditBtn]} onPress={() => openEditItem(item)} disabled={actionLoading === item.id}>
                   <Text style={s.managerEditText}>Edit Size / Info</Text>
@@ -486,7 +531,10 @@ const s = StyleSheet.create({
   managerRouteBtn:{ backgroundColor: Colors.brand },
   managerEditText:{ ...Typography.xs, color: Colors.textPrimary, fontWeight: '800' },
   managerRouteText:{ ...Typography.xs, color: Colors.white, fontWeight: '800' },
-  callBtn:       { marginTop: 12, backgroundColor: Colors.brandDim, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  callCard:      { marginTop: 14, borderWidth: 1, borderColor: Colors.border, borderRadius: Radius.lg, backgroundColor: Colors.bg0, padding: Spacing.md },
+  callLabel:     { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '800' },
+  callNumber:    { ...Typography.xxl, color: Colors.textPrimary, fontWeight: '900', marginTop: 6 },
+  callBtn:       { marginTop: 10, backgroundColor: Colors.brandDim, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
   callBtnText:   { ...Typography.sm, color: Colors.brand, fontWeight: '800' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: Spacing.xl },
   modalContent:  { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.xl, ...shadow },

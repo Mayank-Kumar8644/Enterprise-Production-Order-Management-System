@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { User } from '../types';
 
-const APP_BLOCKED_ROLES = new Set(['admin', 'manager']);
+const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
 
 interface AuthState {
   user: User | null;
@@ -21,7 +21,7 @@ export const useAuthStore = create<AuthState>()(
       token: null,
       hasHydrated: false,
       login: (user, token) => {
-        if (APP_BLOCKED_ROLES.has(String(user.role || '').toLowerCase())) {
+        if (!APP_ALLOWED_ROLES.has(String(user.role || '').toLowerCase())) {
           throw new Error('This account is web-only. Please use a worker role in the app.');
         }
         set({ user, token });
@@ -39,7 +39,7 @@ export const useAuthStore = create<AuthState>()(
           return;
         }
 
-        if (state?.user && APP_BLOCKED_ROLES.has(String(state.user.role || '').toLowerCase())) {
+        if (state?.user && !APP_ALLOWED_ROLES.has(String(state.user.role || '').toLowerCase())) {
           state.logout();
         }
 

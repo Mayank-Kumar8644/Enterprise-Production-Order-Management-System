@@ -17,7 +17,7 @@ import { getPrimaryItemImage } from '../../../utils/itemMedia';
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
   cutting:  ['readyForCutting', 'inCutting'],
-  tailor:   ['readyForStitching', 'inStitching', 'rework'],
+  tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc:       ['readyForQc'],
   packing:  ['readyForPackaging'],
@@ -69,11 +69,12 @@ export const WorkerDashboard = () => {
   const [search, setSearch]       = useState('');
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'rework'>('all');
+  const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'readyForRework' | 'inRework'>('all');
+  const [activeTab, setActiveTab] = useState<'queue' | 'insights'>('queue');
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
   const stageFilterOptions = user?.role === 'tailor'
-    ? ['all', 'readyForStitching', 'inStitching', 'rework'] as const
+    ? ['all', 'readyForStitching', 'inStitching', 'readyForRework', 'inRework'] as const
     : ([] as const);
 
   const fetchQueue = useCallback(async () => {
@@ -207,97 +208,129 @@ export const WorkerDashboard = () => {
       </View>
 
       {/* Queue info */}
-        <View style={s.queueBar}>
-        <Text style={s.queueTitle}>My Queue</Text>
+      <View style={s.queueBar}>
+        <Text style={s.queueTitle}>{activeTab === 'queue' ? 'My Queue' : 'My Performance'}</Text>
         <View style={s.countChip}>
-          <Text style={s.countChipText}>{visibleItems.length} item{visibleItems.length !== 1 ? 's' : ''}</Text>
-        </View>
-      </View>
-
-      {stageFilterOptions.length > 0 && (
-        <View style={s.stageFilterWrap}>
-          <Text style={s.stageFilterLabel}>Tailor queue filters</Text>
-          <View style={s.stageFilterRow}>
-            {stageFilterOptions.map((stage) => (
-              <TouchableOpacity
-                key={stage}
-                style={[s.stageFilterChip, stageFilter === stage && s.stageFilterChipActive]}
-                onPress={() => setStageFilter(stage)}
-              >
-                <Text style={[s.stageFilterChipText, stageFilter === stage && s.stageFilterChipTextActive]}>
-                  {stage === 'all' ? 'All' : STAGE_LABELS[stage] || stage}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-      )}
-
-      <View style={s.earningsCard}>
-        <Text style={s.earningsLabel}>Today&apos;s Earnings</Text>
-        <Text style={s.earningsValue}>₹{myEarnings.toFixed(0)}</Text>
-      </View>
-
-      <View style={s.profileCard}>
-        <Text style={s.profileTitle}>My Productivity Profile</Text>
-        <View style={s.profileStatsRow}>
-          <View style={s.profileStat}>
-            <Text style={s.profileStatLabel}>Weekly Earnings</Text>
-            <Text style={s.profileStatValue}>₹{Number(myProfile?.earningsWeek || 0).toFixed(0)}</Text>
-          </View>
-          <View style={s.profileStat}>
-            <Text style={s.profileStatLabel}>Productivity</Text>
-            <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.productivityScore || 0))}%</Text>
-          </View>
-          <View style={s.profileStat}>
-            <Text style={s.profileStatLabel}>Completed</Text>
-            <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.totalCompleted || 0))}</Text>
-          </View>
-        </View>
-        <TrendBars dailySeries={myProfile?.dailySeries || []} />
-      </View>
-
-      {/* Search */}
-      <View style={s.searchBar}>
-        <TextInput
-          style={s.searchInput}
-          value={search}
-          onChangeText={handleSearch}
-          placeholder="Search by name, order ID, SKU..."
-          placeholderTextColor={Colors.textMuted}
-        />
-      </View>
-
-      {loading && !refreshing ? (
-        <ScrollView
-          contentContainerStyle={s.centered}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
-        >
-          <ActivityIndicator size="large" color={Colors.brand} />
-          <Text style={s.loadingText}>Loading queue</Text>
-        </ScrollView>
-      ) : visibleItems.length === 0 ? (
-        <ScrollView
-          contentContainerStyle={s.empty}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
-        >
-          <Text style={s.emptyTitle}>Queue is clear</Text>
-          <Text style={s.emptyText}>
-            {search ? 'No items match your search.' : stageFilter === 'all' ? 'No items assigned to your stage right now.' : 'No items match the selected stage.'}
+          <Text style={s.countChipText}>
+            {activeTab === 'queue'
+              ? `${visibleItems.length} item${visibleItems.length !== 1 ? 's' : ''}`
+              : 'Insights'}
           </Text>
-          <TouchableOpacity style={s.scanBtn2} onPress={() => navigation.navigate('ScannerScreen')}>
-            <Text style={s.scanBtn2Text}>Scan a barcode</Text>
-          </TouchableOpacity>
+        </View>
+      </View>
+
+      <View style={s.viewSwitchWrap}>
+        <TouchableOpacity
+          style={[s.viewSwitchBtn, activeTab === 'queue' && s.viewSwitchBtnActive]}
+          onPress={() => setActiveTab('queue')}
+          activeOpacity={0.85}
+        >
+          <Text style={[s.viewSwitchText, activeTab === 'queue' && s.viewSwitchTextActive]}>Queue</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[s.viewSwitchBtn, activeTab === 'insights' && s.viewSwitchBtnActive]}
+          onPress={() => setActiveTab('insights')}
+          activeOpacity={0.85}
+        >
+          <Text style={[s.viewSwitchText, activeTab === 'insights' && s.viewSwitchTextActive]}>Earnings & Productivity</Text>
+        </TouchableOpacity>
+      </View>
+
+      {activeTab === 'insights' ? (
+        <ScrollView
+          contentContainerStyle={s.insightsWrap}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={s.earningsCard}>
+            <Text style={s.earningsLabel}>Today&apos;s Earnings</Text>
+            <Text style={s.earningsValue}>₹{myEarnings.toFixed(0)}</Text>
+          </View>
+
+          <View style={s.profileCard}>
+            <Text style={s.profileTitle}>My Productivity Profile</Text>
+            <View style={s.profileStatsRow}>
+              <View style={s.profileStat}>
+                <Text style={s.profileStatLabel}>Weekly Earnings</Text>
+                <Text style={s.profileStatValue}>₹{Number(myProfile?.earningsWeek || 0).toFixed(0)}</Text>
+              </View>
+              <View style={s.profileStat}>
+                <Text style={s.profileStatLabel}>Productivity</Text>
+                <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.productivityScore || 0))}%</Text>
+              </View>
+              <View style={s.profileStat}>
+                <Text style={s.profileStatLabel}>Completed</Text>
+                <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.totalCompleted || 0))}</Text>
+              </View>
+            </View>
+            <TrendBars dailySeries={myProfile?.dailySeries || []} />
+          </View>
         </ScrollView>
       ) : (
-        <FlatList
-          data={visibleItems}
-          keyExtractor={i => i.id}
-          renderItem={renderItem}
-          contentContainerStyle={s.list}
-          showsVerticalScrollIndicator={false}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
-        />
+        <>
+          {stageFilterOptions.length > 0 && (
+            <View style={s.stageFilterWrap}>
+              <Text style={s.stageFilterLabel}>Tailor queue filters</Text>
+              <View style={s.stageFilterRow}>
+                {stageFilterOptions.map((stage) => (
+                  <TouchableOpacity
+                    key={stage}
+                    style={[s.stageFilterChip, stageFilter === stage && s.stageFilterChipActive]}
+                    onPress={() => setStageFilter(stage)}
+                  >
+                    <Text style={[s.stageFilterChipText, stageFilter === stage && s.stageFilterChipTextActive]}>
+                      {stage === 'all' ? 'All' : STAGE_LABELS[stage] || stage}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          )}
+
+          {/* Search */}
+          <View style={s.searchBar}>
+            <TextInput
+              style={s.searchInput}
+              value={search}
+              onChangeText={handleSearch}
+              placeholder="Search by name, order ID, SKU..."
+              placeholderTextColor={Colors.textMuted}
+            />
+            <Text style={s.pullHint}>Pull down from the queue list below to refresh.</Text>
+          </View>
+
+          {loading && !refreshing ? (
+            <ScrollView
+              contentContainerStyle={s.centered}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+            >
+              <ActivityIndicator size="large" color={Colors.brand} />
+              <Text style={s.loadingText}>Loading queue</Text>
+            </ScrollView>
+          ) : visibleItems.length === 0 ? (
+            <ScrollView
+              contentContainerStyle={s.empty}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+            >
+              <Text style={s.emptyTitle}>Queue is clear</Text>
+              <Text style={s.emptyText}>
+                {search ? 'No items match your search.' : stageFilter === 'all' ? 'No items assigned to your stage right now.' : 'No items match the selected stage.'}
+              </Text>
+              <TouchableOpacity style={s.scanBtn2} onPress={() => navigation.navigate('ScannerScreen')}>
+                <Text style={s.scanBtn2Text}>Scan a barcode</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          ) : (
+            <FlatList
+              data={visibleItems}
+              keyExtractor={i => i.id}
+              renderItem={renderItem}
+              contentContainerStyle={s.list}
+              showsVerticalScrollIndicator={false}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+            />
+          )}
+        </>
       )}
     </SafeAreaView>
   );
@@ -324,6 +357,11 @@ const s = StyleSheet.create({
   queueTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '800' },
   countChip:     { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.full, backgroundColor: Colors.brandDim },
   countChipText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
+  viewSwitchWrap: { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, flexDirection: 'row', gap: 8, backgroundColor: Colors.bg1, borderRadius: Radius.lg, borderWidth: 1, borderColor: Colors.border, padding: 6 },
+  viewSwitchBtn: { flex: 1, borderRadius: Radius.md, paddingVertical: 10, paddingHorizontal: 10, alignItems: 'center', justifyContent: 'center' },
+  viewSwitchBtnActive: { backgroundColor: Colors.brand },
+  viewSwitchText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.6 },
+  viewSwitchTextActive: { color: Colors.white },
   stageFilterWrap: { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.md, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, gap: 8 },
   stageFilterLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '800' },
   stageFilterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -334,11 +372,13 @@ const s = StyleSheet.create({
 
   searchBar:     { marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },
+  pullHint:      { ...Typography.xs, color: Colors.textMuted, marginTop: 8, paddingHorizontal: 4 },
 
   earningsCard:  { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.brandDim, borderWidth: 1, borderColor: Colors.brandBorder },
   earningsLabel: { ...Typography.xs, color: Colors.brand, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1 },
   earningsValue: { ...Typography.h1, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
   profileCard:   { marginHorizontal: Spacing.xl, marginBottom: Spacing.md, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
+  insightsWrap:  { paddingBottom: 30 },
   profileTitle:  { ...Typography.sm, color: Colors.textPrimary, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10 },
   profileStatsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
   profileStat:   { flex: 1, backgroundColor: Colors.bg0, borderRadius: Radius.md, paddingVertical: 10, paddingHorizontal: 8 },

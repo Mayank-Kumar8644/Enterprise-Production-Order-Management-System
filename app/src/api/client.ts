@@ -6,9 +6,10 @@ const rawApiUrl = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
 const isLocalHostUrl = /localhost|127\.0\.0\.1/.test(rawApiUrl);
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
 const useRemoteApi = !!rawApiUrl && (!isLocalHostUrl || forceRemoteApi);
+const localAdapterBaseUrl = 'http://local-adapter';
 
 export const apiClient = axios.create({
-  baseURL: useRemoteApi ? rawApiUrl : 'http://mock.local',
+  baseURL: useRemoteApi ? rawApiUrl : localAdapterBaseUrl,
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json',

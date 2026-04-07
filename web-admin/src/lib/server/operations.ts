@@ -48,6 +48,8 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
   inCutting: 'cutting',
   readyForStitching: 'tailor',
   inStitching: 'tailor',
+  readyForRework: 'tailor',
+  inRework: 'tailor',
   rework: 'tailor',
   readyForHandwork: 'handwork',
   inHandwork: 'handwork',
@@ -58,18 +60,24 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
 };
 
 const ACTIVE_ASSIGNMENT_STAGES = new Set([
-  'readyForCutting',
   'inCutting',
-  'readyForStitching',
   'inStitching',
-  'readyForHandwork',
   'inHandwork',
-  'readyForQc',
+  'inRework',
   'rework',
-  'readyForPackaging',
   'inPackaging',
-  'readyForShipping',
 ]);
+
+const MANUFACTURING_ACTIVE_STAGES = new Set([
+  'inCutting',
+  'inStitching',
+  'inHandwork',
+  'inRework',
+  'rework',
+  'inPackaging',
+]);
+
+const CANCEL_RESTORE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
 const shouldKeepAssignmentForStage = (stage: string) => ACTIVE_ASSIGNMENT_STAGES.has(stage);
 
@@ -157,19 +165,23 @@ const deductFabricForItem = (state: AppState, item: OrderItem) => {
 };
 
 const sortOrders = (a: Order, b: Order) => {
-  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.updatedAt || '')) || Date.parse(String(a.dueDate || '')) || 0;
-  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.updatedAt || '')) || Date.parse(String(b.dueDate || '')) || 0;
-  if (aTime !== bTime) return bTime - aTime;
-
-  const ap = PRIORITY_RANK[(a as any).priority || 'low'] ?? 3;
-  const bp = PRIORITY_RANK[(b as any).priority || 'low'] ?? 3;
-  if (ap !== bp) return ap - bp;
+  const aDue = Date.parse(String(a.dueDate || '')) || Number.MAX_SAFE_INTEGER;
+  const bDue = Date.parse(String(b.dueDate || '')) || Number.MAX_SAFE_INTEGER;
+  if (aDue !== bDue) return aDue - bDue;
 
   const payA = PAYMENT_RANK[a.paymentType || 'prepaid'] ?? 1;
   const payB = PAYMENT_RANK[b.paymentType || 'prepaid'] ?? 1;
   if (payA !== payB) return payA - payB;
 
-  return new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime();
+  const ap = PRIORITY_RANK[(a as any).priority || 'low'] ?? 3;
+  const bp = PRIORITY_RANK[(b as any).priority || 'low'] ?? 3;
+  if (ap !== bp) return ap - bp;
+
+  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.updatedAt || '')) || 0;
+  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.updatedAt || '')) || 0;
+  if (aTime !== bTime) return bTime - aTime;
+
+  return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
 };
 
 const inferOrderStatusFromItems = (items: OrderItem[]): OrderStatus => {
@@ -182,7 +194,8 @@ const inferOrderStatusFromItems = (items: OrderItem[]): OrderStatus => {
   if (stages.every((stage) => stage === 'readyForShipping' || stage === 'shipped' || stage === 'delivered')) return 'readyForShipping';
   if (stages.every((stage) => stage === 'pendingConfirmation')) return 'pendingConfirmation';
   if (stages.every((stage) => stage === 'confirmed')) return 'confirmed';
-  return 'inManufacturing';
+  if (stages.some((stage) => MANUFACTURING_ACTIVE_STAGES.has(String(stage || '')))) return 'inManufacturing';
+  return 'confirmed';
 };
 
 const coercePositiveInteger = (value: unknown, fallback: number) => {
@@ -237,16 +250,25 @@ export function syncOrderState(state: AppState, orderId: string) {
 
 export function getDashboardStats(state: AppState): DashboardStats {
   const today = new Date().toISOString().slice(0, 10);
+  const archived = state.archivedMetrics || {
+    archivedOrderCount: 0,
+    archivedShippedCount: 0,
+    archivedCancelledCount: 0,
+    archivedDeliveredCount: 0,
+    productCounts: {},
+    qcDecisionCount: 0,
+    qcRejectedCount: 0,
+  };
 
   return {
-    totalOrders: state.orders.length,
+    totalOrders: state.orders.length + Number(archived.archivedOrderCount || 0),
     codPending: state.orders.filter((o) => o.paymentType === 'cod' && o.status === 'pendingConfirmation').length,
     prepaidPending: state.orders.filter((o) => o.paymentType === 'prepaid' && o.status === 'pendingConfirmation').length,
     inManufacturing: state.orders.filter((o) => o.status === 'inManufacturing').length,
     readyToShip: state.orders.filter((o) => o.status === 'readyForShipping').length,
-    shipped: state.orders.filter((o) => o.status === 'shipped').length,
-    delivered: state.orders.filter((o) => o.status === 'delivered').length,
-    cancelled: state.orders.filter((o) => o.status === 'cancelled').length,
+    shipped: state.orders.filter((o) => o.status === 'shipped').length + Number(archived.archivedShippedCount || 0),
+    delivered: state.orders.filter((o) => o.status === 'delivered').length + Number(archived.archivedDeliveredCount || 0),
+    cancelled: state.orders.filter((o) => o.status === 'cancelled').length + Number(archived.archivedCancelledCount || 0),
     delayedOrders: state.orders.filter((o) => o.status !== 'delivered' && o.status !== 'cancelled' && o.dueDate < today).length,
     lowFabricAlerts: state.fabricInventory.filter((f) => Number(f.amountLeft || 0) <= LOW_FABRIC_ALERT_AMOUNT).length,
   };
@@ -297,6 +319,8 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
 
   if (action === 'confirm') {
     order.status = 'confirmed';
+    order.cancelReason = undefined;
+    order.cancelledAt = undefined;
     relatedItems.forEach((item) => {
       if ((item.currentStage || item.workflowStatus) === 'pendingConfirmation') {
         item.currentStage = 'confirmed';
@@ -304,15 +328,46 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
       }
     });
   } else if (action === 'cancel') {
+    const cancelReason = String(payload.cancelReason || '').trim();
+    if (!cancelReason) {
+      throw new Error('Cancel reason is required.');
+    }
     order.status = 'cancelled';
+    order.cancelReason = cancelReason;
+    order.cancelledAt = now;
     relatedItems.forEach((item) => {
       item.currentStage = 'cancelled';
       item.workflowStatus = 'cancelled';
       item.assignedWorkerId = undefined;
       item.assignedWorkerName = undefined;
     });
+  } else if (action === 'restore') {
+    if (order.status !== 'cancelled') {
+      throw new Error('Only cancelled orders can be restored.');
+    }
+    const cancelledAtMs = Date.parse(String(order.cancelledAt || '')) || 0;
+    if (!cancelledAtMs || Date.now() - cancelledAtMs > CANCEL_RESTORE_WINDOW_MS) {
+      throw new Error('Restore window expired for this cancelled order.');
+    }
+    order.status = 'confirmed';
+    order.cancelReason = undefined;
+    order.cancelledAt = undefined;
+    relatedItems.forEach((item) => {
+      if ((item.currentStage || item.workflowStatus) === 'cancelled') {
+        item.currentStage = 'confirmed';
+        item.workflowStatus = 'confirmed';
+        item.stageTimeline.push({
+          stage: 'confirmed',
+          completedAt: now,
+          workerId: payload.workerId ? Number(payload.workerId) : undefined,
+          workerName: payload.workerName ? String(payload.workerName) : undefined,
+        });
+      }
+    });
   } else if (action === 'ship') {
     order.status = 'shipped';
+    order.cancelReason = undefined;
+    order.cancelledAt = undefined;
     relatedItems.forEach((item) => {
       if ((item.currentStage || item.workflowStatus) !== 'cancelled' && (item.currentStage || item.workflowStatus) !== 'delivered') {
         item.stageTimeline.push({
@@ -327,6 +382,8 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
     });
   } else if (action === 'deliver') {
     order.status = 'delivered';
+    order.cancelReason = undefined;
+    order.cancelledAt = undefined;
     relatedItems.forEach((item) => {
       if ((item.currentStage || item.workflowStatus) !== 'cancelled') {
         item.stageTimeline.push({
@@ -383,6 +440,11 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 
   const action = String(payload.action || '').trim();
 
+  const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
+  if ((action === 'transition' || action === 'assign' || action === 'unassign') && inventoryDecisionPending) {
+    throw new Error('Decide inventory first (In Inventory / Not In Inventory) before stage or worker updates.');
+  }
+
   if (payload.size !== undefined) {
     const nextSize = String(payload.size || '').trim();
     if (nextSize) {
@@ -398,6 +460,42 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     const previousStage = String(item.currentStage || item.workflowStatus || '');
     const nextStage = String(payload.nextStage || '').trim();
     if (!nextStage) throw new Error('nextStage is required');
+
+    const requiredWorkerStages = new Set(['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework']);
+    const requiresWorker = requiredWorkerStages.has(nextStage);
+    const expectedRole = ASSIGNABLE_ROLE_BY_STAGE[nextStage];
+    const payloadWorkerId = payload.workerId ? Number(payload.workerId) : undefined;
+
+    if (nextStage.startsWith('readyFor')) {
+      item.assignedWorkerId = undefined;
+      item.assignedWorkerName = undefined;
+    }
+
+    if (requiresWorker) {
+      const resolvedWorkerId = payloadWorkerId || Number(item.assignedWorkerId || 0);
+      if (!resolvedWorkerId) {
+        throw new Error(`Selecting a ${expectedRole || 'worker'} is required when moving to ${nextStage}.`);
+      }
+      const worker = state.users.find((u) => u.id === resolvedWorkerId);
+      if (!worker) throw new Error('Worker not found');
+      if (expectedRole && worker.role !== expectedRole) {
+        throw new Error(`Only ${expectedRole} workers can be assigned in ${nextStage}.`);
+      }
+
+      const workerBusy = state.items.some((entry) => {
+        if (entry.id === item.id) return false;
+        if (Number(entry.assignedWorkerId || 0) !== resolvedWorkerId) return false;
+        const stage = String(entry.currentStage || entry.workflowStatus || '');
+        if (TERMINAL_STAGES.has(stage)) return false;
+        return MANUFACTURING_ACTIVE_STAGES.has(stage);
+      });
+      if (workerBusy) {
+        throw new Error('Selected worker already has an active manufacturing task.');
+      }
+
+      item.assignedWorkerId = resolvedWorkerId;
+      item.assignedWorkerName = worker.name;
+    }
 
     if (nextStage === 'inCutting' && item.currentStage !== 'inCutting') {
       const alreadyDeducted = item.stageTimeline.some((stage) => stage.stage === 'inCutting' && !!stage.completedAt);
@@ -424,8 +522,8 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     item.stageTimeline.push({
       stage: nextStage as any,
       startedAt: new Date().toISOString(),
-      workerId: payload.workerId ? Number(payload.workerId) : undefined,
-      workerName: payload.workerName ? String(payload.workerName) : undefined,
+      workerId: item.assignedWorkerId,
+      workerName: item.assignedWorkerName,
     });
   }
 
@@ -453,6 +551,17 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     }
     if (worker.role !== expectedRole) {
       throw new Error(`Only ${expectedRole} workers can be assigned in ${currentStage}.`);
+    }
+
+    const workerBusy = state.items.some((entry) => {
+      if (entry.id === item.id) return false;
+      if (Number(entry.assignedWorkerId || 0) !== workerId) return false;
+      const stage = String(entry.currentStage || entry.workflowStatus || '');
+      if (TERMINAL_STAGES.has(stage)) return false;
+      return MANUFACTURING_ACTIVE_STAGES.has(stage);
+    });
+    if (workerBusy) {
+      throw new Error('Selected worker already has an active manufacturing task.');
     }
 
     item.assignedWorkerId = workerId;
@@ -562,8 +671,8 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       currentQcEntry.completedAt = inspectedAt;
     }
 
-    item.currentStage = approved ? 'readyForPackaging' : 'rework';
-    item.workflowStatus = approved ? 'readyForPackaging' : 'rework';
+    item.currentStage = approved ? 'readyForPackaging' : 'readyForRework';
+    item.workflowStatus = approved ? 'readyForPackaging' : 'readyForRework';
     item.assignedWorkerId = undefined;
     item.assignedWorkerName = undefined;
     pushStageTimeline(item, item.currentStage);
@@ -872,6 +981,15 @@ export function getOrderHistoryForCustomer(state: AppState, customerKey: string)
 }
 
 export function getDashboardPayload(state: AppState) {
+  const archived = state.archivedMetrics || {
+    archivedOrderCount: 0,
+    archivedShippedCount: 0,
+    archivedCancelledCount: 0,
+    archivedDeliveredCount: 0,
+    productCounts: {},
+    qcDecisionCount: 0,
+    qcRejectedCount: 0,
+  };
   return {
     stats: getDashboardStats(state),
     codPendingOrders: listOrders(state, { paymentType: 'cod', status: 'pendingConfirmation' }),
@@ -881,6 +999,7 @@ export function getDashboardPayload(state: AppState) {
     fabricInventory: state.fabricInventory,
     productFabricRules: state.productFabricRules || [],
     readyInventory: state.inventory,
+    archivedMetrics: archived,
   };
 }
 

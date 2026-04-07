@@ -1,6 +1,6 @@
 import { AxiosError, type AxiosAdapter, type AxiosRequestConfig, type AxiosResponse } from 'axios';
 import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch, ManufacturingItem, Order, ProductFabricRule, User, Worker } from '../types';
-import { DEFAULT_MEASUREMENT_IMAGE, seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
+import { seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
 import { getDataMode, type DataMode } from '../store/useDataModeStore';
 import { supabaseClient } from '../lib/supabase';
 
@@ -31,10 +31,13 @@ const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim().r
 const SUPABASE_ANON_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
 const APP_DIRECT_SHOPIFY_SYNC = false;
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
-const SHOPIFY_LOOKBACK_DAYS = Math.max(1, Number(process.env.EXPO_PUBLIC_SHOPIFY_LOOKBACK_DAYS || 3650));
+const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
+const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 45;
+const SHOPIFY_SYNC_MAX_LOOKBACK_DAYS = 60;
+const SHOPIFY_SYNC_MAX_ORDERS_FIRST = 1200;
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
-  'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
+  'readyForRework', 'inRework', 'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
   'readyForPackaging', 'readyForShipping',
 ]);
 
@@ -42,6 +45,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inCutting',
   'inStitching',
   'inHandwork',
+  'inRework',
   'rework',
   'inPackaging',
 ]);
@@ -60,7 +64,7 @@ const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   admin: [],
   manager: [],
   cutting: ['readyForCutting', 'inCutting'],
-  tailor: ['readyForStitching', 'inStitching', 'rework'],
+  tailor: ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc: ['readyForQc'],
   packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
@@ -104,13 +108,20 @@ const fetchShopifyPreviewPayload = async (options?: { search?: string }) => {
   try {
     const url = new URL(previewUrl);
     if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', '100');
-    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', '5000');
-    if (!url.searchParams.get('lookbackDays')) url.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
+    if (!url.searchParams.get('ordersFirst')) url.searchParams.set('ordersFirst', String(SHOPIFY_SYNC_MAX_ORDERS_FIRST));
+    const requestedLookbackDays = Number.parseInt(
+      String(url.searchParams.get('lookbackDays') || SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
+      10
+    );
+    const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
+      ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
+      : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
+    url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
     if (!url.searchParams.get('excludeTerminal')) {
       url.searchParams.set('excludeTerminal', '1');
     }
     if (!url.searchParams.get('activeOnly')) {
-      url.searchParams.set('activeOnly', '1');
+      url.searchParams.set('activeOnly', '0');
     }
     if (!url.searchParams.get('includeCustomerDetails')) {
       url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -233,10 +244,10 @@ const normalizeUpperToken = (value: string) => String(value || '').trim().toUppe
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
 
-const APP_BLOCKED_ROLES = new Set<User['role']>(['admin', 'manager']);
+const APP_ALLOWED_ROLES = new Set<User['role']>(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
 
 const ensureAppRoleAllowed = (config: AxiosRequestConfig, user: User) => {
-  if (APP_BLOCKED_ROLES.has(user.role)) {
+  if (!APP_ALLOWED_ROLES.has(user.role)) {
     throw createError(config, 403, 'This account uses the web dashboard only. Sign in with a production role in the app.');
   }
 };
@@ -498,6 +509,7 @@ const syncOrderStatusFromItems = (db: MockDatabase, orderId: string) => {
   if (!orderItems.length) return;
 
   const stages = orderItems.map(entry => entry.currentStage);
+  const manufacturingActiveStages = new Set(['inCutting', 'inStitching', 'inHandwork', 'inRework', 'rework', 'inPackaging']);
   const allIn = (allowed: Set<string>) => stages.every(stage => allowed.has(stage));
 
   if (allIn(new Set(['delivered']))) {
@@ -521,7 +533,9 @@ const syncOrderStatusFromItems = (db: MockDatabase, orderId: string) => {
     return;
   }
 
-  order.status = 'inManufacturing';
+  order.status = stages.some((stage) => manufacturingActiveStages.has(String(stage || '')))
+    ? 'inManufacturing'
+    : 'confirmed';
 };
 
 const persist = async (mode: DataMode = 'factory') => {
@@ -628,7 +642,7 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
 
   const normalized = String(fulfillmentStatus || '').trim().toLowerCase().replace(/\s+/g, '_');
   if (normalized === 'fulfilled') return 'shipped';
-  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'inManufacturing';
+  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'confirmed';
   if (normalized === 'delivered') return 'delivered';
   if (['cancelled', 'returned', 'return_to_sender', 'rto', 'failure'].includes(normalized)) return 'cancelled';
   return 'confirmed';
@@ -638,6 +652,12 @@ const toDatePlusDays = (value: string, days: number) => {
   const date = new Date(value || todayKey());
   date.setDate(date.getDate() + days);
   return date.toISOString().slice(0, 10);
+};
+
+const dateDaysAgoKey = (days: number) => {
+  const stamp = new Date();
+  stamp.setDate(stamp.getDate() - days);
+  return stamp.toISOString().slice(0, 10);
 };
 
 const isHttpUrl = (value: unknown) => /^https?:\/\//i.test(String(value || '').trim());
@@ -855,6 +875,7 @@ const buildShopifySnapshotSignature = (db: MockDatabase) => JSON.stringify({
 const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): MockDatabase => {
   const products = Array.isArray(payload?.products) ? payload.products : [];
   const orders = Array.isArray(payload?.orders) ? payload.orders : [];
+  const dueDateCutoffKey = dateDaysAgoKey(SHOPIFY_DUE_DATE_MAX_AGE_DAYS);
   const productImagesBySku = new Map<string, string[]>();
   const productImagesByTitle = new Map<string, string[]>();
 
@@ -883,7 +904,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     if (skuImages?.length) return skuImages;
     const titleImages = productImagesByTitle.get(String(item.title || '').trim());
     if (titleImages?.length) return titleImages;
-    return [DEFAULT_MEASUREMENT_IMAGE];
+    return [];
   };
 
   const expandLineItems = (
@@ -893,6 +914,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     orderNote: string,
     lineItems: any[],
     createdAt: string,
+    createdAtIso: string,
     status: Order['status']
   ) => {
     const expanded: ManufacturingItem[] = [];
@@ -925,7 +947,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           productName: String(item.title || 'Shopify Item'),
           productImage: itemImages[0],
           productImages: itemImages,
-          measurementImage: DEFAULT_MEASUREMENT_IMAGE,
+          measurementImage: undefined,
           sku: String(item.sku || item.variantSku || `${orderId}-${itemIndex + 1}`),
           size: String(item.variantTitle || item.size || 'N/A'),
           quantity: 1,
@@ -945,7 +967,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           customerPhone: String(item.customerPhone || ''),
           dueDate: toDatePlusDays(createdAt, 7),
           createdAt,
-          stageTimeline: [],
+          stageTimeline: [{ stage: status === 'shipped' ? 'shipped' : 'confirmed', startedAt: createdAtIso }],
           qcDecision: undefined,
           rejectionReason: undefined,
         } as ManufacturingItem);
@@ -960,7 +982,8 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     const rawOrderId = String(order.id || `shopify-order-${index + 1}`).replace(/^gid:\/\/shopify\/Order\//, '');
     const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
     const orderNumber = String(order.name || orderId);
-    const createdAt = String(order.createdAt || todayKey()).slice(0, 10);
+    const createdAtIso = String(order.createdAt || new Date().toISOString());
+    const createdAt = createdAtIso.slice(0, 10);
     const paymentType = mapShopifyFinancialStatusToPaymentType(order.financialStatus || order.displayFinancialStatus);
     const status = mapShopifyFulfillmentStatusToOrderStatus(
       order.fulfillmentStatus || order.displayFulfillmentStatus,
@@ -985,7 +1008,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
     const shopifyCustomerPhone = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(order.customer?.phone || order.shippingAddress?.phone || order.billingAddress?.phone || order.phone || '').trim()
       : '';
-    const items = expandLineItems(rawOrderId, orderNumber, customerName, String(order.note || '').trim(), lineItems, createdAt, status).map(item => ({
+    const items = expandLineItems(rawOrderId, orderNumber, customerName, String(order.note || '').trim(), lineItems, createdAt, createdAtIso, status).map(item => ({
       ...item,
       customer: factoryPatch?.itemCustomer || customerName,
       customerPhone: factoryPatch?.itemCustomerPhone || shopifyCustomerPhone || String(item.customerPhone || ''),
@@ -1028,6 +1051,9 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
       sizeVerified: false,
       items,
     } as Order;
+  }).filter((order: Order) => {
+    const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
+    return !!dueDate && dueDate >= dueDateCutoffKey;
   });
 
   const shopifyItems = shopifyOrders.flatMap(order => order.items || []);
@@ -1083,6 +1109,7 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
 
   const existingItemsById = new Map(existing.items.map((item) => [String(item.id), item] as const));
   const existingOrdersById = new Map(existing.orders.map((order) => [String(order.id), order] as const));
+  const dueDateCutoffKey = dateDaysAgoKey(SHOPIFY_DUE_DATE_MAX_AGE_DAYS);
 
   const mergedItems = incoming.items.map((item) => {
     const previous = existingItemsById.get(String(item.id));
@@ -1123,9 +1150,19 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
       totalItems: orderItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0) || orderItems.length,
       items: orderItems,
     };
+  }).filter((order) => {
+    const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
+    return !!dueDate && dueDate >= dueDateCutoffKey;
   });
 
-  const preservedOrders = existing.orders.filter((order) => !TERMINAL_STAGES.has(String(order.status || '').trim()));
+  const mergedOrderIds = new Set(mergedOrders.map((order) => String(order.id || '')));
+  const mergedItemsWithinWindow = mergedItems.filter((item) => mergedOrderIds.has(String(item.orderId || '')));
+
+  const preservedOrders = existing.orders.filter((order) => {
+    if (TERMINAL_STAGES.has(String(order.status || '').trim())) return false;
+    const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
+    return !!dueDate && dueDate >= dueDateCutoffKey;
+  });
   const incomingOrderIds = new Set(mergedOrders.map((order) => String(order.id || '')));
   const missingPreservedOrders = preservedOrders.filter((order) => !incomingOrderIds.has(String(order.id || '')));
   const preservedOrderIds = new Set(missingPreservedOrders.map((order) => String(order.id || '')));
@@ -1135,7 +1172,7 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
     ...incoming,
     inventory: mergedInventory,
     fabricInventory: mergedFabricInventory,
-    items: [...mergedItems, ...preservedItems],
+    items: [...mergedItemsWithinWindow, ...preservedItems],
     orders: [...mergedOrders, ...missingPreservedOrders],
   })));
 };
@@ -1165,13 +1202,20 @@ export const syncShopifyDatabase = async () => {
       const existingSnapshot = shopifyMemoryDb || await loadDb('shopify').catch(() => null);
       const syncUrl = new URL(previewUrl);
       if (!syncUrl.searchParams.get('productsFirst')) syncUrl.searchParams.set('productsFirst', '100');
-      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', '5000');
-      if (!syncUrl.searchParams.get('lookbackDays')) syncUrl.searchParams.set('lookbackDays', String(SHOPIFY_LOOKBACK_DAYS));
+      if (!syncUrl.searchParams.get('ordersFirst')) syncUrl.searchParams.set('ordersFirst', String(SHOPIFY_SYNC_MAX_ORDERS_FIRST));
+      const requestedLookbackDays = Number.parseInt(
+        String(syncUrl.searchParams.get('lookbackDays') || SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
+        10
+      );
+      const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
+        ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
+        : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
+      syncUrl.searchParams.set('lookbackDays', String(normalizedLookbackDays));
       if (!syncUrl.searchParams.get('excludeTerminal')) {
         syncUrl.searchParams.set('excludeTerminal', '1');
       }
       if (!syncUrl.searchParams.get('activeOnly')) {
-        syncUrl.searchParams.set('activeOnly', '1');
+        syncUrl.searchParams.set('activeOnly', '0');
       }
       if (!syncUrl.searchParams.get('includeCustomerDetails')) {
         syncUrl.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
@@ -1288,7 +1332,7 @@ const normalizeItem = (db: MockDatabase, item: ManufacturingItem): Manufacturing
   return {
     ...item,
     productImages: item.productImages || (item.productImage ? [item.productImage] : []),
-    measurementImage: item.measurementImage || DEFAULT_MEASUREMENT_IMAGE,
+    measurementImage: item.measurementImage,
     orderStatus: order?.status,
     orderPaymentType: order?.paymentType,
     orderPriority: order ? getOrderPriority(db, order) : item.orderPriority,
@@ -1337,6 +1381,8 @@ const getAssignableRoles = (item: ManufacturingItem) => {
     inCutting: ['cutting'],
     readyForStitching: ['tailor'],
     inStitching: ['tailor'],
+    readyForRework: ['tailor'],
+    inRework: ['tailor'],
     readyForHandwork: ['handwork'],
     inHandwork: ['handwork'],
     readyForQc: ['qc'],
@@ -1354,6 +1400,8 @@ const getAssignableRolesForStage = (stage: string): Array<User['role']> => {
     inCutting: ['cutting'],
     readyForStitching: ['tailor'],
     inStitching: ['tailor'],
+    readyForRework: ['tailor'],
+    inRework: ['tailor'],
     readyForHandwork: ['handwork'],
     inHandwork: ['handwork'],
     readyForQc: ['qc'],
@@ -1475,11 +1523,13 @@ const buildStats = (db: MockDatabase): FactoryStats => {
     ordersInProduction: db.orders.filter(order => !['cancelled', 'delivered', 'shipped'].includes(order.status)).length,
     dailyEarnings: db.users.filter(user => user.role !== 'admin').reduce((total, worker) => total + getWorkerEarningsToday(db, worker), 0),
     urgent: db.items.filter(item => item.priority === 'urgent').length,
-    bottlenecks: db.items.filter(item => item.currentStage === 'rework').length,
+    bottlenecks: db.items.filter(item => ['readyForRework', 'inRework', 'rework'].includes(item.currentStage)).length,
     inCutting: db.items.filter(item => item.currentStage === 'inCutting').length,
     readyForCutting: db.items.filter(item => item.currentStage === 'readyForCutting').length,
     inStitching: db.items.filter(item => item.currentStage === 'inStitching').length,
     readyForStitching: db.items.filter(item => item.currentStage === 'readyForStitching').length,
+    readyForRework: db.items.filter(item => item.currentStage === 'readyForRework').length,
+    inRework: db.items.filter(item => item.currentStage === 'inRework').length,
     readyForHandwork: db.items.filter(item => item.currentStage === 'readyForHandwork').length,
     readyForQc: db.items.filter(item => item.currentStage === 'readyForQc').length,
     rework: db.items.filter(item => item.currentStage === 'rework').length,
@@ -1571,6 +1621,7 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
+  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before stage or assignment updates.');
   const order = getOrderForItem(db, item);
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before workflow actions.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before starting work.');
@@ -1584,6 +1635,31 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const previousRoles = getAssignableRolesForStage(previousStage);
 
   if (!nextStage) throw createError(config, 400, 'nextStage is required.');
+
+  const requiresWorker = new Set(['inCutting', 'inStitching', 'inHandwork', 'inRework', 'rework', 'inPackaging']).has(nextStage);
+  const allowedRolesForNextStage = getAssignableRolesForStage(nextStage);
+  const requestedWorkerId = Number(body.workerId || 0);
+
+  if (nextStage.startsWith('readyFor') && requestedWorkerId) {
+    throw createError(config, 409, `Worker cannot be selected in ${nextStage}. Move to an in-stage first.`);
+  }
+
+  if (requiresWorker) {
+    const fallbackWorkerId = Number(item.assignedWorkerId || 0);
+    const resolvedWorkerId = requestedWorkerId || fallbackWorkerId;
+    if (!resolvedWorkerId) {
+      throw createError(config, 409, `Selecting a ${allowedRolesForNextStage[0] || 'worker'} is required for ${nextStage}.`);
+    }
+
+    const workerRecord = db.users.find(entry => entry.id === resolvedWorkerId);
+    if (!workerRecord) throw createError(config, 404, 'Worker not found');
+    if (allowedRolesForNextStage.length && !allowedRolesForNextStage.includes(workerRecord.role as User['role'])) {
+      throw createError(config, 409, `Only ${allowedRolesForNextStage.join('/')} workers can be assigned in ${nextStage}.`);
+    }
+
+    body.workerId = resolvedWorkerId;
+    body.workerName = body.workerName || workerRecord.name;
+  }
 
   if (body.workerId && actorRole && !isPrivilegedActor && !isWorkerRoleAllowed(item, actorRole)) {
     throw createError(config, 409, 'Your role cannot take this item at the current stage.');
@@ -1660,7 +1736,7 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     inspectorId: body.inspectorId || undefined,
   };
   item.rejectionReason = approved ? undefined : trimmedReason;
-  item.currentStage = approved ? 'readyForPackaging' : 'rework';
+  item.currentStage = approved ? 'readyForPackaging' : 'readyForRework';
   item.assignedWorkerId = undefined;
   item.assignedWorkerName = undefined;
   item.stageTimeline.push({
@@ -1788,6 +1864,7 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
+  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before assignment.');
   const order = getOrderForItem(db, item);
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before assignment.');

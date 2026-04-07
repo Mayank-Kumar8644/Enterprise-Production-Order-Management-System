@@ -14,10 +14,6 @@ export async function PATCH(
     const payload = await request.json().catch(() => ({}));
     const action = String((payload as Record<string, unknown>).action || '').trim();
 
-    if (action === 'cancel' && auth.actor.role !== 'admin') {
-      return fail('Only admin can cancel orders from web.', 403);
-    }
-
     const orderId = String(context.params.orderId || '').trim();
     if (!orderId) {
       return fail('orderId is required.', 400);

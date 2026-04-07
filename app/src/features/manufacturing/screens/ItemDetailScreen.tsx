@@ -12,7 +12,7 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem, InventoryMatch, StageTimestamp, Worker, UserRole } from '../../../types';
-import { getItemImages, getMeasurementImage, getPrimaryItemImage } from '../../../utils/itemMedia';
+import { getItemImages, getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -22,6 +22,8 @@ const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'ha
   inCutting: ['cutting'],
   readyForStitching: ['tailor'],
   inStitching: ['tailor'],
+  readyForRework: ['tailor'],
+  inRework: ['tailor'],
   rework: ['tailor'],
   readyForHandwork: ['handwork'],
   inHandwork: ['handwork'],
@@ -29,34 +31,6 @@ const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'ha
   readyForPackaging: ['packing'],
   inPackaging: ['packing'],
   readyForShipping: ['packing'],
-};
-
-const TRANSITIONS: Record<string, Record<string, { label: string; nextStage: string; requiresConfirm?: boolean }[]>> = {
-  cutting: {
-    readyForCutting: [{ label: 'Start Cutting', nextStage: 'inCutting' }],
-    inCutting: [{ label: 'Mark Cutting Complete', nextStage: 'readyForStitching', requiresConfirm: true }],
-  },
-  tailor: {
-    readyForStitching: [{ label: 'Start Stitching', nextStage: 'inStitching' }],
-    inStitching: [
-      { label: 'Stitching Done → Need Handwork', nextStage: 'readyForHandwork', requiresConfirm: true },
-      { label: 'Stitching Done → Send to QC', nextStage: 'readyForQc', requiresConfirm: true },
-    ],
-    rework: [{ label: 'Start Rework', nextStage: 'inStitching' }],
-  },
-  handwork: {
-    readyForHandwork: [{ label: 'Start Handwork', nextStage: 'inHandwork' }],
-    inHandwork: [{ label: 'Handwork Done → Send to QC', nextStage: 'readyForQc', requiresConfirm: true }],
-  },
-  qc: { readyForQc: [] },
-  packing: { readyForPackaging: [{ label: 'Mark Packed & Done', nextStage: 'readyForShipping', requiresConfirm: true }] },
-  manager: {
-    readyForCutting: [{ label: 'Push to Cutting', nextStage: 'inCutting' }],
-    inCutting: [{ label: 'Push to Stitching', nextStage: 'readyForStitching' }],
-    readyForStitching: [{ label: 'Push to QC', nextStage: 'readyForQc' }],
-    readyForQc: [{ label: 'Push to Packing', nextStage: 'readyForPackaging' }],
-    rework: [{ label: 'Override to Stitching', nextStage: 'readyForStitching' }],
-  },
 };
 
 type ActionButton = {
@@ -86,8 +60,16 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
       { label: 'Send to Handwork', kind: 'transition', nextStage: 'readyForHandwork', requiresConfirm: true },
       { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
     ],
+    readyForRework: [
+      { label: 'Start Rework', kind: 'transition', nextStage: 'inRework' },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
+    inRework: [
+      { label: 'Rework Done -> Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
+      { label: 'Unassign', kind: 'unassign' },
+    ],
     rework: [
-      { label: 'Restart Stitching', kind: 'transition', nextStage: 'inStitching' },
+      { label: 'Start Rework', kind: 'transition', nextStage: 'inRework' },
       { label: 'Unassign', kind: 'unassign' },
     ],
   },
@@ -131,6 +113,15 @@ const normalizeImageUri = (value: string) => {
   if (!raw) return '';
   if (raw.startsWith('//')) return `https:${raw}`;
   return raw;
+};
+
+const toDialNumber = (value: string) => String(value || '').replace(/[^\d+]/g, '').trim();
+
+const formatPhoneDisplay = (value: string) => {
+  const digits = String(value || '').replace(/\D/g, '');
+  if (digits.length === 10) return `${digits.slice(0, 5)} ${digits.slice(5)}`;
+  if (digits.length === 12 && digits.startsWith('91')) return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
+  return String(value || '').trim();
 };
 
 const resolveItemFromList = (items: ManufacturingItem[], lookup: string) => {
@@ -225,12 +216,7 @@ export const ItemDetailScreen = () => {
       setWorkers(workerRes.data || []);
       void prefetchItemMedia(nextItem);
 
-      if (user?.role === 'manager' || user?.role === 'admin') {
-        const invRes = await apiClient.get<InventoryMatch[]>(`/inventory?sku=${nextItem.sku}&size=${nextItem.size}`).catch(() => ({ data: [] }));
-        setInventory(invRes.data || []);
-      } else {
-        setInventory([]);
-      }
+      setInventory([]);
     } catch {
       Alert.alert('Error', 'Item not found.');
       navigation.goBack();
@@ -256,29 +242,26 @@ export const ItemDetailScreen = () => {
   };
 
   const images = useMemo(() => (item ? getItemImages(item) : []), [item]);
-  const isPrivileged = user?.role === 'manager' || user?.role === 'admin';
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
-  const canAct = !!item && (isPrivileged || hasValidScanFor(item.barcode)) && !assignedToAnother;
+  const canAct = !!item && hasValidScanFor(item.barcode) && !assignedToAnother;
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
 
   const actions = useMemo(() => {
     if (!item) return [];
     if (!orderConfirmed) return [];
-    if (isPrivileged) return TRANSITIONS[user?.role || '']?.[item.currentStage] || [];
     if (assignedToAnother) return [];
     return WORKER_ACTIONS[user?.role || '']?.[item.currentStage] || [];
-  }, [assignedToAnother, item, isPrivileged, orderConfirmed, user?.role]);
+  }, [assignedToAnother, item, orderConfirmed, user?.role]);
 
-  const isQc = user?.role === 'qc' && item?.currentStage === 'readyForQc';
-  const canManageAssignment = isPrivileged && orderConfirmed;
+  const canManageAssignment = false;
   const canAssignWorkers = canManageAssignment && !assignedToAnother;
   const canUnassign =
     canManageAssignment &&
     !!item?.currentStage &&
     !['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage);
-  const canReviewInventoryDecision = isPrivileged && orderConfirmed;
+  const canReviewInventoryDecision = false;
   const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[item?.currentStage || ''] || [];
   const qcRejectionReason = item?.rejectionReason || item?.qcDecision?.rejectionReason || '';
   const availableWorkers = workers.filter(w => {
@@ -295,7 +278,17 @@ export const ItemDetailScreen = () => {
     : assignedToMe
       ? 'Assigned to me'
       : `Assigned: ${currentItem?.assignedWorkerName || 'Unknown'} (${ROLE_LABELS[assignedWorkerRole || ''] || 'Worker'})`;
-  const scanModeLabel = isPrivileged ? 'Scan optional for search' : canAct ? 'Scan verified' : 'Scan required';
+  const scanModeLabel = canAct ? 'Scan verified' : 'Scan required';
+  const customerPhone = String(item?.customerPhone || '').trim();
+  const customerDialNumber = toDialNumber(customerPhone);
+
+  const callCustomer = async () => {
+    if (!customerDialNumber) {
+      Alert.alert('No phone', 'Customer phone number is not available for this item.');
+      return;
+    }
+    await Linking.openURL(`tel:${customerDialNumber}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'));
+  };
 
   const openImage = (uri: string) => {
     setSelectedImage(uri);
@@ -365,7 +358,7 @@ export const ItemDetailScreen = () => {
 
   const handleQc = async (approved: boolean) => {
     if (!item || !orderConfirmed || !canAct) {
-      Alert.alert(isPrivileged ? 'Action blocked' : 'Scan required', isPrivileged ? 'This item is assigned to another worker.' : 'Scan the item QR before QC.');
+      Alert.alert('Scan required', 'Scan the item QR before QC.');
       return;
     }
     const trimmedReason = qcReason.trim();
@@ -498,15 +491,13 @@ export const ItemDetailScreen = () => {
   }
 
   const primaryImage = getPrimaryItemImage(item);
-  const measurementImage = getMeasurementImage(item);
-
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       <View style={s.header}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}><Text style={s.backText}>←  Back</Text></TouchableOpacity>
         <View style={s.headerRight}>
-          <View style={[s.scanChip, isPrivileged ? s.scanChipOptional : canAct ? s.scanChipOn : s.scanChipOff]}>
-            <Text style={[s.scanChipText, isPrivileged ? s.scanChipTextOptional : canAct ? s.scanChipTextOn : s.scanChipTextOff]}>{scanModeLabel}</Text>
+          <View style={[s.scanChip, canAct ? s.scanChipOn : s.scanChipOff]}>
+            <Text style={[s.scanChipText, canAct ? s.scanChipTextOn : s.scanChipTextOff]}>{scanModeLabel}</Text>
           </View>
         </View>
       </View>
@@ -526,11 +517,6 @@ export const ItemDetailScreen = () => {
                 <Image source={{ uri }} style={s.thumb} />
               </TouchableOpacity>
             ))}
-            <TouchableOpacity onPress={() => openImage(measurementImage)}>
-              <View style={s.measureThumbWrap}>
-                <Text style={s.measureThumbText}>Measurement</Text>
-              </View>
-            </TouchableOpacity>
           </ScrollView>
         </View>
 
@@ -547,7 +533,7 @@ export const ItemDetailScreen = () => {
 
           <View style={s.divider} />
 
-          {!isPrivileged && !canAct && orderConfirmed && (
+          {!canAct && orderConfirmed && (
             <View style={s.scanWarning}>
               <Text style={s.scanWarningTitle}>Scan required before work</Text>
               <Text style={s.scanWarningText}>Actions like cutting, stitching, handwork, QC, packing and assignment stay locked until this item is scanned.</Text>
@@ -560,7 +546,15 @@ export const ItemDetailScreen = () => {
           <View style={s.assignmentBanner}>
             <Text style={s.assignmentBannerTitle}>Assignment</Text>
             <Text style={s.assignmentBannerText}>{assignmentLabel}</Text>
-            {assignedToAnother && !isPrivileged && <Text style={s.assignmentBannerLock}>Another worker owns this item</Text>}
+            {assignedToAnother && <Text style={s.assignmentBannerLock}>Another worker owns this item</Text>}
+          </View>
+
+          <View style={s.contactCard}>
+            <Text style={s.contactLabel}>Customer Phone</Text>
+            <Text style={s.contactNumber}>{formatPhoneDisplay(customerPhone) || 'Not available'}</Text>
+            <TouchableOpacity style={[s.callBtn, !customerDialNumber && s.callBtnDisabled]} onPress={() => { void callCustomer(); }} disabled={!customerDialNumber}>
+              <Text style={s.callBtnText}>Call Customer</Text>
+            </TouchableOpacity>
           </View>
 
           <View style={s.noteGrid}>
@@ -658,15 +652,6 @@ export const ItemDetailScreen = () => {
           </View>
         )}
 
-        {isQc && (
-          <View style={s.actionSection}>
-            <Text style={s.sectionTitle}>Quality Control (Section 12)</Text>
-            <TouchableOpacity style={s.qcInspectBtn} onPress={() => setShowQcModal(true)}>
-              <Text style={s.qcInspectText}>Perform Inspection</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
         {canReviewInventoryDecision && (
           <View style={s.actionSection}>
             <Text style={s.sectionTitle}>Inventory Decision</Text>
@@ -695,7 +680,7 @@ export const ItemDetailScreen = () => {
           <Text style={s.sectionTitle}>Status Update</Text>
           {actions.length === 0 ? (
             <Text style={s.helperText}>No workflow action available for your role and current stage.</Text>
-          ) : assignedToAnother && !isPrivileged ? (
+          ) : assignedToAnother ? (
             <Text style={s.helperText}>This item is assigned to another worker, so actions are locked.</Text>
           ) : actions.map((a, i) => (
             'kind' in a && a.kind === 'unassign' ? (
@@ -904,6 +889,12 @@ const s = StyleSheet.create({
   assignmentBannerTitle: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
   assignmentBannerText: { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   assignmentBannerLock: { ...Typography.sm, color: Colors.warning, marginTop: 6, fontWeight: '700' },
+  contactCard: { backgroundColor: Colors.bg0, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border },
+  contactLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
+  contactNumber: { ...Typography.xxl, color: Colors.textPrimary, fontWeight: '900' },
+  callBtn: { marginTop: 10, backgroundColor: Colors.brandDim, borderRadius: Radius.md, paddingVertical: 12, alignItems: 'center' },
+  callBtnDisabled: { opacity: 0.45 },
+  callBtnText: { ...Typography.sm, color: Colors.brand, fontWeight: '800' },
   noteGrid: { flexDirection: 'row', gap: 12, marginBottom: 18 },
   noteCard: { flex: 1, backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.lg, borderWidth: 1, borderColor: Colors.border, ...shadow },
   noteLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },
