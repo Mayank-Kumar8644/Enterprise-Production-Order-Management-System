@@ -77,6 +77,22 @@ const MANUFACTURING_ACTIVE_STAGES = new Set([
   'inPackaging',
 ]);
 
+const MANUFACTURING_QUEUE_STAGES = new Set([
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForRework',
+  'inRework',
+  'rework',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+]);
+
 const CANCEL_RESTORE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
 const shouldKeepAssignmentForStage = (stage: string) => ACTIVE_ASSIGNMENT_STAGES.has(stage);
@@ -194,7 +210,7 @@ const inferOrderStatusFromItems = (items: OrderItem[]): OrderStatus => {
   if (stages.every((stage) => stage === 'readyForShipping' || stage === 'shipped' || stage === 'delivered')) return 'readyForShipping';
   if (stages.every((stage) => stage === 'pendingConfirmation')) return 'pendingConfirmation';
   if (stages.every((stage) => stage === 'confirmed')) return 'confirmed';
-  if (stages.some((stage) => MANUFACTURING_ACTIVE_STAGES.has(String(stage || '')))) return 'inManufacturing';
+  if (stages.some((stage) => MANUFACTURING_QUEUE_STAGES.has(String(stage || '')))) return 'inManufacturing';
   return 'confirmed';
 };
 
@@ -434,7 +450,10 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     throw new Error('Item not found');
   }
 
-  if (TERMINAL_STAGES.has(item.currentStage || item.workflowStatus)) {
+  const parentOrder = state.orders.find((entry) => entry.id === item.orderId);
+  const orderIsTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(parentOrder?.status || '').trim());
+
+  if (TERMINAL_STAGES.has(item.currentStage || item.workflowStatus) && orderIsTerminal) {
     throw new Error('Terminal stage item cannot be updated');
   }
 

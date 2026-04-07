@@ -134,6 +134,59 @@ const normalizeStage = (value: unknown): WorkflowStage => {
   return allowed.includes(token as WorkflowStage) ? (token as WorkflowStage) : 'confirmed';
 };
 
+const MANUFACTURING_QUEUE_STAGES = new Set<WorkflowStage>([
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForRework',
+  'inRework',
+  'rework',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+]);
+
+const inferOrderStatusFromItems = (items: OrderItem[], fallback: OrderStatus = 'confirmed'): OrderStatus => {
+  if (!items.length) return fallback;
+  const stages = items.map((item) => normalizeStage(item.currentStage || item.workflowStatus));
+
+  if (stages.every((stage) => stage === 'cancelled')) return 'cancelled';
+  if (stages.every((stage) => stage === 'delivered')) return 'delivered';
+  if (stages.every((stage) => stage === 'shipped' || stage === 'delivered')) return 'shipped';
+  if (stages.every((stage) => stage === 'readyForShipping' || stage === 'shipped' || stage === 'delivered')) return 'readyForShipping';
+  if (stages.every((stage) => stage === 'pendingConfirmation')) return 'pendingConfirmation';
+  if (stages.every((stage) => stage === 'confirmed')) return 'confirmed';
+  if (stages.some((stage) => MANUFACTURING_QUEUE_STAGES.has(stage))) return 'inManufacturing';
+
+  return fallback;
+};
+
+const normalizePieceToken = (value: unknown) => String(value || '').trim().toLowerCase();
+
+const extractBundleOrdinalFromItemId = (itemId: string) => {
+  const match = String(itemId || '').match(/-(\d+)$/);
+  const ordinal = Number(match?.[1] || 1);
+  return Number.isFinite(ordinal) && ordinal > 0 ? ordinal : 1;
+};
+
+const buildItemPieceKey = (
+  orderId: string,
+  sku: string,
+  size: string,
+  variantId: string,
+  bundleOrdinal: number,
+) => [
+  normalizePieceToken(orderId),
+  normalizePieceToken(sku),
+  normalizePieceToken(size),
+  normalizePieceToken(variantId),
+  String(Math.max(1, Math.floor(Number(bundleOrdinal) || 1))),
+].join('|');
+
 const normalizeOrders = (raw: any[]): Order[] => {
   const now = new Date().toISOString();
   return raw.map((entry, index) => ({
@@ -284,6 +337,12 @@ const normalizeState = (raw: any): AppState => {
   };
 
   normalized.orders = normalized.orders.map((order) => ({
+    ...order,
+    status: inferOrderStatusFromItems(
+      normalized.items.filter((item) => item.orderId === order.id),
+      order.status
+    ),
+  })).map((order) => ({
     ...order,
     totalItems: normalized.items.filter((item) => item.orderId === order.id).length,
     updatedAt: order.updatedAt || new Date().toISOString(),
@@ -492,6 +551,19 @@ export const buildShopifyPreviewState = (
   const products = Array.isArray(previewPayload?.products) ? previewPayload.products : [];
   const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
   const previousItemsById = new Map((existingState?.items || []).map((item) => [item.id, item] as const));
+  const previousItemsByPieceKey = new Map<string, OrderItem[]>();
+  (existingState?.items || []).forEach((entry) => {
+    const pieceKey = buildItemPieceKey(
+      String(entry.orderId || ''),
+      String(entry.sku || ''),
+      String(entry.size || ''),
+      String(entry.variantId || ''),
+      extractBundleOrdinalFromItemId(String(entry.id || '')),
+    );
+    const bucket = previousItemsByPieceKey.get(pieceKey) || [];
+    bucket.push(entry);
+    previousItemsByPieceKey.set(pieceKey, bucket);
+  });
   const previousOrdersById = new Map((existingState?.orders || []).map((order) => [order.id, order] as const));
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - SHOPIFY_LOOKBACK_DAYS);
@@ -573,7 +645,17 @@ export const buildShopifyPreviewState = (
             : status === 'delivered' ? 'delivered'
               : status === 'cancelled' ? 'cancelled'
                 : 'confirmed';
-        const previousItem = previousItemsById.get(itemId);
+              const pieceKey = buildItemPieceKey(
+                orderId,
+                String(lineItem?.sku || `${orderId}-${lineIndex + 1}`),
+                String(lineItem?.variantTitle || 'N/A'),
+                String(lineItem?.variantId || ''),
+                bundleIndex + 1,
+              );
+              const previousByPiece = previousItemsByPieceKey.get(pieceKey) || [];
+              const previousItem = previousItemsById.get(itemId) || previousByPiece.shift();
+              if (previousByPiece.length) previousItemsByPieceKey.set(pieceKey, previousByPiece);
+              else previousItemsByPieceKey.delete(pieceKey);
         const currentStage = previousItem?.currentStage || defaultStage;
 
         shopifyItems.push({
@@ -639,7 +721,7 @@ export const buildShopifyPreviewState = (
       pincode,
       paymentType,
       orderValue: Number(order?.totalPriceSet?.shopMoney?.amount || 0),
-      status: previousOrder?.status || status,
+      status,
       orderNotes: previousOrder?.orderNotes || String(order?.note || '').trim() || undefined,
       adminNote: previousOrder?.adminNote || previousOrder?.orderNotes || undefined,
       totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),

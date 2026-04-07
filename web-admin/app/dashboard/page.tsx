@@ -2123,7 +2123,7 @@ export default function DashboardPage() {
                         return as - bs;
                       }).map((entry, index) => (
                         <div key={`${item.id}-${entry.stage}-${index}`} className="item-history-row">
-                          <span className="item-history-stage">{entry.stage === 'confirmed' ? 'confirmed (order placed)' : entry.stage}</span>
+                          <span className="item-history-stage">{entry.stage}</span>
                           <span className="item-history-time">{formatTimelineEntry(entry)}</span>
                           <span className="item-history-actor">{entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System')}</span>
                         </div>

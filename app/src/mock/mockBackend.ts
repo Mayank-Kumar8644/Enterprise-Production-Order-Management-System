@@ -50,6 +50,22 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inPackaging',
 ]);
 
+const MANUFACTURING_QUEUE_STAGES = new Set([
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForRework',
+  'inRework',
+  'rework',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+]);
+
 const shouldKeepAssignmentForStage = (stage: unknown) => ACTIVE_ASSIGNMENT_STAGES.has(String(stage || '').trim());
 
 const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
@@ -240,6 +256,43 @@ const stampShopifyInternalAudit = (db: MockDatabase, config: AxiosRequestConfig,
 };
 
 const normalizeUpperToken = (value: string) => String(value || '').trim().toUpperCase();
+const normalizePieceToken = (value: unknown) => String(value || '').trim().toLowerCase();
+
+const extractBundleOrdinalFromItemId = (itemId: string) => {
+  const match = String(itemId || '').match(/-(\d+)$/);
+  const ordinal = Number(match?.[1] || 1);
+  return Number.isFinite(ordinal) && ordinal > 0 ? ordinal : 1;
+};
+
+const buildItemPieceKey = (
+  orderId: string,
+  sku: string,
+  size: string,
+  variantId: string,
+  bundleOrdinal: number,
+) => [
+  normalizePieceToken(orderId),
+  normalizePieceToken(sku),
+  normalizePieceToken(size),
+  normalizePieceToken(variantId),
+  String(Math.max(1, Math.floor(Number(bundleOrdinal) || 1))),
+].join('|');
+
+const inferOrderStatusFromStages = (stages: string[], fallback: Order['status'] = 'confirmed'): Order['status'] => {
+  if (!stages.length) return fallback;
+  const normalized = stages.map((stage) => String(stage || '').trim());
+  const allIn = (allowed: Set<string>) => normalized.every((stage) => allowed.has(stage));
+
+  if (allIn(new Set(['cancelled']))) return 'cancelled';
+  if (allIn(new Set(['delivered']))) return 'delivered';
+  if (allIn(new Set(['shipped', 'delivered']))) return 'shipped';
+  if (allIn(new Set(['readyForShipping', 'shipped', 'delivered']))) return 'readyForShipping';
+  if (allIn(new Set(['pendingConfirmation']))) return 'pendingConfirmation';
+  if (allIn(new Set(['confirmed']))) return 'confirmed';
+  if (normalized.some((stage) => MANUFACTURING_QUEUE_STAGES.has(stage))) return 'inManufacturing';
+
+  return fallback;
+};
 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
@@ -508,34 +561,8 @@ const syncOrderStatusFromItems = (db: MockDatabase, orderId: string) => {
   const orderItems = db.items.filter(entry => entry.orderId === orderId);
   if (!orderItems.length) return;
 
-  const stages = orderItems.map(entry => entry.currentStage);
-  const manufacturingActiveStages = new Set(['inCutting', 'inStitching', 'inHandwork', 'inRework', 'rework', 'inPackaging']);
-  const allIn = (allowed: Set<string>) => stages.every(stage => allowed.has(stage));
-
-  if (allIn(new Set(['delivered']))) {
-    order.status = 'delivered';
-    return;
-  }
-  if (allIn(new Set(['shipped', 'delivered']))) {
-    order.status = 'shipped';
-    return;
-  }
-  if (allIn(new Set(['readyForShipping', 'shipped', 'delivered']))) {
-    order.status = 'readyForShipping';
-    return;
-  }
-  if (allIn(new Set(['pendingConfirmation']))) {
-    order.status = 'pendingConfirmation';
-    return;
-  }
-  if (allIn(new Set(['confirmed']))) {
-    order.status = 'confirmed';
-    return;
-  }
-
-  order.status = stages.some((stage) => manufacturingActiveStages.has(String(stage || '')))
-    ? 'inManufacturing'
-    : 'confirmed';
+  const stages = orderItems.map(entry => String(entry.currentStage || entry.workflowStatus || ''));
+  order.status = inferOrderStatusFromStages(stages, order.status);
 };
 
 const persist = async (mode: DataMode = 'factory') => {
@@ -938,6 +965,12 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
         const canonicalBarcode = buildCanonicalBarcode(orderId, itemId);
         const upstreamBarcode = String(item.sku || item.barcode || '').trim();
         
+        const defaultStage: ManufacturingItem['currentStage'] =
+          status === 'shipped' ? 'shipped'
+            : status === 'delivered' ? 'delivered'
+              : status === 'cancelled' ? 'cancelled'
+                : 'confirmed';
+
         expanded.push({
           id: itemId,
           orderId,
@@ -957,7 +990,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           fabricConsumptionMeters: 1.5,
           barcode: canonicalBarcode || upstreamBarcode,
           legacyBarcodes: upstreamBarcode && normalizeUpperToken(upstreamBarcode) !== normalizeUpperToken(canonicalBarcode) ? [upstreamBarcode] : undefined,
-          currentStage: status === 'shipped' ? 'shipped' : 'confirmed',
+          currentStage: defaultStage,
           handworkRequired: false,
           inventoryAvailable: false,
           assignedWorkerId: undefined,
@@ -967,7 +1000,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           customerPhone: String(item.customerPhone || ''),
           dueDate: toDatePlusDays(createdAt, 7),
           createdAt,
-          stageTimeline: [{ stage: status === 'shipped' ? 'shipped' : 'confirmed', startedAt: createdAtIso }],
+          stageTimeline: [{ stage: defaultStage, startedAt: createdAtIso }],
           qcDecision: undefined,
           rejectionReason: undefined,
         } as ManufacturingItem);
@@ -1108,11 +1141,34 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
   });
 
   const existingItemsById = new Map(existing.items.map((item) => [String(item.id), item] as const));
+  const existingItemsByPieceKey = new Map<string, ManufacturingItem[]>();
+  existing.items.forEach((entry) => {
+    const pieceKey = buildItemPieceKey(
+      String(entry.orderId || ''),
+      String(entry.sku || ''),
+      String(entry.size || ''),
+      '',
+      extractBundleOrdinalFromItemId(String(entry.id || '')),
+    );
+    const bucket = existingItemsByPieceKey.get(pieceKey) || [];
+    bucket.push(entry);
+    existingItemsByPieceKey.set(pieceKey, bucket);
+  });
   const existingOrdersById = new Map(existing.orders.map((order) => [String(order.id), order] as const));
   const dueDateCutoffKey = dateDaysAgoKey(SHOPIFY_DUE_DATE_MAX_AGE_DAYS);
 
   const mergedItems = incoming.items.map((item) => {
-    const previous = existingItemsById.get(String(item.id));
+    const pieceKey = buildItemPieceKey(
+      String(item.orderId || ''),
+      String(item.sku || ''),
+      String(item.size || ''),
+      '',
+      extractBundleOrdinalFromItemId(String(item.id || '')),
+    );
+    const previousByPiece = existingItemsByPieceKey.get(pieceKey) || [];
+    const previous = existingItemsById.get(String(item.id)) || previousByPiece.shift();
+    if (previousByPiece.length) existingItemsByPieceKey.set(pieceKey, previousByPiece);
+    else existingItemsByPieceKey.delete(pieceKey);
     if (!previous) return item;
 
     return {
@@ -1140,7 +1196,7 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
     const orderItems = mergedItems.filter((item) => String(item.orderId) === String(order.id));
     return {
       ...order,
-      status: previous?.status || order.status,
+      status: inferOrderStatusFromStages(orderItems.map((item) => String(item.currentStage || item.workflowStatus || '')), previous?.status || order.status),
       dueDate: previous?.dueDate || order.dueDate,
       customerNote: order.customerNote || previous?.customerNote,
       orderNotes: previous?.orderNotes || order.orderNotes,
@@ -1620,9 +1676,10 @@ const applyOrderDeliver = (db: MockDatabase, orderLookup: string, body: Record<s
 const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
-  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
-  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before stage or assignment updates.');
   const order = getOrderForItem(db, item);
+  const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
+  if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
+  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before stage or assignment updates.');
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before workflow actions.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before starting work.');
 
@@ -1863,9 +1920,10 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
 const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
-  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
-  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before assignment.');
   const order = getOrderForItem(db, item);
+  const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
+  if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
+  if (item.inventoryReviewed !== true) throw createError(config, 409, 'Decide inventory first before assignment.');
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before assignment.');
   if (!shouldKeepAssignmentForStage(item.currentStage)) {
@@ -1890,8 +1948,9 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
 const applyUnassign = (db: MockDatabase, config: AxiosRequestConfig, itemId: string) => {
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
-  if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be unassigned.');
   const order = getOrderForItem(db, item);
+  const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
+  if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Terminal-stage item cannot be unassigned.');
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment changes.');
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before unassigning.');
   item.assignedWorkerId = undefined;
