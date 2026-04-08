@@ -3,6 +3,7 @@ import type { FabricInventory, InventoryMatch, ManufacturingItem, Order, User } 
 export const DEFAULT_MEASUREMENT_IMAGE = 'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?w=1200&q=80';
 
 export const seedUsers: User[] = [
+  { id: 8, phone: '9649939033', email: 'deepanshu280607@gmail.com', role: 'admin', name: 'Deepanshu', employeeId: 'ADM-001' },
   { id: 1, phone: '9876543210', email: 'rajan@indubindu.app', role: 'tailor', name: 'Rajan Kumar', employeeId: 'TLR-001' },
   { id: 2, phone: '4445556666', email: 'anwar@indubindu.app', role: 'cutting', name: 'Anwar Sheikh', employeeId: 'CUT-001' },
   { id: 3, phone: '7778889999', email: 'deepa@indubindu.app', role: 'qc', name: 'Deepa Nair', employeeId: 'QC-001' },
