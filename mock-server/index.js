@@ -18,17 +18,7 @@ app.use(express.json({
 // USERS / WORKERS
 // ============================================================
 
-let users = [
-  { id: 1,  phone: '8791998458', role: 'manager',  name: 'Yash Verma',       employeeId: 'MGR-001' },
-  { id: 2,  phone: '9876543210', role: 'tailor',   name: 'Rajan Kumar',      employeeId: 'TLR-001' },
-  { id: 3,  phone: '9034775740', role: 'admin',    name: 'Diwanshu Yadav',   employeeId: 'ADM-001' },
-  { id: 4,  phone: '4445556666', role: 'cutting',  name: 'Anwar Sheikh',     employeeId: 'CUT-001' },
-  { id: 5,  phone: '7778889999', role: 'qc',       name: 'Deepa Nair',       employeeId: 'QC-001'  },
-  { id: 6,  phone: '1231231234', role: 'packing',  name: 'Suresh Yadav',     employeeId: 'PCK-001' },
-  { id: 7,  phone: '9990001111', role: 'handwork', name: 'Fatima Shaikh',    employeeId: 'HND-001' },
-  { id: 8,  phone: '8881112222', role: 'tailor',   name: 'Mohan Das',        employeeId: 'TLR-002' },
-  { id: 9,  phone: '7772223333', role: 'cutting',  name: 'Ramesh Gupta',     employeeId: 'CUT-002' },
-];
+let users = [];
 
 // ============================================================
 // INVENTORY
@@ -240,6 +230,34 @@ let supabaseClient = null;
 let latestShopifySnapshot = null;
 
 const cloneDeep = (value) => JSON.parse(JSON.stringify(value));
+
+const EMPLOYEE_ID_PREFIX_BY_ROLE = {
+  admin: 'ADM',
+  manager: 'MGR',
+  cutting: 'CUT',
+  tailor: 'TLR',
+  handwork: 'HND',
+  qc: 'QC',
+  packing: 'PCK',
+};
+
+const getEmployeeIdPrefix = (role) => EMPLOYEE_ID_PREFIX_BY_ROLE[String(role || '').trim().toLowerCase()] || 'USR';
+
+const generateEmployeeId = (role, userCollection = users) => {
+  const prefix = getEmployeeIdPrefix(role);
+  const suffixes = userCollection
+    .map((user) => String(user?.employeeId || '').trim().toUpperCase())
+    .filter((employeeId) => employeeId.startsWith(`${prefix}-`))
+    .map((employeeId) => Number.parseInt(employeeId.slice(prefix.length + 1), 10))
+    .filter((value) => Number.isFinite(value) && value > 0);
+
+  const nextNumber = suffixes.length ? Math.max(...suffixes) + 1 : 1;
+  return `${prefix}-${String(nextNumber).padStart(3, '0')}`;
+};
+
+const generateNextUserId = (userCollection = users) => (
+  userCollection.reduce((maxId, user) => Math.max(maxId, Number(user?.id) || 0), 0) + 1
+);
 
 const normalizeUpperToken = (value) => String(value || '').trim().toUpperCase();
 
@@ -1528,7 +1546,15 @@ app.get('/admin/users', (req, res) => {
 });
 
 app.post('/admin/users', (req, res) => {
-  const newUser = { id: users.length + 1, ...req.body };
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const role = String(body.role || '').trim();
+  const employeeId = String(body.employeeId || '').trim() || generateEmployeeId(role, users);
+  const newUser = {
+    id: generateNextUserId(users),
+    ...body,
+    role,
+    employeeId,
+  };
   users.push(newUser);
   res.json(newUser);
 });
@@ -2314,16 +2340,15 @@ const startServer = async () => {
       if (loaded) {
         console.log('[STORE] Loaded factory state from Supabase');
       } else {
-        await persistFactoryStateToSupabase();
-        console.log('[STORE] Seeded factory state to Supabase');
+        console.warn('[SUPABASE] No factory state row found. Start the server after seeding state in Supabase.');
       }
     } catch (error) {
-      console.warn('[SUPABASE] Could not load factory state, using in-memory data:', error.message);
+      console.warn('[SUPABASE] Could not load factory state:', error.message);
     }
 
     console.log('[STORE] Supabase mode enabled');
   } else {
-    console.log('[STORE] Running with in-memory mock data');
+    console.log('[STORE] Running without Supabase factory state');
   }
 
   app.listen(3000, '0.0.0.0', () => console.log('🚀 Factory API on port 3000 (Multi-mode Optimized)'));
