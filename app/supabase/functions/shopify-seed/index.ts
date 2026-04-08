@@ -37,7 +37,7 @@ function jsonResponse(payload: unknown, status = 200) {
 
 const productNames = ['Kurta Set', 'Lounge Shirt', 'Embroidered Blouse', 'Everyday Dress', 'Tailored Pants', 'Wrap Top'];
 const colors = ['Sand', 'Indigo', 'Olive', 'Crimson', 'Graphite', 'Ochre', 'Ivory', 'Teal'];
-const sizes = ['XS', 'S', 'M', 'L', 'XL'];
+const sizes = ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '6XL', '7XL'];
 const firstNames = ['Aarav', 'Ira', 'Kabir', 'Meera', 'Arjun', 'Anika', 'Reyansh', 'Sara'];
 const lastNames = ['Sharma', 'Patel', 'Verma', 'Kapoor', 'Mehta', 'Rao', 'Nair', 'Bose'];
 const streets = ['Palm Avenue', 'Market Road', 'Lake View', 'Cedar Lane', 'Sunset Street'];
@@ -56,6 +56,18 @@ const randint = (min: number, max: number) => Math.floor(Math.random() * (max - 
 const money = (min: number, max: number) => (Math.round((Math.random() * (max - min) + min) * 100) / 100).toFixed(2);
 const slugify = (value: string) => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const pickUniqueSizes = (count: number) => {
+  const pool = [...sizes];
+  const picked: string[] = [];
+
+  while (pool.length && picked.length < count) {
+    const index = randint(0, pool.length - 1);
+    picked.push(pool.splice(index, 1)[0]);
+  }
+
+  return picked.sort((a, b) => sizes.indexOf(a) - sizes.indexOf(b));
+};
 
 type LocalProductSeed = {
   title: string;
@@ -395,7 +407,7 @@ const createProduct = async (batchLabel: string, index: number) => {
   const title = `InduBindu ${batchLabel} ${index + 1} ${name}`;
   const handle = `${slugify(title)}-${randint(1000, 9999)}`;
   const variantCount = randint(1, 3);
-  const variantSizes = sizes.slice(0, variantCount);
+  const variantSizes = pickUniqueSizes(Math.min(variantCount, sizes.length));
   const variants = variantSizes.map((size, variantIndex) => ({
     option1: size,
     price: money(799, 4999),

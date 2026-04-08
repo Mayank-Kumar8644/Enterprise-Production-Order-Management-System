@@ -41,6 +41,8 @@ const ACTIVE_STAGES = new Set([
   'readyForPackaging', 'readyForShipping',
 ]);
 
+const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+
 const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inCutting',
   'inStitching',
@@ -1847,7 +1849,7 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
     const preferredInventory = body.inventoryId
       ? db.inventory.find(entry => entry.id === body.inventoryId)
       : undefined;
-    const fallbackInventory = db.inventory.find(entry => entry.sku === item.sku && entry.size === item.size && entry.quantity > 0);
+    const fallbackInventory = db.inventory.find(entry => entry.sku === item.sku && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size) && entry.quantity > 0);
     const invItem = preferredInventory && Number(preferredInventory.quantity || 0) > 0
       ? preferredInventory
       : fallbackInventory;

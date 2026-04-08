@@ -26,6 +26,8 @@ const PAYMENT_RANK: Record<string, number> = {
   cod: 1,
 };
 
+const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+
 const ROLE_EARNING_RATE: Record<string, number> = {
   cutting: 140,
   tailor: 180,
@@ -618,7 +620,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
         ? state.inventory.find((entry) => entry.id === inventoryId)
         : undefined;
       const fallbackInventory = state.inventory.find(
-        (entry) => entry.sku === item.sku && entry.size === item.size && Number(entry.quantity || 0) > 0
+        (entry) => entry.sku === item.sku && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size) && Number(entry.quantity || 0) > 0
       );
       const inventoryItem = preferredInventory && Number(preferredInventory.quantity || 0) > 0
         ? preferredInventory
