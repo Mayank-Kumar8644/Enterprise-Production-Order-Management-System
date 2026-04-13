@@ -347,6 +347,14 @@ function normalizeImageUrl(value: unknown): string | null {
   return next;
 }
 
+function parseMoneyNumber(value: unknown) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const token = String(value || '').trim();
+  if (!token) return 0;
+  const parsed = Number(token.replace(/[^0-9.-]+/g, ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -416,7 +424,15 @@ function mapShopifyOrder(order: any) {
     cancelledAt: order.cancelledAt || null,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
+    totalPriceSet: order.totalPriceSet || null,
     totalPrice: order.totalPriceSet?.shopMoney || null,
+    orderValue: parseMoneyNumber(order.totalPriceSet?.shopMoney?.amount),
+    metafields: (order.metafields?.nodes || order.metafields || []).map((entry: any) => ({
+      namespace: String(entry?.namespace || '').trim() || undefined,
+      key: String(entry?.key || '').trim(),
+      value: String(entry?.value || '').trim(),
+      type: String(entry?.type || '').trim() || undefined,
+    })).filter((entry: any) => entry.key && entry.value),
     email: order.email || null,
     phone: order.phone || customerPhone || null,
     customer: hasCustomerDetails ? {
@@ -450,6 +466,11 @@ function mapShopifyOrder(order: any) {
       quantity: item.quantity,
       sku: item.sku,
       variantTitle: item.variantTitle,
+      originalUnitPriceSet: item.originalUnitPriceSet || null,
+      discountedUnitPriceSet: item.discountedUnitPriceSet || null,
+      discountedTotalSet: item.discountedTotalSet || null,
+      price: item.originalUnitPriceSet?.shopMoney?.amount || item.discountedUnitPriceSet?.shopMoney?.amount || item.variant?.price || null,
+      currencyCode: item.originalUnitPriceSet?.shopMoney?.currencyCode || item.discountedUnitPriceSet?.shopMoney?.currencyCode || order.totalPriceSet?.shopMoney?.currencyCode || null,
       customAttributes: Array.isArray(item.customAttributes)
         ? item.customAttributes
           .map((attribute: any) => ({
@@ -546,6 +567,14 @@ const ORDERS_QUERY = `#graphql
             currencyCode
           }
         }
+        metafields(first: 30) {
+          nodes {
+            namespace
+            key
+            value
+            type
+          }
+        }
         customer {
           displayName
           firstName
@@ -573,12 +602,30 @@ const ORDERS_QUERY = `#graphql
           zip
           country
         }
-        lineItems(first: 20) {
+        lineItems(first: 250) {
           nodes {
             title
             quantity
             sku
             variantTitle
+            originalUnitPriceSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
+            discountedUnitPriceSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
+            discountedTotalSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
             customAttributes {
               key
               value
@@ -633,12 +680,30 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
             currencyCode
           }
         }
-        lineItems(first: 20) {
+        lineItems(first: 250) {
           nodes {
             title
             quantity
             sku
             variantTitle
+            originalUnitPriceSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
+            discountedUnitPriceSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
+            discountedTotalSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
             customAttributes {
               key
               value

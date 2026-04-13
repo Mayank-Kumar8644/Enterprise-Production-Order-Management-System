@@ -443,6 +443,27 @@ export default function DashboardPage() {
     }, duration);
   }, []);
 
+  const navigateTab = useCallback((tab: ViewTab) => {
+    if (tab === 'fabric') return;
+    setViewTab(tab);
+    const path = tab === 'home' ? '/dashboard' : `/dashboard/${tab}`;
+    router.push(path);
+  }, [router]);
+
+  useEffect(() => {
+    const path = typeof window !== 'undefined' ? window.location.pathname : '/dashboard';
+    const query = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const token = String(query?.get('tab') || '').trim();
+    const fromPath = path.endsWith('/orders') ? 'orders'
+      : path.endsWith('/manufacturing') ? 'manufacturing'
+        : path.endsWith('/inventory') ? 'inventory'
+          : '';
+    const nextTab = token || fromPath;
+    if (nextTab === 'orders' || nextTab === 'manufacturing' || nextTab === 'inventory' || nextTab === 'home') {
+      setViewTab(nextTab as ViewTab);
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
       if (noticeTimerRef.current) {
@@ -573,7 +594,7 @@ export default function DashboardPage() {
   }, [syncingOrders, payload, loadDashboard, stateId, showNotice, summarizeOrderSync]);
 
   useEffect(() => {
-    void loadDashboard(undefined, true);
+    void loadDashboard();
   }, [loadDashboard]);
 
   useEffect(() => {
@@ -2289,11 +2310,11 @@ export default function DashboardPage() {
 
         <section className="shopify-shell">
           <aside className="shopify-sidebar">
-            <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('home')}>Home</button>
-            <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('orders')}>Orders</button>
-            <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('manufacturing')}>Manufacturing</button>
-            <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
-            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => setViewTab('fabric')}>Fabric (Later)</button>
+            <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
+            <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
+            <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+            <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
+            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
           </aside>
 
           <div className="shopify-main">

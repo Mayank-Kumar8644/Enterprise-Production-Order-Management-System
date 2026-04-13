@@ -604,11 +604,12 @@ export default function OrderDetailsPage() {
                     <td>
                       {(() => {
                         const pricing = getItemPricing(item);
+                        const hasPricing = Number(pricing.unitPrice || 0) > 0 || Number(pricing.linePrice || 0) > 0;
                         return (
                           <>
-                            <div>{`Unit: Rs ${Number(pricing.unitPrice || 0).toLocaleString('en-IN')}`}</div>
-                            <div className="field-hint">{`Line: Rs ${Number(pricing.linePrice || 0).toLocaleString('en-IN')}`}</div>
-                            {pricing.fallback ? <div className="field-hint">Estimated from order total</div> : null}
+                            <div>{hasPricing ? `Unit: Rs ${Number(pricing.unitPrice || 0).toLocaleString('en-IN')}` : 'Unit: N/A'}</div>
+                            <div className="field-hint">{hasPricing ? `Line: Rs ${Number(pricing.linePrice || 0).toLocaleString('en-IN')}` : 'Line: N/A'}</div>
+                            {!hasPricing ? <div className="field-hint">Waiting for Shopify refresh</div> : pricing.fallback ? <div className="field-hint">Estimated from order total</div> : null}
                           </>
                         );
                       })()}

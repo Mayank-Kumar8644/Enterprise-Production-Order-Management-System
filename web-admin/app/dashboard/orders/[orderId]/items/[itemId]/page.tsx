@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
+import JsBarcode from 'jsbarcode';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 
@@ -85,6 +86,7 @@ export default function OrderItemDetailsPage() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [order, setOrder] = useState<OrderRow | null>(null);
   const [item, setItem] = useState<ItemRow | null>(null);
+  const barcodeSvgRef = useRef<SVGSVGElement | null>(null);
 
   const goBack = useCallback(() => {
     if (typeof window !== 'undefined' && window.history.length > 1) {
@@ -134,6 +136,23 @@ export default function OrderItemDetailsPage() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!barcodeSvgRef.current || !item?.barcode) return;
+    try {
+      JsBarcode(barcodeSvgRef.current, item.barcode, {
+        format: 'CODE128',
+        displayValue: true,
+        margin: 0,
+        height: 72,
+        fontSize: 12,
+        lineColor: '#5f1f2a',
+        background: 'transparent',
+      });
+    } catch {
+      // Ignore barcode render failures and fall back to text.
+    }
+  }, [item?.barcode]);
+
   const pricing = useMemo(() => {
     if (!item) return { unitPrice: 0, linePrice: 0, fallback: false };
 
@@ -157,31 +176,35 @@ export default function OrderItemDetailsPage() {
       fallback: fallbackUnit > 0,
     };
   }, [item, order?.items, order?.orderValue]);
+  const hasPricing = Number(pricing.unitPrice || 0) > 0 || Number(pricing.linePrice || 0) > 0;
 
   const timelineRows = useMemo(() => {
     if (!item) return [] as Array<{ label: string; at?: string; worker?: string }>;
 
     const rows: Array<{ label: string; at?: string; worker?: string }> = [
-      {
-        label: 'Order Placed',
-        at: order?.createdAt,
-      },
+      { label: 'Created At', at: order?.createdAt || item.createdAt },
     ];
 
-    (item.stageTimeline || []).forEach((entry) => {
+    const stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+    const confirmedEntry = stageTimeline.find((entry) => String(entry.stage || '') === 'confirmed');
+    const hasConfirmed = String(item.currentStage || '') !== 'pendingConfirmation' || !!confirmedEntry;
+
+    if (hasConfirmed) {
+      rows.push({
+        label: 'Confirmed At',
+        at: String(confirmedEntry?.completedAt || confirmedEntry?.startedAt || item.createdAt || order?.createdAt || ''),
+      });
+    }
+
+    stageTimeline
+      .filter((entry) => !['pendingConfirmation', 'confirmed'].includes(String(entry.stage || '')))
+      .forEach((entry) => {
       rows.push({
         label: stageLabel(String(entry.stage || '')),
         at: String(entry.completedAt || entry.startedAt || ''),
         worker: String(entry.workerName || ''),
       });
-    });
-
-    if (!item.stageTimeline?.length && item.currentStage) {
-      rows.push({
-        label: stageLabel(item.currentStage),
-        at: item.createdAt,
       });
-    }
 
     return rows;
   }, [item, order?.createdAt]);
@@ -223,80 +246,92 @@ export default function OrderItemDetailsPage() {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 420px) 1fr', gap: 16 }}>
-            <div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 400px) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
+            <section className="panel" style={{ margin: 0, padding: 12, overflow: 'hidden' }}>
               {item.productImage ? (
                 <Image
                   src={item.productImage}
                   alt={item.productName}
-                  width={420}
+                  width={400}
                   height={520}
                   unoptimized
-                  style={{ width: '100%', height: 'auto', borderRadius: 12, border: '1px solid #e8c8d0', objectFit: 'cover' }}
+                  style={{ width: '100%', height: 'auto', borderRadius: 14, border: '1px solid #e8c8d0', objectFit: 'cover' }}
                 />
               ) : (
                 <div className="field-hint">No image available.</div>
               )}
-            </div>
+            </section>
 
-            <div className="history-grid">
-              <div className="mini-row"><strong>SKU</strong><span>{item.sku}</span></div>
-              <div className="mini-row"><strong>Size</strong><span>{item.size}</span></div>
-              <div className="mini-row"><strong>Quantity</strong><span>{item.quantity}</span></div>
-              <div className="mini-row"><strong>Barcode</strong><span>{item.barcode}</span></div>
-              <div className="mini-row"><strong>Unit Price</strong><span>{`Rs ${Number(pricing.unitPrice || 0).toLocaleString('en-IN')}`}</span></div>
-              <div className="mini-row"><strong>Line Price</strong><span>{`Rs ${Number(pricing.linePrice || 0).toLocaleString('en-IN')}`}</span></div>
-              <div className="mini-row"><strong>QR Generated</strong><span>{item.qrGeneratedAt ? new Date(item.qrGeneratedAt).toLocaleString() : 'No'}</span></div>
-              <div className="mini-row"><strong>Currency</strong><span>{item.currencyCode || 'INR'}</span></div>
+            <div style={{ display: 'grid', gap: 12 }}>
+              <section className="panel" style={{ margin: 0 }}>
+                <div className="history-grid">
+                  <div className="mini-row"><strong>SKU</strong><span>{item.sku}</span></div>
+                  <div className="mini-row"><strong>Size</strong><span>{item.size}</span></div>
+                  <div className="mini-row"><strong>Quantity</strong><span>{item.quantity}</span></div>
+                  <div className="mini-row"><strong>QR Generated</strong><span>{item.qrGeneratedAt ? new Date(item.qrGeneratedAt).toLocaleString() : 'No'}</span></div>
+                  <div className="mini-row"><strong>Unit Price</strong><span>{hasPricing ? `Rs ${Number(pricing.unitPrice || 0).toLocaleString('en-IN')}` : 'N/A'}</span></div>
+                  <div className="mini-row"><strong>Line Price</strong><span>{hasPricing ? `Rs ${Number(pricing.linePrice || 0).toLocaleString('en-IN')}` : 'N/A'}</span></div>
+                </div>
+              </section>
+
+              <section className="panel" style={{ margin: 0 }}>
+                <h3 style={{ marginTop: 0 }}>Barcode</h3>
+                <div className="barcode-row" style={{ alignItems: 'center' }}>
+                  <svg ref={barcodeSvgRef} aria-label={`Barcode for ${item.barcode}`} />
+                  <div className="field-hint" style={{ wordBreak: 'break-all' }}>{item.barcode}</div>
+                </div>
+              </section>
+
+              {!hasPricing ? <p className="field-hint">Pricing will appear after the next successful Shopify refresh.</p> : pricing.fallback ? <p className="field-hint">Price is estimated from order total because Shopify line-level amount was unavailable for this item.</p> : null}
+
+              <section className="panel" style={{ margin: 0 }}>
+                <h3 style={{ marginTop: 0 }}>Timeline</h3>
+                <ol style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 8 }}>
+                  {timelineRows.map((row, index) => (
+                    <li key={`${item.id}-timeline-${index}`}>
+                      <div style={{ display: 'grid', gap: 2 }}>
+                        <strong>{row.label}</strong>
+                        {row.at ? <span className="field-hint">{new Date(row.at).toLocaleString()}</span> : null}
+                        {row.worker ? <span className="field-hint">{row.worker}</span> : null}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </section>
+
+              <section className="panel" style={{ margin: 0 }}>
+                <h3 style={{ marginTop: 0 }}>Item Metafields</h3>
+                {item.metafields?.length ? (
+                  <div className="history-grid">
+                    {item.metafields.map((field, index) => (
+                      <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
+                        <strong>{field.namespace ? `${field.namespace}.` : ''}{field.key}</strong>
+                        <span>{field.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="field-hint">No item metafields available.</p>
+                )}
+              </section>
+
+              <section className="panel" style={{ margin: 0 }}>
+                <h3 style={{ marginTop: 0 }}>Order Metafields</h3>
+                {order.metafields?.length ? (
+                  <div className="history-grid">
+                    {order.metafields.map((field, index) => (
+                      <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
+                        <strong>{field.namespace ? `${field.namespace}.` : ''}{field.key}</strong>
+                        <span>{field.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="field-hint">No order metafields available.</p>
+                )}
+              </section>
             </div>
           </div>
-
-          {pricing.fallback ? <p className="field-hint" style={{ marginTop: 10 }}>Price is estimated from order total because Shopify line-level amount was unavailable for this item.</p> : null}
-
-          <section className="panel" style={{ marginTop: 12 }}>
-            <h3 style={{ marginTop: 0 }}>Timeline</h3>
-            <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {timelineRows.map((row, index) => (
-                <li key={`${item.id}-timeline-${index}`} className="field-hint" style={{ marginBottom: 5 }}>
-                  <strong>{row.label}</strong>
-                  {row.at ? ` • ${new Date(row.at).toLocaleString()}` : ''}
-                  {row.worker ? ` • ${row.worker}` : ''}
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <section className="panel" style={{ marginTop: 12 }}>
-            <h3 style={{ marginTop: 0 }}>Item Metafields</h3>
-            {item.metafields?.length ? (
-              <div className="history-grid">
-                {item.metafields.map((field, index) => (
-                  <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
-                    <strong>{field.namespace ? `${field.namespace}.` : ''}{field.key}</strong>
-                    <span>{field.value}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="field-hint">No item metafields available.</p>
-            )}
-          </section>
-
-          <section className="panel" style={{ marginTop: 12 }}>
-            <h3 style={{ marginTop: 0 }}>Order Metafields</h3>
-            {order.metafields?.length ? (
-              <div className="history-grid">
-                {order.metafields.map((field, index) => (
-                  <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
-                    <strong>{field.namespace ? `${field.namespace}.` : ''}{field.key}</strong>
-                    <span>{field.value}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="field-hint">No order metafields available.</p>
-            )}
-          </section>
         </section>
       )}
     </main>
