@@ -113,7 +113,7 @@ const normalizeOrderStatus = (value: unknown): OrderStatus => {
     'delivered',
     'cancelled'
   ];
-  return allowed.includes(token as OrderStatus) ? (token as OrderStatus) : 'confirmed';
+  return allowed.includes(token as OrderStatus) ? (token as OrderStatus) : 'pendingConfirmation';
 };
 
 const normalizeStage = (value: unknown): WorkflowStage => {
@@ -140,7 +140,7 @@ const normalizeStage = (value: unknown): WorkflowStage => {
     'cancelled'
   ];
 
-  return allowed.includes(token as WorkflowStage) ? (token as WorkflowStage) : 'confirmed';
+  return allowed.includes(token as WorkflowStage) ? (token as WorkflowStage) : 'pendingConfirmation';
 };
 
 const MANUFACTURING_QUEUE_STAGES = new Set<WorkflowStage>([
@@ -624,10 +624,10 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
     .replace(/\s+/g, '_');
 
   if (normalized === 'fulfilled') return 'shipped';
-  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'confirmed';
+  if (normalized === 'partially_fulfilled' || normalized === 'partial') return 'pendingConfirmation';
   if (normalized === 'delivered') return 'delivered';
   if (['cancelled', 'returned', 'return_to_sender', 'rto', 'failure'].includes(normalized)) return 'cancelled';
-  return 'confirmed';
+  return 'pendingConfirmation';
 };
 
 const isTerminalOrderStatus = (status: unknown) => {
@@ -735,7 +735,7 @@ export const buildShopifyPreviewState = (
           status === 'shipped' ? 'shipped'
             : status === 'delivered' ? 'delivered'
               : status === 'cancelled' ? 'cancelled'
-                : 'confirmed';
+                : 'pendingConfirmation';
               const pieceKey = buildItemPieceKey(
                 orderId,
                 String(lineItem?.sku || `${orderId}-${lineIndex + 1}`),
@@ -780,7 +780,7 @@ export const buildShopifyPreviewState = (
           priority: previousItem?.priority || 'medium',
           stageTimeline: Array.isArray(previousItem?.stageTimeline) && previousItem.stageTimeline.length
             ? previousItem.stageTimeline
-            : [{ stage: currentStage, startedAt: currentStage === 'confirmed' ? createdAtIso : new Date().toISOString() }],
+            : [{ stage: currentStage, startedAt: currentStage === 'pendingConfirmation' ? createdAtIso : new Date().toISOString() }],
           qcDecision: previousItem?.qcDecision,
           assignedWorkerId: previousItem?.assignedWorkerId,
           assignedWorkerName: previousItem?.assignedWorkerName,

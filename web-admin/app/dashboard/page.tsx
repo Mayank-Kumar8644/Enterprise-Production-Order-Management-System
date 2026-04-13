@@ -2319,7 +2319,21 @@ export default function DashboardPage() {
                             <td>
                               <div className="phone-cell">
                                 <span>{order.phone || 'N/A'}</span>
-                                {order.phone ? <a className="ghost-btn inline-call-btn" href={`tel:${order.phone}`}>Call</a> : null}
+                                {order.phone ? (
+                                  <button
+                                    className="ghost-btn inline-call-btn"
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(String(order.phone || ''));
+                                        showNotice('success', 'Phone number copied.');
+                                      } catch {
+                                        showNotice('error', 'Could not copy phone number.', { durationMs: 3500 });
+                                      }
+                                    }}
+                                  >
+                                    Copy
+                                  </button>
+                                ) : null}
                               </div>
                             </td>
                             <td>{order.items.length}</td>

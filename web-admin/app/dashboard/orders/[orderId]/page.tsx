@@ -2,19 +2,25 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
 
 type ItemRow = {
   id: string;
+  orderId: string;
   productName: string;
   sku: string;
   size: string;
   quantity: number;
   barcode: string;
   currentStage: string;
+  workflowStatus?: string;
+  inventoryUsed?: boolean;
+  inventoryQuantityUsed?: number;
   inventoryStatus?: 'pending' | 'in_stock' | 'out_of_stock';
   qrGeneratedAt?: string;
+  qrGeneratedBy?: number;
   itemNotes?: string;
   adminNote?: string;
   customerNote?: string;
@@ -37,7 +43,17 @@ type OrderRow = {
   adminNote?: string;
   dueDate: string;
   createdAt?: string;
+  shippingMethod?: string;
+  awbNumber?: string;
   items: ItemRow[];
+};
+
+type ReadyInventoryRow = {
+  id: string;
+  sku: string;
+  size: string;
+  quantity: number;
+  source: string;
 };
 
 type SessionUser = {
@@ -49,7 +65,30 @@ type SessionUser = {
 
 type DashboardPayload = {
   allOrders: OrderRow[];
+  readyInventory: ReadyInventoryRow[];
 };
+
+const stageOptions = [
+  'pendingConfirmation',
+  'confirmed',
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForRework',
+  'inRework',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+  'shipped',
+  'delivered',
+  'cancelled',
+] as const;
+
+const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
 
 export default function OrderDetailsPage() {
   const router = useRouter();
@@ -60,13 +99,32 @@ export default function OrderDetailsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [order, setOrder] = useState<OrderRow | null>(null);
+  const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>([]);
+  const [orderDraft, setOrderDraft] = useState({
+    address: '',
+    phone: '',
+    pincode: '',
+    shippingMethod: '',
+    awbNumber: '',
+    orderNotes: '',
+  });
+  const [itemStageDraft, setItemStageDraft] = useState<Record<string, string>>({});
+  const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
+  const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
+
+  const setInfo = useCallback((message: string) => {
+    setNotice(message);
+    setTimeout(() => setNotice(null), 2400);
+  }, []);
 
   const loadOrder = useCallback(async () => {
     if (!orderId) return;
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
       const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', stateId);
       setUser(auth.user);
@@ -77,6 +135,18 @@ export default function OrderDetailsPage() {
         setOrder(null);
       } else {
         setOrder(found);
+        setReadyInventory(payload.readyInventory || []);
+        setOrderDraft({
+          address: found.address || '',
+          phone: found.phone || '',
+          pincode: found.pincode || '',
+          shippingMethod: found.shippingMethod || '',
+          awbNumber: found.awbNumber || '',
+          orderNotes: found.orderNotes || found.adminNote || '',
+        });
+        setItemStageDraft(Object.fromEntries(found.items.map((item) => [item.id, item.currentStage || item.workflowStatus || 'confirmed'])));
+        setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
+        setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
       }
     } catch (err) {
       setError((err as Error).message || 'Unable to load order details.');
@@ -92,6 +162,20 @@ export default function OrderDetailsPage() {
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
 
+  const copyPhone = useCallback(async () => {
+    const phone = String(orderDraft.phone || order?.phone || '').trim();
+    if (!phone) {
+      setInfo('Phone number not available.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(phone);
+      setInfo('Phone number copied.');
+    } catch {
+      setError('Could not copy phone number.');
+    }
+  }, [orderDraft.phone, order?.phone, setInfo]);
+
   const confirmOrder = useCallback(async () => {
     if (!order) return;
     setSaving(true);
@@ -105,6 +189,176 @@ export default function OrderDetailsPage() {
       setSaving(false);
     }
   }, [order, stateId, loadOrder]);
+
+  const saveOrderDetails = useCallback(async () => {
+    if (!order) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/orders/${order.id}`, {
+        action: 'update',
+        address: orderDraft.address,
+        phone: orderDraft.phone,
+        pincode: orderDraft.pincode,
+        shippingMethod: orderDraft.shippingMethod,
+        awbNumber: orderDraft.awbNumber,
+        orderNotes: orderDraft.orderNotes,
+      }, stateId);
+      await loadOrder();
+      setInfo('Order details saved.');
+    } catch (err) {
+      setError((err as Error).message || 'Unable to save order details.');
+    } finally {
+      setSaving(false);
+    }
+  }, [order, orderDraft, stateId, loadOrder, setInfo]);
+
+  const saveItemChanges = useCallback(async (item: ItemRow) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const batch: Record<string, unknown> = {};
+      const nextStage = String(itemStageDraft[item.id] || '').trim();
+      const nextSize = String(itemSizeDraft[item.id] || '').trim();
+      const nextNotes = String(itemNoteDraft[item.id] || '').trim();
+
+      if (nextStage && nextStage !== String(item.currentStage || item.workflowStatus || '')) {
+        batch.nextStage = nextStage;
+      }
+      if (nextSize && nextSize !== String(item.size || '')) {
+        batch.size = nextSize;
+      }
+      if (nextNotes !== String(item.itemNotes || item.adminNote || '')) {
+        batch.itemNotes = nextNotes;
+      }
+
+      if (!Object.keys(batch).length) {
+        setInfo('No item changes to save.');
+        return;
+      }
+
+      await apiPatch(`/api/items/${item.id}`, { batch }, stateId);
+      await loadOrder();
+      setInfo('Item updated.');
+    } catch (err) {
+      setError((err as Error).message || 'Unable to update item.');
+    } finally {
+      setSaving(false);
+    }
+  }, [itemStageDraft, itemSizeDraft, itemNoteDraft, stateId, loadOrder, setInfo]);
+
+  const generateQr = useCallback(async (item: ItemRow) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'generate-qr',
+        workerId: user?.id,
+      }, stateId);
+      await loadOrder();
+      setInfo('QR generated for item.');
+    } catch (err) {
+      setError((err as Error).message || 'Unable to generate QR.');
+    } finally {
+      setSaving(false);
+    }
+  }, [user?.id, stateId, loadOrder, setInfo]);
+
+  const decideInventory = useCallback(async (item: ItemRow, useInventory: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      let inventoryId: string | undefined;
+      let inventoryQuantityUsed: number | undefined;
+
+      if (useInventory) {
+        const candidate = readyInventory.find((entry) => {
+          return entry.sku === item.sku
+            && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size)
+            && Number(entry.quantity || 0) > 0;
+        });
+
+        if (!candidate) {
+          throw new Error('No matching ready inventory found for this SKU/size.');
+        }
+
+        const maxQty = Math.min(Math.max(1, Number(item.quantity || 1)), Math.max(0, Number(candidate.quantity || 0)));
+        if (maxQty <= 0) {
+          throw new Error('Selected inventory row has no available quantity.');
+        }
+
+        const raw = window.prompt(`Enter inventory quantity (max ${maxQty})`, String(maxQty));
+        if (raw === null) return;
+        const parsed = Math.floor(Number(raw));
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          throw new Error('Please enter a valid quantity.');
+        }
+
+        inventoryId = candidate.id;
+        inventoryQuantityUsed = Math.min(parsed, maxQty);
+      }
+
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'inventory-decision',
+        useInventory,
+        inventoryId,
+        inventoryQuantityUsed,
+      }, stateId);
+      await loadOrder();
+      setInfo('Inventory decision saved.');
+    } catch (err) {
+      setError((err as Error).message || 'Unable to apply inventory decision.');
+    } finally {
+      setSaving(false);
+    }
+  }, [readyInventory, stateId, loadOrder, setInfo]);
+
+  const runQc = useCallback(async (item: ItemRow, approved: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const rejectionReason = approved
+        ? undefined
+        : window.prompt('Enter QC rejection reason', 'Quality issue') || 'QC rejection';
+
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'qc',
+        approved,
+        rejectionReason,
+        inspectorId: user?.id,
+      }, stateId);
+      await loadOrder();
+      setInfo(approved ? 'QC approved.' : 'QC rejected.');
+    } catch (err) {
+      setError((err as Error).message || 'QC update failed.');
+    } finally {
+      setSaving(false);
+    }
+  }, [user?.id, stateId, loadOrder, setInfo]);
+
+  const advanceItem = useCallback(async (item: ItemRow) => {
+    const current = String(item.currentStage || item.workflowStatus || '');
+    let nextStage = 'readyForPackaging';
+    if (current === 'readyForPackaging') nextStage = 'inPackaging';
+    else if (current === 'inPackaging') nextStage = 'readyForShipping';
+    else if (current === 'readyForShipping') nextStage = 'shipped';
+    else if (current === 'shipped') nextStage = 'delivered';
+
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/items/${item.id}`, {
+        action: 'transition',
+        nextStage,
+      }, stateId);
+      await loadOrder();
+      setInfo('Item advanced successfully.');
+    } catch (err) {
+      setError((err as Error).message || 'Unable to advance item stage.');
+    } finally {
+      setSaving(false);
+    }
+  }, [stateId, loadOrder, setInfo]);
 
   if (loading) {
     return (
@@ -129,6 +383,7 @@ export default function OrderDetailsPage() {
       </header>
 
       {error ? <p className="error-banner">{error}</p> : null}
+      {notice ? <p className="field-hint">{notice}</p> : null}
 
       {!order ? null : (
         <section className="panel shopify-orders-panel">
@@ -140,20 +395,54 @@ export default function OrderDetailsPage() {
             <div className="action-row">
               <span className={`status-pill status-${order.status}`}>{order.status}</span>
               <span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span>
+              <button className="ghost-btn" onClick={() => void copyPhone()} disabled={saving}>Copy Phone</button>
               {canConfirm ? (
                 <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving}>Confirm Order</button>
               ) : null}
             </div>
           </div>
 
-          <div className="history-grid">
-            <div className="mini-row"><strong>Customer</strong><span>{order.customer}</span></div>
-            <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
-            <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
-            <div className="mini-row"><strong>Order Value</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
-            <div className="mini-row history-products"><strong>Address</strong><span>{order.address || 'N/A'}</span></div>
-            <div className="mini-row"><strong>Pincode</strong><span>{order.pincode || 'N/A'}</span></div>
-            <div className="mini-row history-products"><strong>Customer Note</strong><span>{order.customerNote || order.orderNotes || 'No note'}</span></div>
+          <div className="form-grid">
+            <label>
+              Customer
+              <input value={order.customer || ''} disabled />
+            </label>
+            <label>
+              Phone
+              <input value={orderDraft.phone} onChange={(event) => setOrderDraft((prev) => ({ ...prev, phone: event.target.value }))} />
+            </label>
+            <label>
+              Email
+              <input value={order.customerEmail || ''} disabled />
+            </label>
+            <label>
+              Order Value
+              <input value={`Rs ${order.orderValue.toLocaleString('en-IN')}`} disabled />
+            </label>
+            <label>
+              Address
+              <textarea value={orderDraft.address} onChange={(event) => setOrderDraft((prev) => ({ ...prev, address: event.target.value }))} rows={2} />
+            </label>
+            <label>
+              Pincode
+              <input value={orderDraft.pincode} onChange={(event) => setOrderDraft((prev) => ({ ...prev, pincode: event.target.value }))} />
+            </label>
+            <label>
+              Shipping Method
+              <input value={orderDraft.shippingMethod} onChange={(event) => setOrderDraft((prev) => ({ ...prev, shippingMethod: event.target.value }))} />
+            </label>
+            <label>
+              AWB Number
+              <input value={orderDraft.awbNumber} onChange={(event) => setOrderDraft((prev) => ({ ...prev, awbNumber: event.target.value }))} />
+            </label>
+            <label>
+              Order Note
+              <textarea value={orderDraft.orderNotes} onChange={(event) => setOrderDraft((prev) => ({ ...prev, orderNotes: event.target.value }))} rows={2} />
+            </label>
+          </div>
+
+          <div className="action-row" style={{ marginTop: 10, marginBottom: 10 }}>
+            <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
           </div>
 
           <div className="shopify-table-wrap">
@@ -167,23 +456,87 @@ export default function OrderDetailsPage() {
                   <th>QR</th>
                   <th>Inventory</th>
                   <th>Stage</th>
+                  <th>Notes</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {order.items.map((item) => (
                   <tr key={item.id}>
                     <td>
-                      <div><strong>{item.productName}</strong></div>
+                      {item.productImage ? (
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                          <Image
+                            src={item.productImage}
+                            alt={item.productName}
+                            width={56}
+                            height={56}
+                            unoptimized
+                            style={{ borderRadius: 8, border: '1px solid #eed2d8', objectFit: 'cover' }}
+                          />
+                          <div><strong>{item.productName}</strong></div>
+                        </div>
+                      ) : (
+                        <div><strong>{item.productName}</strong></div>
+                      )}
                       {item.customerNote || item.adminNote || item.itemNotes ? (
                         <div className="field-hint">{item.customerNote || item.adminNote || item.itemNotes}</div>
                       ) : null}
                     </td>
-                    <td>{item.sku} • {item.size}</td>
+                    <td>
+                      <div>{item.sku}</div>
+                      <input
+                        value={itemSizeDraft[item.id] || item.size}
+                        onChange={(event) => setItemSizeDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                        style={{ marginTop: 6 }}
+                      />
+                    </td>
                     <td>{item.quantity}</td>
                     <td>{item.barcode}</td>
                     <td>{item.qrGeneratedAt ? new Date(item.qrGeneratedAt).toLocaleString() : 'Not generated'}</td>
                     <td><span className={`status-pill status-${item.inventoryStatus || 'pending'}`}>{item.inventoryStatus || 'pending'}</span></td>
-                    <td><span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span></td>
+                    <td>
+                      <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
+                      <select
+                        value={itemStageDraft[item.id] || item.currentStage}
+                        onChange={(event) => setItemStageDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                        style={{ marginTop: 6 }}
+                      >
+                        {stageOptions.map((stage) => (
+                          <option key={stage} value={stage}>{stage}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      <textarea
+                        value={itemNoteDraft[item.id] || ''}
+                        rows={2}
+                        onChange={(event) => setItemNoteDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                      />
+                    </td>
+                    <td>
+                      <div className="action-row" style={{ display: 'grid', gap: 6 }}>
+                        <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={saving}>Save Item</button>
+                        {!item.qrGeneratedAt ? (
+                          <button className="ghost-btn" onClick={() => void generateQr(item)} disabled={saving}>Generate QR</button>
+                        ) : null}
+                        {item.qrGeneratedAt && (item.inventoryStatus || 'pending') === 'pending' ? (
+                          <>
+                            <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving}>In Inventory</button>
+                            <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving}>Not In Inventory</button>
+                          </>
+                        ) : null}
+                        {item.currentStage === 'readyForQc' ? (
+                          <>
+                            <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving}>QC Approve</button>
+                            <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving}>QC Reject</button>
+                          </>
+                        ) : null}
+                        {['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped'].includes(item.currentStage) ? (
+                          <button className="ghost-btn" onClick={() => void advanceItem(item)} disabled={saving}>Advance</button>
+                        ) : null}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
