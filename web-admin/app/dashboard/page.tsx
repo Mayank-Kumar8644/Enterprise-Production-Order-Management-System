@@ -50,6 +50,7 @@ type ItemRow = {
   quantity: number;
   barcode: string;
   currentStage: string;
+  workflowStatus?: string;
   assignedWorkerId?: number;
   assignedWorkerName?: string;
   itemNotes?: string;
@@ -57,6 +58,10 @@ type ItemRow = {
   inventoryUsed?: boolean;
   inventoryQuantityUsed?: number;
   inventorySource?: string;
+  inventoryStatus?: 'pending' | 'in_stock' | 'out_of_stock';
+  qrGeneratedAt?: string;
+  qrGeneratedBy?: number;
+  createdAt?: string;
   qcDecision?: QcDecision;
   stageTimeline?: StageTimelineEntry[];
 };
@@ -122,7 +127,22 @@ type CustomerHistory = {
   previousProducts: string[];
 };
 
-type ViewTab = 'workbench' | 'review' | 'inventory' | 'manage' | 'team' | 'reports' | 'codes';
+type ViewTab =
+  | 'home'
+  | 'orders'
+  | 'manufacturing'
+  | 'inventory'
+  | 'fabric'
+  | 'workbench'
+  | 'review'
+  | 'manage'
+  | 'team'
+  | 'reports'
+  | 'codes';
+
+type OrdersTab = 'all' | 'cod' | 'prepaid';
+
+type ManufacturingTab = 'pending' | 'qr' | 'master-cutter' | 'tailor' | 'qc' | 'ready';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -299,7 +319,11 @@ export default function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [stateId] = useState<WebStateId>('shopify-cache');
-  const [viewTab, setViewTab] = useState<ViewTab>('workbench');
+  const [viewTab, setViewTab] = useState<ViewTab>('home');
+  const [ordersTab, setOrdersTab] = useState<OrdersTab>('all');
+  const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('pending');
+  const [selectedOrderRows, setSelectedOrderRows] = useState<Record<string, boolean>>({});
+  const [selectedPendingItems, setSelectedPendingItems] = useState<Record<string, boolean>>({});
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
   const [reviewSearch, setReviewSearch] = useState('');
   const [reviewPage, setReviewPage] = useState(1);
@@ -1913,6 +1937,241 @@ export default function DashboardPage() {
     }
   };
 
+  const openOrderDetails = useCallback((orderId: string) => {
+    router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
+  }, [router]);
+
+  const newestOrders = useMemo(() => {
+    if (!payload) return [] as OrderRow[];
+    return [...payload.allOrders].sort((a, b) => {
+      const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.dueDate || '')) || 0;
+      const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.dueDate || '')) || 0;
+      if (aTime !== bTime) return bTime - aTime;
+      return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''));
+    });
+  }, [payload]);
+
+  const filteredOrders = useMemo(() => {
+    const token = search.trim().toLowerCase();
+    return newestOrders
+      .filter((order) => {
+        if (ordersTab === 'cod') return order.paymentType === 'cod' && order.status === 'pendingConfirmation';
+        if (ordersTab === 'prepaid') return order.paymentType === 'prepaid' && order.status === 'pendingConfirmation';
+        return true;
+      })
+      .filter((order) => {
+        if (!token) return true;
+        const haystack = [
+          order.orderNumber,
+          order.customer,
+          order.phone,
+          order.customerEmail,
+          order.status,
+          ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
+        ].join(' ').toLowerCase();
+        return haystack.includes(token);
+      });
+  }, [newestOrders, ordersTab, search]);
+
+  const filteredOrderPageCount = useMemo(() => Math.max(1, Math.ceil(filteredOrders.length / WORKBENCH_ORDER_PAGE_SIZE)), [filteredOrders.length]);
+
+  const pagedOrders = useMemo(() => {
+    const safePage = Math.min(orderPage, filteredOrderPageCount);
+    const offset = (safePage - 1) * WORKBENCH_ORDER_PAGE_SIZE;
+    return filteredOrders.slice(offset, offset + WORKBENCH_ORDER_PAGE_SIZE);
+  }, [filteredOrders, orderPage, filteredOrderPageCount]);
+
+  useEffect(() => {
+    setOrderPage((prev) => Math.min(prev, filteredOrderPageCount));
+  }, [filteredOrderPageCount]);
+
+  useEffect(() => {
+    setOrderPage(1);
+  }, [ordersTab, search]);
+
+  useEffect(() => {
+    setSelectedOrderRows((prev) => {
+      const next: Record<string, boolean> = {};
+      filteredOrders.forEach((order) => {
+        if (prev[order.id]) next[order.id] = true;
+      });
+      return next;
+    });
+  }, [filteredOrders]);
+
+  const selectedPendingOrderIds = useMemo(() => {
+    return filteredOrders
+      .filter((order) => selectedOrderRows[order.id] && order.status === 'pendingConfirmation')
+      .map((order) => order.id);
+  }, [filteredOrders, selectedOrderRows]);
+
+  const toggleAllOrderRows = useCallback(() => {
+    const selectableRows = filteredOrders.filter((order) => order.status === 'pendingConfirmation');
+    if (!selectableRows.length) {
+      showNotice('info', 'No pending rows to select in this tab.');
+      return;
+    }
+    const allSelected = selectableRows.every((order) => selectedOrderRows[order.id]);
+    const next: Record<string, boolean> = {};
+    if (!allSelected) {
+      selectableRows.forEach((order) => {
+        next[order.id] = true;
+      });
+    }
+    setSelectedOrderRows(next);
+  }, [filteredOrders, selectedOrderRows, showNotice]);
+
+  const confirmSelectedOrders = useCallback(async () => {
+    if (!selectedPendingOrderIds.length) {
+      showNotice('info', 'Select at least one pending order first.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      for (const orderId of selectedPendingOrderIds) {
+        await apiPatch(`/api/orders/${orderId}`, { action: 'confirm' }, stateId);
+      }
+      setSelectedOrderRows({});
+      await loadDashboard(stateId, false, true);
+      setViewTab('manufacturing');
+      setManufacturingTab('pending');
+      showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
+    } catch (err) {
+      const message = (err as Error).message || 'Bulk confirmation failed.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [selectedPendingOrderIds, showNotice, stateId, loadDashboard]);
+
+  const manufacturingItems = useMemo(() => {
+    if (!payload) return [] as Array<ItemRow & { order: OrderRow }>;
+    return payload.allOrders.flatMap((order) => order.items.map((item) => ({ ...item, order })));
+  }, [payload]);
+
+  const manufacturingRows = useMemo(() => {
+    const rows = manufacturingItems.filter((entry) => {
+      const stage = String(entry.currentStage || entry.workflowStatus || '');
+      if (manufacturingTab === 'pending') return entry.order.status === 'confirmed' && !entry.qrGeneratedAt;
+      if (manufacturingTab === 'qr') return !!entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') === 'pending';
+      if (manufacturingTab === 'master-cutter') return (entry.inventoryStatus === 'out_of_stock') && ['readyForCutting', 'inCutting'].includes(stage);
+      if (manufacturingTab === 'tailor') {
+        return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
+      }
+      if (manufacturingTab === 'qc') return stage === 'readyForQc';
+      return ['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped', 'delivered'].includes(stage);
+    });
+
+    return rows.sort((a, b) => {
+      const aTime = Date.parse(String(a.order.createdAt || '')) || Date.parse(String(a.createdAt || '')) || 0;
+      const bTime = Date.parse(String(b.order.createdAt || '')) || Date.parse(String(b.createdAt || '')) || 0;
+      if (aTime !== bTime) return bTime - aTime;
+      return String(b.order.orderNumber || '').localeCompare(String(a.order.orderNumber || ''));
+    });
+  }, [manufacturingItems, manufacturingTab]);
+
+  useEffect(() => {
+    setSelectedPendingItems((prev) => {
+      const next: Record<string, boolean> = {};
+      manufacturingRows.forEach((entry) => {
+        if (prev[entry.id]) next[entry.id] = true;
+      });
+      return next;
+    });
+  }, [manufacturingRows]);
+
+  const selectedPendingItemIds = useMemo(() => {
+    if (manufacturingTab !== 'pending') return [] as string[];
+    return manufacturingRows.filter((entry) => selectedPendingItems[entry.id]).map((entry) => entry.id);
+  }, [manufacturingRows, selectedPendingItems, manufacturingTab]);
+
+  const toggleAllPendingItems = useCallback(() => {
+    if (manufacturingTab !== 'pending') return;
+    if (!manufacturingRows.length) {
+      showNotice('info', 'No pending items available.');
+      return;
+    }
+    const allSelected = manufacturingRows.every((entry) => selectedPendingItems[entry.id]);
+    const next: Record<string, boolean> = {};
+    if (!allSelected) {
+      manufacturingRows.forEach((entry) => {
+        next[entry.id] = true;
+      });
+    }
+    setSelectedPendingItems(next);
+  }, [manufacturingRows, manufacturingTab, selectedPendingItems, showNotice]);
+
+  const generateQrForSelected = useCallback(async () => {
+    if (!selectedPendingItemIds.length) {
+      showNotice('info', 'Select pending items first.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      for (const itemId of selectedPendingItemIds) {
+        await apiPatch(`/api/items/${itemId}`, {
+          action: 'generate-qr',
+          workerId: currentUser?.id,
+        }, stateId);
+      }
+      setSelectedPendingItems({});
+      await loadDashboard(stateId, false, true);
+      setManufacturingTab('qr');
+      showNotice('success', `Generated QR/barcode for ${selectedPendingItemIds.length} item(s).`);
+    } catch (err) {
+      const message = (err as Error).message || 'QR generation failed.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [selectedPendingItemIds, showNotice, currentUser?.id, stateId, loadDashboard]);
+
+  const transitionManufacturingItem = useCallback(async (itemId: string, nextStage: string) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch(`/api/items/${itemId}`, {
+        action: 'transition',
+        nextStage,
+      }, stateId);
+      await loadDashboard(stateId, false, true);
+      showNotice('success', 'Item stage updated.');
+    } catch (err) {
+      const message = (err as Error).message || 'Could not update stage.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [stateId, loadDashboard, showNotice]);
+
+  const adjustInventoryQuantity = useCallback(async (inventoryId: string, delta: number) => {
+    if (!delta) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch('/api/inventory', {
+        action: 'adjust',
+        inventoryId,
+        delta,
+      }, stateId);
+      await loadDashboard(stateId, false, true);
+      showNotice('success', 'Inventory adjusted successfully.');
+    } catch (err) {
+      const message = (err as Error).message || 'Inventory update failed.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [stateId, loadDashboard, showNotice]);
+
   if (loading) {
     return (
       <main className="page-shell loading-shell">
@@ -1927,6 +2186,327 @@ export default function DashboardPage() {
       <main className="page-shell loading-shell">
         <BrandMotion />
         <p className="error-banner">Could not load dashboard state.</p>
+      </main>
+    );
+  }
+
+  const useFinalLayout = true;
+  if (useFinalLayout) {
+    return (
+      <main className="page-shell">
+        <header className="page-header">
+          <BrandMotion />
+          <div className="header-actions">
+            <div className="user-chip">
+              <strong>{currentUser?.name || 'User'}</strong>
+              <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
+            </div>
+            <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
+            <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
+          </div>
+        </header>
+
+        {error ? <p className="error-banner">{error}</p> : null}
+
+        {floatingNotice ? (
+          <div className={`floating-notice notice-${floatingNotice.type}`}>
+            {syncingOrders && floatingNotice.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
+            <span>{floatingNotice.message}</span>
+          </div>
+        ) : null}
+
+        <section className="shopify-shell">
+          <aside className="shopify-sidebar">
+            <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('home')}>Home</button>
+            <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('orders')}>Orders</button>
+            <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('manufacturing')}>Manufacturing</button>
+            <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
+            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => setViewTab('fabric')}>Fabric (Later)</button>
+          </aside>
+
+          <div className="shopify-main">
+            {viewTab === 'home' ? (
+              <section className="shopify-section-stack">
+                <section className="stats-grid">
+                  <StatCard label="Total Orders" value={payload.stats.totalOrders} tone="accent" />
+                  <StatCard label="COD Pending" value={payload.stats.codPending} />
+                  <StatCard label="Prepaid Pending" value={payload.stats.prepaidPending} />
+                  <StatCard label="In Manufacturing" value={payload.stats.inManufacturing} />
+                  <StatCard label="Ready to Ship" value={payload.stats.readyToShip} />
+                  <StatCard label="Low Fabric Alerts" value={payload.stats.lowFabricAlerts} />
+                </section>
+                <section className="reports-layout">
+                  <article className="panel reports-panel">
+                    <h3>Overview</h3>
+                    <div className="stack-list">
+                      <div className="mini-row"><strong>Orders This Week</strong><span>{analytics?.weekOrders ?? 0}</span></div>
+                      <div className="mini-row"><strong>Avg Orders / Day</strong><span>{analytics?.avgPerDay ?? 0}</span></div>
+                      <div className="mini-row"><strong>QC Rejection Rate</strong><span>{analytics?.qcRejectionRate ?? 0}%</span></div>
+                      <div className="mini-row"><strong>Delayed Orders</strong><span>{payload.stats.delayedOrders}</span></div>
+                    </div>
+                  </article>
+                  <article className="panel reports-panel">
+                    <h3>Reports & Demand</h3>
+                    <div className="stack-list">
+                      <div className="mini-row"><strong>Fast Moving</strong><span>{analytics?.fastMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span></div>
+                      <div className="mini-row"><strong>Slow Moving</strong><span>{analytics?.slowMoving.map((entry) => `${entry.name} (${entry.count})`).join(', ') || 'No data'}</span></div>
+                      <div className="mini-row"><strong>Delivered</strong><span>{payload.stats.delivered}</span></div>
+                      <div className="mini-row"><strong>Cancelled</strong><span>{payload.stats.cancelled}</span></div>
+                    </div>
+                  </article>
+                </section>
+              </section>
+            ) : null}
+
+            {viewTab === 'orders' ? (
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Orders</h3>
+                  <div className="action-row">
+                    <button className={ordersTab === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setOrdersTab('all')}>All</button>
+                    <button className={ordersTab === 'cod' ? 'tab-btn active' : 'tab-btn'} onClick={() => setOrdersTab('cod')}>COD</button>
+                    <button className={ordersTab === 'prepaid' ? 'tab-btn active' : 'tab-btn'} onClick={() => setOrdersTab('prepaid')}>Prepaid</button>
+                    {ordersTab !== 'all' ? (
+                      <button className="solid-btn" onClick={() => void confirmSelectedOrders()} disabled={saving || !selectedPendingOrderIds.length}>Confirm Selected ({selectedPendingOrderIds.length})</button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="control-row">
+                  <input
+                    className="search-input"
+                    placeholder="Search order, customer, phone, SKU"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                  />
+                  <button className="ghost-btn" onClick={toggleAllOrderRows} disabled={ordersTab === 'all'}>
+                    Toggle Pending Selection
+                  </button>
+                </div>
+
+                <div className="shopify-table-wrap">
+                  <table className="shopify-table">
+                    <thead>
+                      <tr>
+                        <th />
+                        <th>Order</th>
+                        <th>Customer</th>
+                        <th>Phone</th>
+                        <th>Items</th>
+                        <th>Total</th>
+                        <th>Payment</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagedOrders.map((order) => {
+                        const canConfirm = ordersTab !== 'all' && order.status === 'pendingConfirmation';
+                        return (
+                          <tr key={order.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={!!selectedOrderRows[order.id]}
+                                onChange={(event) => setSelectedOrderRows((prev) => ({ ...prev, [order.id]: event.target.checked }))}
+                                disabled={!canConfirm}
+                              />
+                            </td>
+                            <td>
+                              <button className="link-btn" onClick={() => openOrderDetails(order.id)}>{order.orderNumber}</button>
+                            </td>
+                            <td>{order.customer}</td>
+                            <td>
+                              <div className="phone-cell">
+                                <span>{order.phone || 'N/A'}</span>
+                                {order.phone ? <a className="ghost-btn inline-call-btn" href={`tel:${order.phone}`}>Call</a> : null}
+                              </div>
+                            </td>
+                            <td>{order.items.length}</td>
+                            <td><strong>Rs {order.orderValue.toLocaleString('en-IN')}</strong></td>
+                            <td><span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span></td>
+                            <td><span className={`status-pill status-${order.status}`}>{order.status}</span></td>
+                            <td>
+                              {canConfirm ? (
+                                <button className="solid-btn" onClick={() => void runOrderAction(order.id, 'confirm')} disabled={saving}>Confirm Order</button>
+                              ) : (
+                                <button className="ghost-btn" onClick={() => openOrderDetails(order.id)}>View</button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  {!pagedOrders.length ? <p className="empty-text">No orders found in this tab.</p> : null}
+                </div>
+
+                {filteredOrders.length > WORKBENCH_ORDER_PAGE_SIZE ? (
+                  <div className="pager-row">
+                    <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.max(1, prev - 1))} disabled={orderPage <= 1}>Previous</button>
+                    <span>Page {Math.min(orderPage, filteredOrderPageCount)} / {filteredOrderPageCount}</span>
+                    <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.min(filteredOrderPageCount, prev + 1))} disabled={orderPage >= filteredOrderPageCount}>Next</button>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {viewTab === 'manufacturing' ? (
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Manufacturing</h3>
+                  <div className="action-row">
+                    <button className={manufacturingTab === 'pending' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('pending')}>Pending Orders</button>
+                    <button className={manufacturingTab === 'qr' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qr')}>QR Generated</button>
+                    <button className={manufacturingTab === 'master-cutter' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('master-cutter')}>Master Cutter</button>
+                    <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
+                    <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>
+                    <button className={manufacturingTab === 'ready' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('ready')}>Ready Products</button>
+                  </div>
+                </div>
+
+                {manufacturingTab === 'pending' ? (
+                  <div className="action-row" style={{ marginBottom: 12 }}>
+                    <button className="ghost-btn" onClick={toggleAllPendingItems}>Toggle Selection</button>
+                    <button className="solid-btn" onClick={() => void generateQrForSelected()} disabled={saving || !selectedPendingItemIds.length}>Generate QR Code ({selectedPendingItemIds.length})</button>
+                  </div>
+                ) : null}
+
+                <div className="shopify-table-wrap">
+                  <table className="shopify-table">
+                    <thead>
+                      <tr>
+                        {manufacturingTab === 'pending' ? <th /> : null}
+                        <th>Order</th>
+                        <th>Product</th>
+                        <th>SKU / Size</th>
+                        <th>Phone</th>
+                        <th>Inventory</th>
+                        <th>Stage</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {manufacturingRows.map((entry) => {
+                        const stage = String(entry.currentStage || entry.workflowStatus || '');
+                        return (
+                          <tr key={entry.id}>
+                            {manufacturingTab === 'pending' ? (
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={!!selectedPendingItems[entry.id]}
+                                  onChange={(event) => setSelectedPendingItems((prev) => ({ ...prev, [entry.id]: event.target.checked }))}
+                                />
+                              </td>
+                            ) : null}
+                            <td><button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button></td>
+                            <td>{entry.productName}</td>
+                            <td>{entry.sku} • {entry.size}</td>
+                            <td>{entry.order.phone || 'N/A'}</td>
+                            <td><span className={`status-pill status-${entry.inventoryStatus || 'pending'}`}>{entry.inventoryStatus || 'pending'}</span></td>
+                            <td><span className={`status-pill status-${stage}`}>{stage}</span></td>
+                            <td>
+                              {manufacturingTab === 'qr' ? (
+                                <div className="action-row">
+                                  <button className="ghost-btn" onClick={() => void decideInventory(entry, true)} disabled={saving}>In Inventory</button>
+                                  <button className="ghost-btn" onClick={() => void decideInventory(entry, false)} disabled={saving}>Not In Inventory</button>
+                                </div>
+                              ) : null}
+                              {manufacturingTab === 'master-cutter' ? (
+                                <button className="ghost-btn" onClick={() => void transitionManufacturingItem(entry.id, stage === 'readyForCutting' ? 'inCutting' : 'readyForStitching')} disabled={saving}>
+                                  {stage === 'readyForCutting' ? 'Start Cutting' : 'Cut Complete'}
+                                </button>
+                              ) : null}
+                              {manufacturingTab === 'tailor' ? (
+                                <button className="ghost-btn" onClick={() => void transitionManufacturingItem(entry.id, (stage === 'readyForStitching' || stage === 'readyForRework') ? 'inStitching' : 'readyForQc')} disabled={saving}>
+                                  {(stage === 'readyForStitching' || stage === 'readyForRework') ? 'Start Stitching' : 'Stitched'}
+                                </button>
+                              ) : null}
+                              {manufacturingTab === 'qc' ? (
+                                <div className="action-row">
+                                  <button className="ghost-btn" onClick={() => void runQc(entry, true)} disabled={saving}>Approve</button>
+                                  <button className="ghost-btn" onClick={() => void runQc(entry, false)} disabled={saving}>Reject</button>
+                                </div>
+                              ) : null}
+                              {manufacturingTab === 'ready' ? (
+                                <button className="ghost-btn" onClick={() => void advancePacking(entry)} disabled={saving}>Advance</button>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  {!manufacturingRows.length ? <p className="empty-text">No rows in this manufacturing stage.</p> : null}
+                </div>
+              </section>
+            ) : null}
+
+            {viewTab === 'inventory' ? (
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Inventory</h3>
+                  <p className="field-hint">Ready stock directly feeds QR Generated inventory routing.</p>
+                </div>
+                <div className="shopify-table-wrap">
+                  <table className="shopify-table">
+                    <thead>
+                      <tr>
+                        <th>SKU</th>
+                        <th>Size</th>
+                        <th>Quantity</th>
+                        <th>Source</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...payload.readyInventory]
+                        .sort((a, b) => `${a.sku}-${a.size}`.localeCompare(`${b.sku}-${b.size}`))
+                        .map((row) => (
+                          <tr key={row.id}>
+                            <td>{row.sku}</td>
+                            <td>{row.size}</td>
+                            <td>{row.quantity}</td>
+                            <td>{row.source}</td>
+                            <td>
+                              <div className="action-row">
+                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row.id, -1)} disabled={saving || row.quantity <= 0}>-1</button>
+                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row.id, 1)} disabled={saving}>+1</button>
+                                <button
+                                  className="solid-btn"
+                                  onClick={() => {
+                                    const raw = window.prompt('Enter adjustment (+/- number)', '1');
+                                    if (raw === null) return;
+                                    const delta = Math.floor(Number(raw));
+                                    if (!Number.isFinite(delta) || delta === 0) {
+                                      showNotice('error', 'Enter a non-zero number.', { durationMs: 3000 });
+                                      return;
+                                    }
+                                    void adjustInventoryQuantity(row.id, delta);
+                                  }}
+                                  disabled={saving}
+                                >Adjust</button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            ) : null}
+
+            {viewTab === 'fabric' ? (
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Fabric</h3>
+                </div>
+                <p className="empty-text">Fabric section is intentionally deferred per final plan. We will implement it in the next phase without changing this workflow.</p>
+              </section>
+            ) : null}
+          </div>
+        </section>
       </main>
     );
   }

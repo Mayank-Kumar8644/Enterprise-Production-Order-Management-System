@@ -93,6 +93,8 @@ export type QcDecision = {
   inspectorId?: number;
 };
 
+export type InventoryStatus = 'pending' | 'in_stock' | 'out_of_stock';
+
 export type OrderItem = {
   id: string;
   orderId: string;
@@ -115,6 +117,9 @@ export type OrderItem = {
   inventoryUsed?: boolean;
   inventoryQuantityUsed?: number;
   inventorySource?: InventorySource;
+  inventoryStatus?: InventoryStatus;
+  qrGeneratedAt?: string;
+  qrGeneratedBy?: number;
   itemNotes?: string;
   customer?: string;
   customerPhone?: string;

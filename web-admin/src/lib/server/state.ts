@@ -20,6 +20,7 @@ import {
 import type {
   AppState,
   FabricInventory,
+  InventoryStatus,
   InventorySource,
   Order,
   OrderStatus,
@@ -251,9 +252,20 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     assignedWorkerName: shouldKeepAssignmentForStage(entry?.currentStage || entry?.workflowStatus)
       ? String(entry?.assignedWorkerName || '').trim() || undefined
       : undefined,
-    inventoryUsed: !!entry?.inventoryUsed,
+    inventoryUsed: typeof entry?.inventoryUsed === 'boolean' ? entry.inventoryUsed : undefined,
     inventoryQuantityUsed: Math.max(0, Math.floor(Number(entry?.inventoryQuantityUsed || 0))) || undefined,
     inventorySource: entry?.inventorySource || undefined,
+    inventoryStatus: (() => {
+      const token = String(entry?.inventoryStatus || '').trim().toLowerCase();
+      if (token === 'in_stock' || token === 'out_of_stock' || token === 'pending') {
+        return token as InventoryStatus;
+      }
+      if (entry?.inventoryUsed === true) return 'in_stock';
+      if (entry?.inventoryUsed === false) return 'out_of_stock';
+      return 'pending';
+    })(),
+    qrGeneratedAt: String(entry?.qrGeneratedAt || '').trim() || undefined,
+    qrGeneratedBy: entry?.qrGeneratedBy ? Number(entry.qrGeneratedBy) : undefined,
     itemNotes: String(entry?.itemNotes || entry?.sharedInstructions || '').trim() || undefined,
     customer: String(entry?.customer || '').trim() || undefined,
     customerPhone: String(entry?.customerPhone || '').trim() || undefined,
@@ -752,9 +764,12 @@ export const buildShopifyPreviewState = (
           barcode,
           workflowStatus: currentStage,
           currentStage,
-          inventoryUsed: previousItem?.inventoryUsed ?? false,
+          inventoryUsed: typeof previousItem?.inventoryUsed === 'boolean' ? previousItem.inventoryUsed : undefined,
           inventoryQuantityUsed: previousItem?.inventoryQuantityUsed ?? 0,
           inventorySource: previousItem?.inventorySource,
+          inventoryStatus: previousItem?.inventoryStatus || 'pending',
+          qrGeneratedAt: previousItem?.qrGeneratedAt,
+          qrGeneratedBy: previousItem?.qrGeneratedBy,
           itemNotes,
           customer: customerName,
           customerPhone,

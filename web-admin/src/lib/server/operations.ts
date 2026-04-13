@@ -185,9 +185,9 @@ const deductFabricForItem = (state: AppState, item: OrderItem) => {
 };
 
 const sortOrders = (a: Order, b: Order) => {
-  const aDue = Date.parse(String(a.dueDate || '')) || Number.MAX_SAFE_INTEGER;
-  const bDue = Date.parse(String(b.dueDate || '')) || Number.MAX_SAFE_INTEGER;
-  if (aDue !== bDue) return aDue - bDue;
+  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.updatedAt || '')) || 0;
+  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.updatedAt || '')) || 0;
+  if (aTime !== bTime) return bTime - aTime;
 
   const payA = PAYMENT_RANK[a.paymentType || 'prepaid'] ?? 1;
   const payB = PAYMENT_RANK[b.paymentType || 'prepaid'] ?? 1;
@@ -196,10 +196,6 @@ const sortOrders = (a: Order, b: Order) => {
   const ap = PRIORITY_RANK[(a as any).priority || 'low'] ?? 3;
   const bp = PRIORITY_RANK[(b as any).priority || 'low'] ?? 3;
   if (ap !== bp) return ap - bp;
-
-  const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.updatedAt || '')) || 0;
-  const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.updatedAt || '')) || 0;
-  if (aTime !== bTime) return bTime - aTime;
 
   return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
 };
@@ -346,6 +342,9 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
         item.currentStage = 'confirmed';
         item.workflowStatus = 'confirmed';
       }
+      if (!item.inventoryStatus) {
+        item.inventoryStatus = 'pending';
+      }
     });
   } else if (action === 'cancel') {
     const cancelReason = String(payload.cancelReason || '').trim();
@@ -462,6 +461,21 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   const action = String(payload.action || '').trim();
+
+  if (action === 'generate-qr') {
+    const now = new Date().toISOString();
+    item.qrGeneratedAt = now;
+    item.qrGeneratedBy = payload.workerId ? Number(payload.workerId) : undefined;
+    if (!item.inventoryStatus) {
+      item.inventoryStatus = 'pending';
+    }
+    const order = state.orders.find((entry) => entry.id === item.orderId);
+    if (order) {
+      order.status = 'confirmed';
+      order.updatedAt = now;
+    }
+    return item;
+  }
 
   const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
   const stageForDecision = String(item.currentStage || item.workflowStatus || '');
@@ -604,6 +618,10 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   if (action === 'inventory-decision') {
+    if (!item.qrGeneratedAt) {
+      throw new Error('Generate QR/Barcode first before inventory decision.');
+    }
+
     const useInventory = !!payload.useInventory;
     const totalQuantity = Math.max(1, Math.floor(Number(item.quantity || 1)));
 
@@ -611,6 +629,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       item.inventoryUsed = false;
       item.inventoryQuantityUsed = 0;
       item.inventorySource = undefined;
+      item.inventoryStatus = 'out_of_stock';
       item.currentStage = 'readyForCutting';
       item.workflowStatus = 'readyForCutting';
       pushStageTimeline(item, 'readyForCutting');
@@ -649,6 +668,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       item.inventoryUsed = true;
       item.inventoryQuantityUsed = usedQuantity;
       item.inventorySource = inventoryItem.source;
+      item.inventoryStatus = 'in_stock';
       item.currentStage = 'readyForQc';
       item.workflowStatus = 'readyForQc';
       pushStageTimeline(item, 'readyForQc');
@@ -664,6 +684,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
           inventoryUsed: false,
           inventoryQuantityUsed: 0,
           inventorySource: undefined,
+          inventoryStatus: 'out_of_stock',
           assignedWorkerId: undefined,
           assignedWorkerName: undefined,
           qcDecision: undefined,

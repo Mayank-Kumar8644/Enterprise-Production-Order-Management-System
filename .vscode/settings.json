@@ -1,3 +1,6 @@
 {
-    "task.notifyWindowOnTaskCompletion": 0
+    "task.notifyWindowOnTaskCompletion": 0,
+    "chat.viewSessions.enabled": false,
+    "chat.emptyState.history.enabled": false,
+    "workbench.startupEditor": "none"
 }

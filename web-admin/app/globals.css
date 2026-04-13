@@ -1397,3 +1397,180 @@ textarea {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.shopify-shell {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 14px;
+}
+
+.shopify-sidebar {
+  position: sticky;
+  top: 14px;
+  align-self: start;
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255, 249, 249, 0.95);
+  box-shadow: var(--shadow);
+}
+
+.shopify-nav-btn {
+  border: 1px solid #e2bcc3;
+  background: #fff;
+  color: var(--text);
+  border-radius: 10px;
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.shopify-nav-btn.active {
+  background: linear-gradient(160deg, #9d2b3d, var(--fg));
+  color: #fff;
+  border-color: #8a2334;
+}
+
+.shopify-nav-btn.disabled {
+  opacity: 0.7;
+}
+
+.shopify-main {
+  display: grid;
+  gap: 12px;
+}
+
+.shopify-section-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.shopify-orders-panel {
+  min-height: 280px;
+  padding: 14px;
+}
+
+.shopify-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.shopify-section-head h3,
+.shopify-section-head h2 {
+  margin: 0;
+}
+
+.shopify-table-wrap {
+  border: 1px solid #ead1d7;
+  border-radius: 12px;
+  overflow: auto;
+  background: #fff;
+}
+
+.shopify-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 980px;
+}
+
+.shopify-table th,
+.shopify-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid #f0dce0;
+  text-align: left;
+  vertical-align: middle;
+  font-size: 13px;
+}
+
+.shopify-table th {
+  background: #fff6f8;
+  color: #6f3e47;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.shopify-table tbody tr:hover {
+  background: #fff8f9;
+}
+
+.link-btn {
+  border: none;
+  background: transparent;
+  color: var(--fg-deep);
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.phone-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.inline-call-btn {
+  padding: 6px 10px;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.status-cod {
+  background: #fff2df;
+  color: #8d4c00;
+  border-color: #ebbf7e;
+}
+
+.status-prepaid {
+  background: #eaf6ec;
+  color: #1f6a3a;
+  border-color: #98d2af;
+}
+
+.status-pending {
+  background: #fff4e9;
+  color: #915100;
+  border-color: #f1ca9f;
+}
+
+.status-in_stock {
+  background: #eaf7ee;
+  color: #1f6a3a;
+  border-color: #9fd7b2;
+}
+
+.status-out_of_stock {
+  background: #fff0f0;
+  color: #a01f2e;
+  border-color: #efb8bf;
+}
+
+@media (max-width: 1100px) {
+  .shopify-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .shopify-sidebar {
+    position: static;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .shopify-sidebar {
+    grid-template-columns: 1fr;
+  }
+
+  .shopify-section-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
