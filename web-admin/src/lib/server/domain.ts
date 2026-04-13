@@ -69,6 +69,19 @@ export type ReadyInventory = {
   quantity: number;
   source: InventorySource;
   warehouseLocation?: string;
+  isManualQuantity?: boolean;
+  productId?: string;
+  productHandle?: string;
+  productTitle?: string;
+  productVendor?: string;
+  productType?: string;
+  productTags?: string[];
+  variantTitle?: string;
+  variantPrice?: number;
+  variantBarcode?: string;
+  imageUrl?: string;
+  descriptionHtml?: string;
+  onlineStoreUrl?: string;
 };
 
 export type FabricInventory = {
@@ -124,6 +137,9 @@ export type OrderItem = {
   customer?: string;
   customerPhone?: string;
   customerEmail?: string;
+  unitPrice?: number;
+  linePrice?: number;
+  currencyCode?: string;
   dueDate: string;
   createdAt: string;
   currentStage?: WorkflowStage;

@@ -97,6 +97,23 @@ const requireSupabaseClient = (): SupabaseClient => {
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
 
+const parseMoneyNumber = (value: unknown): number => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const token = String(value ?? '').trim();
+  if (!token) return 0;
+  const normalized = token.replace(/[^0-9.-]+/g, '');
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const extractMoneyAmount = (...candidates: unknown[]): number => {
+  for (const candidate of candidates) {
+    const parsed = parseMoneyNumber(candidate);
+    if (parsed > 0) return parsed;
+  }
+  return 0;
+};
+
 const normalizePaymentType = (value: unknown): PaymentType => {
   const token = String(value || '').trim().toLowerCase();
   return token === 'cod' ? 'cod' : 'prepaid';
@@ -196,10 +213,15 @@ const buildItemPieceKey = (
   String(Math.max(1, Math.floor(Number(bundleOrdinal) || 1))),
 ].join('|');
 
+const toNormalizedOrderId = (value: unknown, fallback: string) => {
+  const rawOrderId = String(value || fallback).replace(/^gid:\/\/shopify\/Order\//, '');
+  return /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
+};
+
 const normalizeOrders = (raw: any[]): Order[] => {
   const now = new Date().toISOString();
   return raw.map((entry, index) => ({
-    id: String(entry?.id || `O-AUTO-${index + 1}`),
+    id: toNormalizedOrderId(entry?.id, `O-AUTO-${index + 1}`),
     shopifyOrderId: entry?.shopifyOrderId ? String(entry.shopifyOrderId) : undefined,
     orderNumber: String(entry?.orderNumber || entry?.name || `#AUTO${index + 1}`),
     customer: String(entry?.customer || 'Unknown Customer'),
@@ -214,7 +236,7 @@ const normalizeOrders = (raw: any[]): Order[] => {
     orderNotes: String(entry?.orderNotes || '').trim() || undefined,
     adminNote: String(entry?.adminNote || entry?.orderNotes || '').trim() || undefined,
     totalItems: Number(entry?.totalItems || 0),
-    createdAt: String(entry?.createdAt || now).slice(0, 10),
+    createdAt: String(entry?.createdAt || now),
     updatedAt: String(entry?.updatedAt || now),
     dueDate: String(entry?.dueDate || now).slice(0, 10),
     sizeVerified: !!entry?.sizeVerified,
@@ -231,7 +253,7 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
 
   return raw.map((entry, index) => ({
     id: String(entry?.id || `ITEM-AUTO-${index + 1}`),
-    orderId: String(entry?.orderId || ''),
+    orderId: toNormalizedOrderId(entry?.orderId, ''),
     orderNumber: String(entry?.orderNumber || ''),
     customerNote: String(entry?.customerNote || '').trim() || undefined,
     adminNote: String(entry?.adminNote || entry?.itemNotes || entry?.sharedInstructions || '').trim() || undefined,
@@ -270,8 +292,11 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     customer: String(entry?.customer || '').trim() || undefined,
     customerPhone: String(entry?.customerPhone || '').trim() || undefined,
     customerEmail: String(entry?.customerEmail || '').trim().toLowerCase() || undefined,
+    unitPrice: extractMoneyAmount(entry?.unitPrice, entry?.price, entry?.variantPrice),
+    linePrice: extractMoneyAmount(entry?.linePrice, entry?.totalPrice, entry?.subtotal, Number(entry?.quantity || 1) * extractMoneyAmount(entry?.unitPrice, entry?.price, entry?.variantPrice)),
+    currencyCode: String(entry?.currencyCode || entry?.currency || '').trim() || undefined,
     dueDate: String(entry?.dueDate || nowDate).slice(0, 10),
-    createdAt: String(entry?.createdAt || nowDate).slice(0, 10),
+    createdAt: String(entry?.createdAt || nowIso),
     currentStage: normalizeStage(entry?.currentStage || entry?.workflowStatus),
     handworkRequired: !!entry?.handworkRequired,
     priority: entry?.priority || 'medium',
@@ -299,6 +324,34 @@ const normalizeFabricInventory = (raw: any[]): FabricInventory[] => {
     .filter((entry) => !!entry.fabricName && !!entry.code);
 };
 
+const normalizeReadyInventory = (raw: any[]): ReadyInventory[] => {
+  return raw
+    .map((entry: any, index: number) => ({
+      id: String(entry?.id || `INV-AUTO-${index + 1}`),
+      sku: String(entry?.sku || '').trim(),
+      size: String(entry?.size || 'N/A').trim() || 'N/A',
+      quantity: Math.max(0, Math.floor(Number(entry?.quantity || 0))),
+      source: (String(entry?.source || 'shopify').trim() || 'shopify') as InventorySource,
+      warehouseLocation: String(entry?.warehouseLocation || '').trim() || undefined,
+      isManualQuantity: !!entry?.isManualQuantity,
+      productId: String(entry?.productId || '').trim() || undefined,
+      productHandle: String(entry?.productHandle || '').trim() || undefined,
+      productTitle: String(entry?.productTitle || '').trim() || undefined,
+      productVendor: String(entry?.productVendor || '').trim() || undefined,
+      productType: String(entry?.productType || '').trim() || undefined,
+      productTags: Array.isArray(entry?.productTags)
+        ? entry.productTags.map((tag: unknown) => String(tag || '').trim()).filter(Boolean)
+        : [],
+      variantTitle: String(entry?.variantTitle || '').trim() || undefined,
+      variantPrice: parseMoneyNumber(entry?.variantPrice),
+      variantBarcode: String(entry?.variantBarcode || '').trim() || undefined,
+      imageUrl: String(entry?.imageUrl || '').trim() || undefined,
+      descriptionHtml: String(entry?.descriptionHtml || '').trim() || undefined,
+      onlineStoreUrl: String(entry?.onlineStoreUrl || '').trim() || undefined,
+    }))
+    .filter((entry) => !!entry.sku);
+};
+
 const normalizeProductFabricRules = (raw: any[]) => {
   const now = new Date().toISOString();
   return raw
@@ -319,7 +372,7 @@ const normalizeState = (raw: any): AppState => {
 
   const normalized: AppState = {
     users: Array.isArray(state.users) ? state.users : [],
-    inventory: Array.isArray(state.inventory) ? state.inventory : [],
+    inventory: normalizeReadyInventory(Array.isArray(state.inventory) ? state.inventory : []),
     fabricInventory: normalizeFabricInventory(Array.isArray(state.fabricInventory) ? state.fabricInventory : []),
     productFabricRules: normalizeProductFabricRules(Array.isArray(state.productFabricRules) ? state.productFabricRules : []),
     items,
@@ -449,8 +502,9 @@ const pruneShopifyState = (state: AppState): AppState => {
 
   const orders = state.orders.filter((order) => {
     const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
+    const createdDateKey = String(order.createdAt || '').slice(0, 10);
     if (dueDate && dueDate < dueDateCutoffKey) return false;
-    if (order.createdAt < cutoffKey && !preservedOrderIds.has(String(order.id || ''))) return false;
+    if (createdDateKey && createdDateKey < cutoffKey && !preservedOrderIds.has(String(order.id || ''))) return false;
     return true;
   });
 
@@ -630,6 +684,73 @@ const mapShopifyFulfillmentStatusToOrderStatus = (
   return 'pendingConfirmation';
 };
 
+const getOrderAmount = (order: any, lineItems: any[]): number => {
+  const direct = extractMoneyAmount(
+    order?.orderValue,
+    order?.totalPriceSet?.shopMoney?.amount,
+    order?.totalPriceSet?.presentmentMoney?.amount,
+    order?.currentTotalPriceSet?.shopMoney?.amount,
+    order?.currentTotalPriceSet?.presentmentMoney?.amount,
+    order?.subtotalPriceSet?.shopMoney?.amount,
+    order?.totalPrice,
+    order?.currentTotalPrice,
+    order?.total_price,
+  );
+  if (direct > 0) return direct;
+
+  const fallback = lineItems.reduce((sum, lineItem) => {
+    const qty = Math.max(1, Number(lineItem?.quantity || 1));
+    const unit = extractMoneyAmount(
+      lineItem?.originalUnitPriceSet?.shopMoney?.amount,
+      lineItem?.discountedUnitPriceSet?.shopMoney?.amount,
+      lineItem?.priceSet?.shopMoney?.amount,
+      lineItem?.price,
+    );
+    const total = extractMoneyAmount(
+      lineItem?.discountedTotalSet?.shopMoney?.amount,
+      lineItem?.linePrice,
+    );
+    return sum + (total > 0 ? total : unit * qty);
+  }, 0);
+  return Number.isFinite(fallback) ? fallback : 0;
+};
+
+const getLineItemUnitPrice = (lineItem: any): number => {
+  return extractMoneyAmount(
+    lineItem?.originalUnitPriceSet?.shopMoney?.amount,
+    lineItem?.discountedUnitPriceSet?.shopMoney?.amount,
+    lineItem?.price,
+    lineItem?.variant?.price,
+  );
+};
+
+const getLineItemTotalPrice = (lineItem: any): number => {
+  const direct = extractMoneyAmount(
+    lineItem?.discountedTotalSet?.shopMoney?.amount,
+    lineItem?.originalTotalSet?.shopMoney?.amount,
+    lineItem?.priceSet?.shopMoney?.amount,
+    lineItem?.linePrice,
+    lineItem?.totalPrice,
+  );
+  if (direct > 0) return direct;
+  const unit = getLineItemUnitPrice(lineItem);
+  const qty = Math.max(1, Number(lineItem?.quantity || 1));
+  return unit * qty;
+};
+
+const getCurrencyCode = (order: any, lineItem?: any): string | undefined => {
+  const token = String(
+    lineItem?.originalUnitPriceSet?.shopMoney?.currencyCode
+    || lineItem?.discountedUnitPriceSet?.shopMoney?.currencyCode
+    || lineItem?.priceSet?.shopMoney?.currencyCode
+    || order?.totalPriceSet?.shopMoney?.currencyCode
+    || order?.currentTotalPriceSet?.shopMoney?.currencyCode
+    || order?.currencyCode
+    || ''
+  ).trim();
+  return token || undefined;
+};
+
 const isTerminalOrderStatus = (status: unknown) => {
   return ['shipped', 'delivered', 'cancelled'].includes(String(status || '').trim());
 };
@@ -667,9 +788,24 @@ export const buildShopifyPreviewState = (
       id: String(variant?.id || `${product?.id || 'shopify-product'}-${variantIndex + 1}`),
       sku: String(variant?.sku || `${product?.handle || 'shopify'}-${variantIndex + 1}`),
       size: String(variant?.title || product?.productType || 'N/A'),
-      quantity: Number(variant?.inventoryQuantity || 0),
+      quantity: 0,
       source: 'shopify' as InventorySource,
       warehouseLocation: 'shopify-sync',
+      isManualQuantity: false,
+      productId: String(product?.id || '').trim() || undefined,
+      productHandle: String(product?.handle || '').trim() || undefined,
+      productTitle: String(product?.title || '').trim() || undefined,
+      productVendor: String(product?.vendor || '').trim() || undefined,
+      productType: String(product?.productType || '').trim() || undefined,
+      productTags: Array.isArray(product?.tags)
+        ? product.tags.map((tag: unknown) => String(tag || '').trim()).filter(Boolean)
+        : [],
+      variantTitle: String(variant?.title || '').trim() || undefined,
+      variantPrice: parseMoneyNumber(variant?.price),
+      variantBarcode: String(variant?.barcode || '').trim() || undefined,
+      imageUrl: String(variant?.imageUrl || product?.imageUrl || '').trim() || undefined,
+      descriptionHtml: String(product?.descriptionHtml || product?.description || '').trim() || undefined,
+      onlineStoreUrl: String(product?.onlineStoreUrl || '').trim() || undefined,
     }));
   });
 
@@ -678,10 +814,11 @@ export const buildShopifyPreviewState = (
 
   ordersRaw.forEach((order: any, orderIndex: number) => {
     const rawOrderId = String(order?.id || `shopify-order-${orderIndex + 1}`).replace(/^gid:\/\/shopify\/Order\//, '');
-    const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
+    const orderId = toNormalizedOrderId(order?.id, `shopify-order-${orderIndex + 1}`);
     const orderNumber = String(order?.name || `#${rawOrderId || orderIndex + 1}`);
     const createdAtIso = String(order?.createdAt || new Date().toISOString());
-    const createdAt = createdAtIso.slice(0, 10);
+    const createdAt = createdAtIso;
+    const createdDateKey = createdAtIso.slice(0, 10);
     const paymentType = mapShopifyFinancialStatusToPaymentType(order?.financialStatus || order?.displayFinancialStatus);
     const status = mapShopifyFulfillmentStatusToOrderStatus(
       order?.fulfillmentStatus || order?.displayFulfillmentStatus,
@@ -690,7 +827,7 @@ export const buildShopifyPreviewState = (
     const previousOrder = previousOrdersById.get(orderId);
     const computedDueDate = String(previousOrder?.dueDate || toDatePlusDays(createdAt, 7)).slice(0, 10);
 
-    if (createdAt < cutoffKey && isTerminalOrderStatus(status)) return;
+    if (createdDateKey < cutoffKey && isTerminalOrderStatus(status)) return;
     if (computedDueDate < dueDateCutoffKey) return;
 
     const customerName = (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
@@ -713,10 +850,14 @@ export const buildShopifyPreviewState = (
       : undefined;
 
     const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
+    const orderAmount = getOrderAmount(order, lineItems);
 
     lineItems.forEach((lineItem: any, lineIndex: number) => {
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const imageUrl = String(lineItem?.imageUrl || '').trim() || undefined;
+      const unitPrice = getLineItemUnitPrice(lineItem);
+      const lineTotal = getLineItemTotalPrice(lineItem);
+      const currencyCode = getCurrencyCode(order, lineItem);
       const itemNotes = Array.isArray(lineItem?.customAttributes)
         ? lineItem.customAttributes
           .map((attribute: any) => {
@@ -774,6 +915,9 @@ export const buildShopifyPreviewState = (
           customer: customerName,
           customerPhone,
           customerEmail,
+          unitPrice,
+          linePrice: quantity > 0 ? (lineTotal / quantity) : lineTotal,
+          currencyCode,
           dueDate: computedDueDate,
           createdAt,
           handworkRequired: previousItem?.handworkRequired ?? false,
@@ -814,7 +958,7 @@ export const buildShopifyPreviewState = (
       address,
       pincode,
       paymentType,
-      orderValue: Number(order?.totalPriceSet?.shopMoney?.amount || 0),
+      orderValue: orderAmount,
       status,
       orderNotes: previousOrder?.orderNotes || String(order?.note || '').trim() || undefined,
       adminNote: previousOrder?.adminNote || previousOrder?.orderNotes || undefined,
@@ -832,11 +976,15 @@ export const buildShopifyPreviewState = (
     const previousById = existingState?.inventory.find((candidate) => candidate.id === entry.id);
     const previousBySkuSize = previousById
       || existingState?.inventory.find((candidate) => candidate.sku === entry.sku && candidate.size === entry.size);
-    if (!previousBySkuSize) return entry;
+    if (!previousBySkuSize) return { ...entry, quantity: 0, isManualQuantity: false };
 
     return {
       ...entry,
-      quantity: Math.max(0, Math.min(Number(entry.quantity || 0), Number(previousBySkuSize.quantity || 0))),
+      quantity: previousBySkuSize.isManualQuantity
+        ? Math.max(0, Math.floor(Number(previousBySkuSize.quantity || 0)))
+        : 0,
+      isManualQuantity: !!previousBySkuSize.isManualQuantity,
+      source: previousBySkuSize.source || entry.source,
     };
   });
 
@@ -899,19 +1047,25 @@ const SHOPIFY_DIRECT_SHOP_QUERY = `#graphql
 `;
 
 const SHOPIFY_DIRECT_PRODUCTS_QUERY = `#graphql
-  query InduBinduShopifySyncProducts($first: Int!) {
-    products(first: $first, sortKey: UPDATED_AT, reverse: true) {
+  query InduBinduShopifySyncProducts($first: Int!, $after: String) {
+    products(first: $first, after: $after, sortKey: UPDATED_AT, reverse: true) {
       nodes {
         id
         title
         handle
         vendor
         productType
+        onlineStoreUrl
+        description
+        descriptionHtml
         status
         tags
         createdAt
         updatedAt
-        variants(first: 5) {
+        featuredImage {
+          url
+        }
+        variants(first: 250) {
           nodes {
             id
             title
@@ -920,8 +1074,15 @@ const SHOPIFY_DIRECT_PRODUCTS_QUERY = `#graphql
             price
             inventoryQuantity
             availableForSale
+            image {
+              url
+            }
           }
         }
+      }
+      pageInfo {
+        hasNextPage
+        endCursor
       }
     }
   }
@@ -973,18 +1134,38 @@ const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
           zip
           country
         }
-        lineItems(first: 50) {
+        lineItems(first: 250) {
           nodes {
             title
             quantity
             sku
             variantTitle
+            originalUnitPriceSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
+            discountedUnitPriceSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
+            discountedTotalSet {
+              shopMoney {
+                amount
+                currencyCode
+              }
+            }
             customAttributes {
               key
               value
             }
             variant {
               id
+              price
+              barcode
               image {
                 url
               }
@@ -1082,11 +1263,32 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
   const activeOnly = !searchToken;
   const ordersQuery = searchToken ? `name:#${searchToken}` : 'status:open';
   const requestedOrders = searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST);
+  const requestedProducts = Math.max(250, SHOPIFY_PREVIEW_PRODUCTS_FIRST);
 
-  const [shopData, productsData] = await Promise.all([
-    runQuery(SHOPIFY_DIRECT_SHOP_QUERY),
-    runQuery(SHOPIFY_DIRECT_PRODUCTS_QUERY, { first: SHOPIFY_PREVIEW_PRODUCTS_FIRST }),
-  ]);
+  const shopData = await runQuery(SHOPIFY_DIRECT_SHOP_QUERY);
+
+  const productNodes: any[] = [];
+  let productsHasNext = true;
+  let productsCursor: string | null = null;
+  let productPage = 0;
+  const productMaxPages = Math.max(20, Math.ceil(Math.max(requestedProducts, 2500) / 250) + 10);
+
+  while (productsHasNext && productPage < productMaxPages) {
+    const batchSize = 250;
+    const productsData = await runQuery(SHOPIFY_DIRECT_PRODUCTS_QUERY, {
+      first: batchSize,
+      after: productsCursor,
+    });
+
+    const nodes = productsData?.products?.nodes || [];
+    const pageInfo = productsData?.products?.pageInfo || null;
+    productNodes.push(...nodes);
+    productsHasNext = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
+    productsCursor = pageInfo?.endCursor || null;
+    productPage += 1;
+
+    if (!nodes.length) break;
+  }
 
   const orderNodes: any[] = [];
   let hasNextPage = true;
@@ -1114,16 +1316,20 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
     if (!nodes.length) break;
   }
 
-  const products = (productsData?.products?.nodes || []).map((product: any) => ({
+  const products = productNodes.map((product: any) => ({
     id: product.id,
     title: product.title,
     handle: product.handle,
     vendor: product.vendor,
     productType: product.productType,
+    onlineStoreUrl: product.onlineStoreUrl,
+    description: product.description,
+    descriptionHtml: product.descriptionHtml,
     status: product.status,
     tags: product.tags || [],
     createdAt: product.createdAt,
     updatedAt: product.updatedAt,
+    imageUrl: normalizeImageUrl(product?.featuredImage?.url),
     variants: (product.variants?.nodes || []).map((variant: any) => ({
       id: variant.id,
       title: variant.title,
@@ -1132,6 +1338,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
       price: variant.price,
       inventoryQuantity: variant.inventoryQuantity,
       availableForSale: variant.availableForSale,
+      imageUrl: normalizeImageUrl(variant?.image?.url),
     })),
   }));
 
@@ -1160,6 +1367,10 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
       quantity: item.quantity,
       sku: item.sku,
       variantTitle: item.variantTitle,
+      price: item?.variant?.price,
+      originalUnitPriceSet: item?.originalUnitPriceSet || null,
+      discountedUnitPriceSet: item?.discountedUnitPriceSet || null,
+      discountedTotalSet: item?.discountedTotalSet || null,
       variantId: item?.variant?.id || undefined,
       imageUrl: normalizeImageUrl(
         item?.variant?.image?.url
@@ -1313,6 +1524,7 @@ const signatureForState = (state: AppState) => {
       paymentType: order.paymentType,
       orderValue: order.orderValue,
       totalItems: order.totalItems,
+      createdAt: order.createdAt,
     })),
     items: state.items.map((item) => ({
       id: item.id,
@@ -1320,6 +1532,7 @@ const signatureForState = (state: AppState) => {
       sku: item.sku,
       currentStage: item.currentStage,
       barcode: item.barcode,
+      createdAt: item.createdAt,
     })),
     inventory: state.inventory.map((entry) => ({
       id: entry.id,

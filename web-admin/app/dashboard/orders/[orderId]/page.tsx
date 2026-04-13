@@ -24,6 +24,9 @@ type ItemRow = {
   itemNotes?: string;
   adminNote?: string;
   customerNote?: string;
+  unitPrice?: number;
+  linePrice?: number;
+  currencyCode?: string;
   productImage?: string;
 };
 
@@ -452,6 +455,7 @@ export default function OrderDetailsPage() {
                   <th>Product</th>
                   <th>SKU / Size</th>
                   <th>Qty</th>
+                  <th>Price</th>
                   <th>Barcode</th>
                   <th>QR</th>
                   <th>Inventory</th>
@@ -492,6 +496,10 @@ export default function OrderDetailsPage() {
                       />
                     </td>
                     <td>{item.quantity}</td>
+                    <td>
+                      <div>{`Unit: Rs ${Number(item.unitPrice || 0).toLocaleString('en-IN')}`}</div>
+                      <div className="field-hint">{`Line: Rs ${Number(item.linePrice || item.unitPrice || 0).toLocaleString('en-IN')}`}</div>
+                    </td>
                     <td>{item.barcode}</td>
                     <td>{item.qrGeneratedAt ? new Date(item.qrGeneratedAt).toLocaleString() : 'Not generated'}</td>
                     <td><span className={`status-pill status-${item.inventoryStatus || 'pending'}`}>{item.inventoryStatus || 'pending'}</span></td>

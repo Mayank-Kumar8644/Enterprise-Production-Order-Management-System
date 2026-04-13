@@ -128,7 +128,7 @@ export const SHOPIFY_PREVIEW_ORDERS_FIRST = Math.max(
 
 export const SHOPIFY_PREVIEW_PRODUCTS_FIRST = Math.max(
   5,
-  Math.min(100, Number(process.env.SHOPIFY_PREVIEW_PRODUCTS_FIRST || 40))
+  Math.min(250, Number(process.env.SHOPIFY_PREVIEW_PRODUCTS_FIRST || 40))
 );
 
 export const SHOPIFY_EXCLUDE_TERMINAL_ORDERS = toBool(

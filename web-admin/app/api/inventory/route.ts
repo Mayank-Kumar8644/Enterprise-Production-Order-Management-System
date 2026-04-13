@@ -34,15 +34,12 @@ export async function PATCH(request: Request) {
   try {
     const payload = await request.json().catch(() => ({}));
     const action = String((payload as Record<string, unknown>).action || '').trim();
-    if (action !== 'adjust') {
+    if (!['adjust', 'set-quantity'].includes(action)) {
       return fail('Unsupported inventory action.', 400);
     }
 
     const stateId = getStateIdFromRequest(request);
     const delta = Math.floor(Number((payload as Record<string, unknown>).delta || 0));
-    if (!Number.isFinite(delta) || delta === 0) {
-      return fail('delta must be a non-zero integer.', 400);
-    }
 
     const inventoryId = String((payload as Record<string, unknown>).inventoryId || '').trim();
     const sku = String((payload as Record<string, unknown>).sku || '').trim();
@@ -57,11 +54,26 @@ export async function PATCH(request: Request) {
         throw new Error('Inventory row not found.');
       }
 
+      if (action === 'set-quantity') {
+        const nextQtyRaw = Math.floor(Number((payload as Record<string, unknown>).quantity || 0));
+        if (!Number.isFinite(nextQtyRaw) || nextQtyRaw < 0) {
+          throw new Error('quantity must be a non-negative integer.');
+        }
+        entry.quantity = nextQtyRaw;
+        entry.isManualQuantity = true;
+        return;
+      }
+
+      if (!Number.isFinite(delta) || delta === 0) {
+        throw new Error('delta must be a non-zero integer.');
+      }
+
       const nextQty = Math.floor(Number(entry.quantity || 0)) + delta;
       if (nextQty < 0) {
         throw new Error('Inventory quantity cannot go below 0.');
       }
       entry.quantity = nextQty;
+      entry.isManualQuantity = true;
     }, { stateId, skipSync: true });
 
     return ok(nextState.inventory);

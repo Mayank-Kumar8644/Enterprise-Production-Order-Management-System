@@ -15,6 +15,19 @@ type InventoryRow = {
   size: string;
   quantity: number;
   source: string;
+  isManualQuantity?: boolean;
+  productId?: string;
+  productHandle?: string;
+  productTitle?: string;
+  productVendor?: string;
+  productType?: string;
+  productTags?: string[];
+  variantTitle?: string;
+  variantPrice?: number;
+  variantBarcode?: string;
+  imageUrl?: string;
+  descriptionHtml?: string;
+  onlineStoreUrl?: string;
 };
 
 type FabricRow = FabricInventory;
@@ -329,6 +342,8 @@ export default function DashboardPage() {
   const [reviewPage, setReviewPage] = useState(1);
   const [orderPage, setOrderPage] = useState(1);
   const [readyInventoryPage, setReadyInventoryPage] = useState(1);
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [inventoryQtyDraft, setInventoryQtyDraft] = useState<Record<string, string>>({});
   const [search, setSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -387,7 +402,6 @@ export default function DashboardPage() {
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const didAutoSyncRef = useRef(false);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
@@ -559,15 +573,8 @@ export default function DashboardPage() {
   }, [syncingOrders, payload, loadDashboard, stateId, showNotice, summarizeOrderSync]);
 
   useEffect(() => {
-    void loadDashboard();
+    void loadDashboard(undefined, true);
   }, [loadDashboard]);
-
-  useEffect(() => {
-    if (!payload) return;
-    if (didAutoSyncRef.current) return;
-    didAutoSyncRef.current = true;
-    void syncLatestOrders();
-  }, [payload, syncLatestOrders]);
 
   useEffect(() => {
     if (viewTab !== 'team') return;
@@ -2172,6 +2179,71 @@ export default function DashboardPage() {
     }
   }, [stateId, loadDashboard, showNotice]);
 
+  const setInventoryQuantity = useCallback(async (inventoryId: string, quantity: number) => {
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      showNotice('error', 'Quantity must be a non-negative number.', { durationMs: 3500 });
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await apiPatch('/api/inventory', {
+        action: 'set-quantity',
+        inventoryId,
+        quantity: Math.floor(quantity),
+      }, stateId);
+      await loadDashboard(stateId, false, true);
+      showNotice('success', 'Inventory quantity saved.');
+    } catch (err) {
+      const message = (err as Error).message || 'Could not save quantity.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [stateId, loadDashboard, showNotice]);
+
+  const filteredInventoryRows = useMemo(() => {
+    if (!payload) return [] as InventoryRow[];
+    const token = inventorySearch.trim().toLowerCase();
+    return [...payload.readyInventory]
+      .filter((row) => {
+        if (!token) return true;
+        const haystack = [
+          row.sku,
+          row.size,
+          row.productTitle,
+          row.productVendor,
+          row.productType,
+          row.productHandle,
+          row.variantTitle,
+          row.variantBarcode,
+          ...(row.productTags || []),
+        ].join(' ').toLowerCase();
+        return haystack.includes(token);
+      })
+      .sort((a, b) => {
+        const aName = String(a.productTitle || a.sku || '');
+        const bName = String(b.productTitle || b.sku || '');
+        const byName = aName.localeCompare(bName);
+        if (byName !== 0) return byName;
+        return `${a.sku}-${a.size}`.localeCompare(`${b.sku}-${b.size}`);
+      });
+  }, [payload, inventorySearch]);
+
+  useEffect(() => {
+    if (!payload) return;
+    setInventoryQtyDraft((prev) => {
+      const next = { ...prev };
+      payload.readyInventory.forEach((row) => {
+        if (next[row.id] === undefined) {
+          next[row.id] = String(Math.max(0, Math.floor(Number(row.quantity || 0))));
+        }
+      });
+      return next;
+    });
+  }, [payload]);
+
   if (loading) {
     return (
       <main className="page-shell loading-shell">
@@ -2461,28 +2533,63 @@ export default function DashboardPage() {
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
                   <h3>Inventory</h3>
-                  <p className="field-hint">Ready stock directly feeds QR Generated inventory routing.</p>
+                  <p className="field-hint">Catalog is fetched from Shopify products. Inventory quantity is managed manually here and persisted in Supabase.</p>
+                </div>
+                <div className="control-row" style={{ marginBottom: 10 }}>
+                  <input
+                    className="search-input"
+                    placeholder="Search product, SKU, size, vendor, tag"
+                    value={inventorySearch}
+                    onChange={(event) => setInventorySearch(event.target.value)}
+                  />
                 </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
                     <thead>
                       <tr>
+                        <th>Product</th>
                         <th>SKU</th>
                         <th>Size</th>
                         <th>Quantity</th>
+                        <th>Set Quantity</th>
                         <th>Source</th>
                         <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {[...payload.readyInventory]
-                        .sort((a, b) => `${a.sku}-${a.size}`.localeCompare(`${b.sku}-${b.size}`))
-                        .map((row) => (
+                      {filteredInventoryRows.map((row) => (
                           <tr key={row.id}>
+                            <td>
+                              <button
+                                className="link-btn"
+                                onClick={() => router.push(`/dashboard/products/${encodeURIComponent(row.productId || row.id)}`)}
+                              >
+                                {row.productTitle || row.variantTitle || row.sku}
+                              </button>
+                            </td>
                             <td>{row.sku}</td>
                             <td>{row.size}</td>
                             <td>{row.quantity}</td>
-                            <td>{row.source}</td>
+                            <td>
+                              <div className="action-row">
+                                <input
+                                  value={inventoryQtyDraft[row.id] ?? String(row.quantity)}
+                                  onChange={(event) => setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: event.target.value.replace(/[^0-9]/g, '') }))}
+                                  style={{ maxWidth: 120 }}
+                                />
+                                <button
+                                  className="solid-btn"
+                                  onClick={() => {
+                                    const value = Math.floor(Number(inventoryQtyDraft[row.id] || row.quantity || 0));
+                                    void setInventoryQuantity(row.id, value);
+                                  }}
+                                  disabled={saving}
+                                >
+                                  Save
+                                </button>
+                              </div>
+                            </td>
+                            <td>{row.isManualQuantity ? 'manual' : row.source}</td>
                             <td>
                               <div className="action-row">
                                 <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row.id, -1)} disabled={saving || row.quantity <= 0}>-1</button>
@@ -2508,6 +2615,7 @@ export default function DashboardPage() {
                     </tbody>
                   </table>
                 </div>
+                {!filteredInventoryRows.length ? <p className="empty-text">No inventory rows matched your search.</p> : null}
               </section>
             ) : null}
 
