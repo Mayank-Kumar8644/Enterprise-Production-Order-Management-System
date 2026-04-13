@@ -402,6 +402,7 @@ export default function DashboardPage() {
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const didInitialAutoSyncRef = useRef(false);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
@@ -596,6 +597,20 @@ export default function DashboardPage() {
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  useEffect(() => {
+    if (!payload) return;
+    if (didInitialAutoSyncRef.current) return;
+    didInitialAutoSyncRef.current = true;
+    void loadDashboard(stateId, true, true);
+  }, [payload, loadDashboard, stateId]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void loadDashboard(stateId, true, true);
+    }, 120000);
+    return () => clearInterval(timer);
+  }, [loadDashboard, stateId]);
 
   useEffect(() => {
     if (viewTab !== 'team') return;

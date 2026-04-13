@@ -247,7 +247,7 @@ export default function OrderItemDetailsPage() {
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 400px) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
-            <section className="panel" style={{ margin: 0, padding: 12, overflow: 'hidden' }}>
+            <section className="panel" style={{ margin: 0, padding: 12, overflow: 'hidden', minHeight: 0 }}>
               {item.productImage ? (
                 <Image
                   src={item.productImage}
@@ -263,7 +263,7 @@ export default function OrderItemDetailsPage() {
             </section>
 
             <div style={{ display: 'grid', gap: 12 }}>
-              <section className="panel" style={{ margin: 0 }}>
+              <section className="panel" style={{ margin: 0, minHeight: 0 }}>
                 <div className="history-grid">
                   <div className="mini-row"><strong>SKU</strong><span>{item.sku}</span></div>
                   <div className="mini-row"><strong>Size</strong><span>{item.size}</span></div>
@@ -274,17 +274,17 @@ export default function OrderItemDetailsPage() {
                 </div>
               </section>
 
-              <section className="panel" style={{ margin: 0 }}>
+              <section className="panel" style={{ margin: 0, minHeight: 0 }}>
                 <h3 style={{ marginTop: 0 }}>Barcode</h3>
-                <div className="barcode-row" style={{ alignItems: 'center' }}>
-                  <svg ref={barcodeSvgRef} aria-label={`Barcode for ${item.barcode}`} />
-                  <div className="field-hint" style={{ wordBreak: 'break-all' }}>{item.barcode}</div>
+                <div className="barcode-row" style={{ alignItems: 'center', gridTemplateColumns: '1fr' }}>
+                  <svg ref={barcodeSvgRef} aria-label={`Barcode for ${item.barcode}`} style={{ width: '100%', maxWidth: '920px' }} />
+                  <div className="field-hint" style={{ wordBreak: 'break-all', textAlign: 'center' }}>{item.barcode}</div>
                 </div>
               </section>
 
               {!hasPricing ? <p className="field-hint">Pricing will appear after the next successful Shopify refresh.</p> : pricing.fallback ? <p className="field-hint">Price is estimated from order total because Shopify line-level amount was unavailable for this item.</p> : null}
 
-              <section className="panel" style={{ margin: 0 }}>
+              <section className="panel" style={{ margin: 0, minHeight: 0 }}>
                 <h3 style={{ marginTop: 0 }}>Timeline</h3>
                 <ol style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 8 }}>
                   {timelineRows.map((row, index) => (
@@ -299,7 +299,7 @@ export default function OrderItemDetailsPage() {
                 </ol>
               </section>
 
-              <section className="panel" style={{ margin: 0 }}>
+              <section className="panel" style={{ margin: 0, minHeight: 0 }}>
                 <h3 style={{ marginTop: 0 }}>Item Metafields</h3>
                 {item.metafields?.length ? (
                   <div className="history-grid">
@@ -315,7 +315,7 @@ export default function OrderItemDetailsPage() {
                 )}
               </section>
 
-              <section className="panel" style={{ margin: 0 }}>
+              <section className="panel" style={{ margin: 0, minHeight: 0 }}>
                 <h3 style={{ marginTop: 0 }}>Order Metafields</h3>
                 {order.metafields?.length ? (
                   <div className="history-grid">

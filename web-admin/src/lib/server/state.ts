@@ -247,6 +247,12 @@ const buildItemPieceKey = (
   String(Math.max(1, Math.floor(Number(bundleOrdinal) || 1))),
 ].join('|');
 
+const buildItemSkuKey = (orderId: string, sku: string, variantId: string) => [
+  normalizePieceToken(orderId),
+  normalizePieceToken(sku),
+  normalizePieceToken(variantId),
+].join('|');
+
 const toNormalizedOrderId = (value: unknown, fallback: string) => {
   const rawOrderId = String(value || fallback).replace(/^gid:\/\/shopify\/Order\//, '');
   return /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
@@ -728,6 +734,7 @@ const getOrderAmount = (order: any, lineItems: any[]): number => {
     order?.currentTotalPriceSet?.shopMoney?.amount,
     order?.currentTotalPriceSet?.presentmentMoney?.amount,
     order?.subtotalPriceSet?.shopMoney?.amount,
+    order?.totalPrice?.amount,
     order?.totalPrice,
     order?.currentTotalPrice,
     order?.total_price,
@@ -800,6 +807,22 @@ export const buildShopifyPreviewState = (
   const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
   const previousItemsById = new Map((existingState?.items || []).map((item) => [item.id, item] as const));
   const previousItemsByPieceKey = new Map<string, OrderItem[]>();
+  const previousItemsBySkuKey = new Map<string, OrderItem[]>();
+  const usedPreviousItemIds = new Set<string>();
+
+  const pickUnusedFromBucket = (bucket: OrderItem[] | undefined) => {
+    if (!bucket?.length) return undefined;
+    return bucket.find((entry) => !usedPreviousItemIds.has(String(entry.id || '')));
+  };
+
+  const consumePreviousItem = (candidate?: OrderItem) => {
+    if (!candidate) return undefined;
+    const candidateId = String(candidate.id || '');
+    if (!candidateId || usedPreviousItemIds.has(candidateId)) return undefined;
+    usedPreviousItemIds.add(candidateId);
+    return candidate;
+  };
+
   (existingState?.items || []).forEach((entry) => {
     const pieceKey = buildItemPieceKey(
       String(entry.orderId || ''),
@@ -811,6 +834,15 @@ export const buildShopifyPreviewState = (
     const bucket = previousItemsByPieceKey.get(pieceKey) || [];
     bucket.push(entry);
     previousItemsByPieceKey.set(pieceKey, bucket);
+
+    const skuKey = buildItemSkuKey(
+      String(entry.orderId || ''),
+      String(entry.sku || ''),
+      String(entry.variantId || ''),
+    );
+    const skuBucket = previousItemsBySkuKey.get(skuKey) || [];
+    skuBucket.push(entry);
+    previousItemsBySkuKey.set(skuKey, skuBucket);
   });
   const previousOrdersById = new Map((existingState?.orders || []).map((order) => [order.id, order] as const));
   const cutoff = new Date();
@@ -887,12 +919,20 @@ export const buildShopifyPreviewState = (
 
     const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
     const orderAmount = getOrderAmount(order, lineItems);
+    const totalOrderUnits = Math.max(1, lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0));
+    const fallbackUnitFromOrder = orderAmount > 0 ? orderAmount / totalOrderUnits : 0;
 
     lineItems.forEach((lineItem: any, lineIndex: number) => {
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const imageUrl = String(lineItem?.imageUrl || '').trim() || undefined;
-      const unitPrice = getLineItemUnitPrice(lineItem);
-      const lineTotal = getLineItemTotalPrice(lineItem);
+      const unitPriceRaw = getLineItemUnitPrice(lineItem);
+      const lineTotalRaw = getLineItemTotalPrice(lineItem);
+      const unitPrice = unitPriceRaw > 0
+        ? unitPriceRaw
+        : (lineTotalRaw > 0 ? lineTotalRaw / quantity : fallbackUnitFromOrder);
+      const lineTotal = lineTotalRaw > 0
+        ? lineTotalRaw
+        : unitPrice * quantity;
       const currencyCode = getCurrencyCode(order, lineItem);
       const itemNotes = Array.isArray(lineItem?.customAttributes)
         ? lineItem.customAttributes
@@ -920,10 +960,14 @@ export const buildShopifyPreviewState = (
                 String(lineItem?.variantId || ''),
                 bundleIndex + 1,
               );
-              const previousByPiece = previousItemsByPieceKey.get(pieceKey) || [];
-              const previousItem = previousItemsById.get(itemId) || previousByPiece.shift();
-              if (previousByPiece.length) previousItemsByPieceKey.set(pieceKey, previousByPiece);
-              else previousItemsByPieceKey.delete(pieceKey);
+              const skuKey = buildItemSkuKey(
+                orderId,
+                String(lineItem?.sku || `${orderId}-${lineIndex + 1}`),
+                String(lineItem?.variantId || ''),
+              );
+              const previousItem = consumePreviousItem(previousItemsById.get(itemId))
+                || consumePreviousItem(pickUnusedFromBucket(previousItemsByPieceKey.get(pieceKey)))
+                || consumePreviousItem(pickUnusedFromBucket(previousItemsBySkuKey.get(skuKey)));
         const currentStage = previousItem?.currentStage || defaultStage;
 
         shopifyItems.push({
