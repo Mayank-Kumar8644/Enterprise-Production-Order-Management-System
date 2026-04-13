@@ -6,6 +6,21 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
 
+type MetaFieldEntry = {
+  namespace?: string;
+  key: string;
+  value: string;
+  type?: string;
+};
+
+type StageTimelineEntry = {
+  stage: string;
+  startedAt?: string;
+  completedAt?: string;
+  workerId?: number;
+  workerName?: string;
+};
+
 type ItemRow = {
   id: string;
   orderId: string;
@@ -27,6 +42,9 @@ type ItemRow = {
   unitPrice?: number;
   linePrice?: number;
   currencyCode?: string;
+  metafields?: MetaFieldEntry[];
+  stageTimeline?: StageTimelineEntry[];
+  createdAt?: string;
   productImage?: string;
 };
 
@@ -44,6 +62,7 @@ type OrderRow = {
   status: string;
   orderNotes?: string;
   adminNote?: string;
+  metafields?: MetaFieldEntry[];
   dueDate: string;
   createdAt?: string;
   shippingMethod?: string;
@@ -92,6 +111,9 @@ const stageOptions = [
 ] as const;
 
 const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+const stageLabel = (stage: string) => String(stage || '')
+  .replace(/([a-z])([A-Z])/g, '$1 $2')
+  .replace(/^./, (ch) => ch.toUpperCase());
 
 export default function OrderDetailsPage() {
   const router = useRouter();
@@ -164,6 +186,64 @@ export default function OrderDetailsPage() {
   }, [loadOrder]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
+  const totalItemQty = useMemo(
+    () => Math.max(1, (order?.items || []).reduce((sum, item) => sum + Math.max(1, Number(item.quantity || 1)), 0)),
+    [order?.items]
+  );
+
+  const goBack = useCallback(() => {
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      router.back();
+      return;
+    }
+    router.push('/dashboard');
+  }, [router]);
+
+  const openItemDetails = useCallback((item: ItemRow) => {
+    const target = `/dashboard/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(item.id)}`;
+    window.open(target, '_blank', 'noopener,noreferrer');
+  }, [orderId]);
+
+  const getItemPricing = useCallback((item: ItemRow) => {
+    const unit = Number(item.unitPrice || 0);
+    const line = Number(item.linePrice || 0);
+    if (unit > 0 || line > 0) {
+      const normalizedUnit = unit > 0 ? unit : (line > 0 ? line / Math.max(1, Number(item.quantity || 1)) : 0);
+      const normalizedLine = line > 0 ? line : normalizedUnit * Math.max(1, Number(item.quantity || 1));
+      return {
+        unitPrice: normalizedUnit,
+        linePrice: normalizedLine,
+        fallback: false,
+      };
+    }
+
+    const orderValue = Number(order?.orderValue || 0);
+    const fallbackUnit = orderValue > 0 ? orderValue / totalItemQty : 0;
+    return {
+      unitPrice: fallbackUnit,
+      linePrice: fallbackUnit * Math.max(1, Number(item.quantity || 1)),
+      fallback: fallbackUnit > 0,
+    };
+  }, [order?.orderValue, totalItemQty]);
+
+  const getTimelineRows = useCallback((item: ItemRow) => {
+    const rows: Array<{ label: string; at?: string; worker?: string }> = [];
+    rows.push({ label: 'Order Placed', at: order?.createdAt });
+
+    (item.stageTimeline || []).forEach((entry) => {
+      rows.push({
+        label: stageLabel(String(entry.stage || '')),
+        at: String(entry.completedAt || entry.startedAt || ''),
+        worker: String(entry.workerName || ''),
+      });
+    });
+
+    if (!item.stageTimeline?.length && item.currentStage) {
+      rows.push({ label: stageLabel(item.currentStage), at: item.createdAt });
+    }
+
+    return rows;
+  }, [order?.createdAt]);
 
   const copyPhone = useCallback(async () => {
     const phone = String(orderDraft.phone || order?.phone || '').trim();
@@ -381,7 +461,7 @@ export default function OrderDetailsPage() {
             <strong>{user?.name || 'User'}</strong>
             <span>{user?.role || 'unknown role'}</span>
           </div>
-          <button className="ghost-btn" onClick={() => router.push('/dashboard')}>Back to Dashboard</button>
+          <button className="ghost-btn" onClick={() => goBack()}>Back</button>
         </div>
       </header>
 
@@ -393,7 +473,7 @@ export default function OrderDetailsPage() {
           <div className="shopify-section-head">
             <div>
               <h2>{order.orderNumber}</h2>
-              <p className="field-hint">Created: {order.createdAt || 'N/A'} • Due: {order.dueDate || 'N/A'}</p>
+              <p className="field-hint">Created: {order.createdAt ? new Date(order.createdAt).toLocaleString() : 'N/A'} • Due: {order.dueDate || 'N/A'}</p>
             </div>
             <div className="action-row">
               <span className={`status-pill status-${order.status}`}>{order.status}</span>
@@ -448,6 +528,22 @@ export default function OrderDetailsPage() {
             <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
           </div>
 
+          <section className="panel" style={{ marginBottom: 12 }}>
+            <h3 style={{ marginTop: 0 }}>Metafields</h3>
+            {order.metafields?.length ? (
+              <div className="history-grid">
+                {order.metafields.map((field, index) => (
+                  <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
+                    <strong>{field.namespace ? `${field.namespace}.${field.key}` : field.key}</strong>
+                    <span>{field.value}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="field-hint">No order metafields available for this order.</p>
+            )}
+          </section>
+
           <div className="shopify-table-wrap">
             <table className="shopify-table">
               <thead>
@@ -460,6 +556,7 @@ export default function OrderDetailsPage() {
                   <th>QR</th>
                   <th>Inventory</th>
                   <th>Stage</th>
+                  <th>Timeline</th>
                   <th>Notes</th>
                   <th>Actions</th>
                 </tr>
@@ -478,10 +575,18 @@ export default function OrderDetailsPage() {
                             unoptimized
                             style={{ borderRadius: 8, border: '1px solid #eed2d8', objectFit: 'cover' }}
                           />
-                          <div><strong>{item.productName}</strong></div>
+                          <div>
+                            <button className="link-btn" onClick={() => openItemDetails(item)}>
+                              <strong>{item.productName}</strong>
+                            </button>
+                          </div>
                         </div>
                       ) : (
-                        <div><strong>{item.productName}</strong></div>
+                        <div>
+                          <button className="link-btn" onClick={() => openItemDetails(item)}>
+                            <strong>{item.productName}</strong>
+                          </button>
+                        </div>
                       )}
                       {item.customerNote || item.adminNote || item.itemNotes ? (
                         <div className="field-hint">{item.customerNote || item.adminNote || item.itemNotes}</div>
@@ -497,8 +602,16 @@ export default function OrderDetailsPage() {
                     </td>
                     <td>{item.quantity}</td>
                     <td>
-                      <div>{`Unit: Rs ${Number(item.unitPrice || 0).toLocaleString('en-IN')}`}</div>
-                      <div className="field-hint">{`Line: Rs ${Number(item.linePrice || item.unitPrice || 0).toLocaleString('en-IN')}`}</div>
+                      {(() => {
+                        const pricing = getItemPricing(item);
+                        return (
+                          <>
+                            <div>{`Unit: Rs ${Number(pricing.unitPrice || 0).toLocaleString('en-IN')}`}</div>
+                            <div className="field-hint">{`Line: Rs ${Number(pricing.linePrice || 0).toLocaleString('en-IN')}`}</div>
+                            {pricing.fallback ? <div className="field-hint">Estimated from order total</div> : null}
+                          </>
+                        );
+                      })()}
                     </td>
                     <td>{item.barcode}</td>
                     <td>{item.qrGeneratedAt ? new Date(item.qrGeneratedAt).toLocaleString() : 'Not generated'}</td>
@@ -516,11 +629,31 @@ export default function OrderDetailsPage() {
                       </select>
                     </td>
                     <td>
+                      <ul style={{ margin: 0, paddingLeft: 16 }}>
+                        {getTimelineRows(item).map((row, index) => (
+                          <li key={`${item.id}-timeline-${index}`} className="field-hint" style={{ marginBottom: 4 }}>
+                            <strong>{row.label}</strong>
+                            {row.at ? ` • ${new Date(row.at).toLocaleString()}` : ''}
+                            {row.worker ? ` • ${row.worker}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </td>
+                    <td>
                       <textarea
                         value={itemNoteDraft[item.id] || ''}
                         rows={2}
                         onChange={(event) => setItemNoteDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
                       />
+                      {item.metafields?.length ? (
+                        <div style={{ marginTop: 6 }}>
+                          {item.metafields.map((field, index) => (
+                            <div className="field-hint" key={`${item.id}-meta-${index}`}>
+                              {field.namespace ? `${field.namespace}.` : ''}{field.key}: {field.value}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
                     </td>
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>

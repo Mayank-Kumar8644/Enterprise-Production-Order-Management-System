@@ -48,6 +48,14 @@ export default function ProductDetailsPage() {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [rows, setRows] = useState<InventoryRow[]>([]);
 
+  const goBack = useCallback(() => {
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      router.back();
+      return;
+    }
+    router.push('/dashboard');
+  }, [router]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -118,7 +126,7 @@ export default function ProductDetailsPage() {
             <strong>{user?.name || 'User'}</strong>
             <span>{user?.role || 'role'}</span>
           </div>
-          <button className="ghost-btn" onClick={() => router.push('/dashboard')}>Back to Dashboard</button>
+          <button className="ghost-btn" onClick={() => goBack()}>Back</button>
         </div>
       </header>
 

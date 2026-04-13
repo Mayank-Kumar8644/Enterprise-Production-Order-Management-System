@@ -22,6 +22,7 @@ import type {
   FabricInventory,
   InventoryStatus,
   InventorySource,
+  MetaFieldEntry,
   Order,
   OrderStatus,
   OrderItem,
@@ -112,6 +113,39 @@ const extractMoneyAmount = (...candidates: unknown[]): number => {
     if (parsed > 0) return parsed;
   }
   return 0;
+};
+
+const normalizeMetafieldEntry = (entry: any): MetaFieldEntry | null => {
+  const key = String(entry?.key || '').trim();
+  const value = String(entry?.value || '').trim();
+  if (!key || !value) return null;
+  const namespace = String(entry?.namespace || '').trim() || undefined;
+  const type = String(entry?.type || '').trim() || undefined;
+  return {
+    namespace,
+    key,
+    value,
+    type,
+  };
+};
+
+const normalizeMetafields = (raw: unknown): MetaFieldEntry[] => {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((entry) => normalizeMetafieldEntry(entry))
+    .filter((entry): entry is MetaFieldEntry => !!entry);
+};
+
+const attributesToMetafields = (attributes: unknown): MetaFieldEntry[] => {
+  if (!Array.isArray(attributes)) return [];
+  return attributes
+    .map((attribute: any) => normalizeMetafieldEntry({
+      namespace: 'custom_attribute',
+      key: attribute?.key,
+      value: attribute?.value,
+      type: 'single_line_text_field',
+    }))
+    .filter((entry): entry is MetaFieldEntry => !!entry);
 };
 
 const normalizePaymentType = (value: unknown): PaymentType => {
@@ -235,6 +269,7 @@ const normalizeOrders = (raw: any[]): Order[] => {
     status: normalizeOrderStatus(entry?.status || entry?.orderStatus),
     orderNotes: String(entry?.orderNotes || '').trim() || undefined,
     adminNote: String(entry?.adminNote || entry?.orderNotes || '').trim() || undefined,
+    metafields: normalizeMetafields(entry?.metafields),
     totalItems: Number(entry?.totalItems || 0),
     createdAt: String(entry?.createdAt || now),
     updatedAt: String(entry?.updatedAt || now),
@@ -295,6 +330,7 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     unitPrice: extractMoneyAmount(entry?.unitPrice, entry?.price, entry?.variantPrice),
     linePrice: extractMoneyAmount(entry?.linePrice, entry?.totalPrice, entry?.subtotal, Number(entry?.quantity || 1) * extractMoneyAmount(entry?.unitPrice, entry?.price, entry?.variantPrice)),
     currencyCode: String(entry?.currencyCode || entry?.currency || '').trim() || undefined,
+    metafields: normalizeMetafields(entry?.metafields),
     dueDate: String(entry?.dueDate || nowDate).slice(0, 10),
     createdAt: String(entry?.createdAt || nowIso),
     currentStage: normalizeStage(entry?.currentStage || entry?.workflowStatus),
@@ -918,6 +954,9 @@ export const buildShopifyPreviewState = (
           unitPrice,
           linePrice: quantity > 0 ? (lineTotal / quantity) : lineTotal,
           currencyCode,
+          metafields: normalizeMetafields(lineItem?.metafields).length
+            ? normalizeMetafields(lineItem?.metafields)
+            : attributesToMetafields(lineItem?.customAttributes),
           dueDate: computedDueDate,
           createdAt,
           handworkRequired: previousItem?.handworkRequired ?? false,
@@ -962,6 +1001,9 @@ export const buildShopifyPreviewState = (
       status,
       orderNotes: previousOrder?.orderNotes || String(order?.note || '').trim() || undefined,
       adminNote: previousOrder?.adminNote || previousOrder?.orderNotes || undefined,
+      metafields: normalizeMetafields(order?.metafields).length
+        ? normalizeMetafields(order?.metafields)
+        : normalizeMetafields(previousOrder?.metafields),
       totalItems: lineItems.reduce((sum: number, lineItem: any) => sum + Math.max(1, Number(lineItem?.quantity || 1)), 0),
       createdAt,
       updatedAt: new Date().toISOString(),
@@ -1106,6 +1148,14 @@ const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
           shopMoney {
             amount
             currencyCode
+          }
+        }
+        metafields(first: 30) {
+          nodes {
+            namespace
+            key
+            value
+            type
           }
         }
         customer {
@@ -1354,6 +1404,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     totalPriceSet: order.totalPriceSet || null,
+    metafields: normalizeMetafields(order?.metafields?.nodes || order?.metafields || []),
     customer: order.customer ? {
       id: order.customer.id,
       displayName: order.customer.displayName,
@@ -1383,6 +1434,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
           value: String(attribute?.value || '').trim(),
         })).filter((attribute: any) => attribute.key || attribute.value)
         : [],
+      metafields: attributesToMetafields(item.customAttributes),
     })),
   })).filter((order: any) => {
     if (!activeOnly) return true;
@@ -1525,6 +1577,11 @@ const signatureForState = (state: AppState) => {
       orderValue: order.orderValue,
       totalItems: order.totalItems,
       createdAt: order.createdAt,
+      metafields: (order.metafields || []).map((entry) => ({
+        namespace: entry.namespace,
+        key: entry.key,
+        value: entry.value,
+      })),
     })),
     items: state.items.map((item) => ({
       id: item.id,
@@ -1533,6 +1590,14 @@ const signatureForState = (state: AppState) => {
       currentStage: item.currentStage,
       barcode: item.barcode,
       createdAt: item.createdAt,
+      unitPrice: item.unitPrice,
+      linePrice: item.linePrice,
+      currencyCode: item.currencyCode,
+      metafields: (item.metafields || []).map((entry) => ({
+        namespace: entry.namespace,
+        key: entry.key,
+        value: entry.value,
+      })),
     })),
     inventory: state.inventory.map((entry) => ({
       id: entry.id,

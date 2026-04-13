@@ -50,6 +50,13 @@ export type StageTimelineEntry = {
   workerName?: string;
 };
 
+export type MetaFieldEntry = {
+  namespace?: string;
+  key: string;
+  value: string;
+  type?: string;
+};
+
 export type User = {
   id: number;
   name: string;
@@ -140,6 +147,7 @@ export type OrderItem = {
   unitPrice?: number;
   linePrice?: number;
   currencyCode?: string;
+  metafields?: MetaFieldEntry[];
   dueDate: string;
   createdAt: string;
   currentStage?: WorkflowStage;
@@ -164,6 +172,7 @@ export type Order = {
   status: OrderStatus;
   orderNotes?: string;
   adminNote?: string;
+  metafields?: MetaFieldEntry[];
   totalItems?: number;
   createdAt: string;
   updatedAt: string;
