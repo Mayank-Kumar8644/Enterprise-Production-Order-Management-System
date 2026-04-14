@@ -1577,14 +1577,23 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
     });
 
     if (!response.ok) {
+      if (options?.allowSlowFallback) {
+        return await fetchDirectShopifyPreviewPayload({ search: options?.search });
+      }
       return null;
     }
 
     const payload = await response.json().catch(() => null);
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
+    if (options?.allowSlowFallback) {
+      return await fetchDirectShopifyPreviewPayload({ search: options?.search });
+    }
     return null;
   } catch {
+    if (options?.allowSlowFallback) {
+      return await fetchDirectShopifyPreviewPayload({ search: options?.search });
+    }
     return null;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
@@ -1707,7 +1716,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   if (shouldRunPreviewSync) {
     const previewPayload = await fetchShopifyPreviewPayload({
       timeoutMs: options?.forceSync ? 60_000 : 12_000,
-      allowSlowFallback: false,
+      allowSlowFallback: !!options?.forceSync,
     });
     if (!previewPayload && options?.forceSync) {
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
