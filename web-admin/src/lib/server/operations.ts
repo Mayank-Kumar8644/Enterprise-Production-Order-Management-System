@@ -463,6 +463,10 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   const action = String(payload.action || '').trim();
 
   if (action === 'generate-qr') {
+    if (typeof item.inventoryUsed !== 'boolean' || (item.inventoryStatus || 'pending') === 'pending') {
+      throw new Error('Complete inventory decision (In Inventory / Not In Inventory) before generating QR/Barcode.');
+    }
+
     const now = new Date().toISOString();
     item.qrGeneratedAt = now;
     item.qrGeneratedBy = payload.workerId ? Number(payload.workerId) : undefined;
@@ -618,10 +622,6 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   if (action === 'inventory-decision') {
-    if (!item.qrGeneratedAt) {
-      throw new Error('Generate QR/Barcode first before inventory decision.');
-    }
-
     const useInventory = !!payload.useInventory;
     const totalQuantity = Math.max(1, Math.floor(Number(item.quantity || 1)));
 

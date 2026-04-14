@@ -447,7 +447,7 @@ export default function DashboardPage() {
   const navigateTab = useCallback((tab: ViewTab) => {
     if (tab === 'fabric') return;
     setViewTab(tab);
-    const path = tab === 'home' ? '/dashboard' : `/dashboard/${tab}`;
+    const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
     router.push(path);
   }, [router]);
 
@@ -524,11 +524,13 @@ export default function DashboardPage() {
       setError(null);
     }
     try {
-      const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId);
-      setCurrentUser(auth.user);
-
       const dashboardPath = forceSync ? '/api/dashboard?sync=1' : '/api/dashboard';
-      const data = await apiGet<DashboardPayload>(dashboardPath, activeStateId);
+      const [auth, data] = await Promise.all([
+        apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId),
+        apiGet<DashboardPayload>(dashboardPath, activeStateId),
+      ]);
+
+      setCurrentUser(auth.user);
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
@@ -1465,7 +1467,8 @@ export default function DashboardPage() {
   };
 
   const exportCodesPdf = async () => {
-    const rows = selectedCodeRows.length ? selectedCodeRows : filteredCodeRows;
+    const rows = (selectedCodeRows.length ? selectedCodeRows : filteredCodeRows)
+      .filter((row) => String(row.value || '').trim());
     if (!rows.length) {
       setError('No barcodes available to export.');
       return;
@@ -1482,6 +1485,7 @@ export default function DashboardPage() {
       for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
         const batchStart = batchIndex * PDF_EXPORT_BATCH_SIZE;
         const batchRows = rows.slice(batchStart, batchStart + PDF_EXPORT_BATCH_SIZE);
+        let skippedRows = 0;
         const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
         const pageWidth = pdf.internal.pageSize.getWidth();
         const pageHeight = pdf.internal.pageSize.getHeight();
@@ -1513,7 +1517,13 @@ export default function DashboardPage() {
 
           const x = margin + column * (cardWidth + gap);
           const y = cursorY;
-          const image = await renderCodeDataUrl(canvas, codeMode, row.value, barcodeRenderer, qrRenderer);
+          let image: string;
+          try {
+            image = await renderCodeDataUrl(canvas, codeMode, row.value, barcodeRenderer, qrRenderer);
+          } catch {
+            skippedRows += 1;
+            continue;
+          }
 
           pdf.setDrawColor(220);
           pdf.setFillColor(255, 255, 255);
@@ -1548,6 +1558,10 @@ export default function DashboardPage() {
           ? `${baseName}-part-${batchIndex + 1}-of-${totalBatches}.pdf`
           : `${baseName}.pdf`;
         pdf.save(fileName);
+
+        if (skippedRows > 0) {
+          showNotice('error', `Skipped ${skippedRows} invalid code row(s) during export.`, { durationMs: 5000 });
+        }
       }
     } catch (err) {
       setError((err as Error).message || 'Could not generate the PDF file.');
@@ -2102,8 +2116,8 @@ export default function DashboardPage() {
   const manufacturingRows = useMemo(() => {
     const rows = manufacturingItems.filter((entry) => {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
-      if (manufacturingTab === 'pending') return entry.order.status === 'confirmed' && !entry.qrGeneratedAt;
-      if (manufacturingTab === 'qr') return !!entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') === 'pending';
+      if (manufacturingTab === 'pending') return entry.order.status === 'confirmed' && !entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') !== 'pending';
+      if (manufacturingTab === 'qr') return entry.order.status === 'confirmed' && !entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') === 'pending';
       if (manufacturingTab === 'master-cutter') return (entry.inventoryStatus === 'out_of_stock') && ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
@@ -2168,7 +2182,7 @@ export default function DashboardPage() {
       }
       setSelectedPendingItems({});
       await loadDashboard(stateId, false, true);
-      setManufacturingTab('qr');
+      setManufacturingTab('master-cutter');
       showNotice('success', `Generated QR/barcode for ${selectedPendingItemIds.length} item(s).`);
     } catch (err) {
       const message = (err as Error).message || 'QR generation failed.';
@@ -2482,8 +2496,8 @@ export default function DashboardPage() {
                 <div className="shopify-section-head">
                   <h3>Manufacturing</h3>
                   <div className="action-row">
-                    <button className={manufacturingTab === 'pending' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('pending')}>Pending Orders</button>
-                    <button className={manufacturingTab === 'qr' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qr')}>QR Generated</button>
+                    <button className={manufacturingTab === 'qr' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qr')}>Inventory Check</button>
+                    <button className={manufacturingTab === 'pending' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('pending')}>Ready for QR</button>
                     <button className={manufacturingTab === 'master-cutter' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('master-cutter')}>Master Cutter</button>
                     <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
                     <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>

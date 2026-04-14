@@ -14,6 +14,7 @@ import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-si
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || '').trim();
+const isTransientSignInDataError = (message: string) => /supabase|sign in data|temporarily unavailable|timeout|network/i.test(message);
 
 const resetGoogleAuthSession = async () => {
   try {
@@ -100,7 +101,14 @@ export const LoginScreen = () => {
     setLoadingMessage('Validating phone number...');
     try {
       const normalizedPhone = normalizePhone(phoneNumber);
-      await apiClient.post('/auth/precheck-phone', { phone: normalizedPhone });
+      try {
+        await apiClient.post('/auth/precheck-phone', { phone: normalizedPhone });
+      } catch (precheckError: any) {
+        const precheckMessage = String(precheckError?.response?.data?.message || precheckError?.message || '').trim();
+        if (!isTransientSignInDataError(precheckMessage)) {
+          throw precheckError;
+        }
+      }
 
       setLoadingMessage('Sending verification code...');
       const nextConfirmation = await auth().signInWithPhoneNumber(normalizePhone(phoneNumber));
@@ -141,7 +149,12 @@ export const LoginScreen = () => {
         throw new Error('OTP session expired. Please request a new code.');
       }
     } catch (e: any) {
-      Alert.alert('Sign In Failed', e?.response?.data?.message || e?.message || 'Invalid code');
+      const message = String(e?.response?.data?.message || e?.message || 'Invalid code');
+      if (isTransientSignInDataError(message)) {
+        Alert.alert('Sign In Failed', 'Sign-in data fetch is temporarily unavailable. Please retry in a few seconds.');
+      } else {
+        Alert.alert('Sign In Failed', message);
+      }
     } finally {
       setLoading(false);
       setLoadingMessage('');
@@ -191,7 +204,12 @@ export const LoginScreen = () => {
       }
 
       await resetGoogleAuthSession();
-      Alert.alert('Google sign-in failed', error?.response?.data?.message || error?.message || 'Unable to sign in with Google.');
+      const message = String(error?.response?.data?.message || error?.message || 'Unable to sign in with Google.');
+      if (isTransientSignInDataError(message)) {
+        Alert.alert('Google sign-in failed', 'Sign-in data fetch is temporarily unavailable. Please retry in a few seconds.');
+      } else {
+        Alert.alert('Google sign-in failed', message);
+      }
     } finally {
       setLoading(false);
       setLoadingMessage('');

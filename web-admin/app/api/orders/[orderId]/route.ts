@@ -1,7 +1,41 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { updateOrder } from '@/lib/server/operations';
-import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
+
+export async function GET(
+  request: Request,
+  context: { params: { orderId: string } }
+) {
+  const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
+  if (!auth.ok) return auth.response;
+
+  try {
+    const orderId = String(context.params.orderId || '').trim();
+    if (!orderId) {
+      return fail('orderId is required.', 400);
+    }
+
+    const stateId = getStateIdFromRequest(request);
+    const state = await loadState({ stateId, skipSync: true });
+
+    const order = state.orders.find((entry) => entry.id === orderId);
+    if (!order) {
+      return fail('Order not found.', 404);
+    }
+
+    const items = state.items.filter((entry) => entry.orderId === orderId);
+    return ok({
+      order: {
+        ...order,
+        items,
+      },
+      readyInventory: state.inventory,
+    });
+  } catch (error) {
+    return fail('Unable to load order.', 500, (error as Error).message);
+  }
+}
 
 export async function PATCH(
   request: Request,

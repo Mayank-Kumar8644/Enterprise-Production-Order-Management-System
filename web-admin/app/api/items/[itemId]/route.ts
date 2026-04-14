@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { updateItem } from '@/lib/server/operations';
-import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 
 const MANAGE_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'manufacturing_manager']);
 const WORKER_REQUIRED_STAGES = new Set(['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework']);
@@ -59,6 +59,54 @@ const applyBatchItemUpdate = (
     updateItem(state, itemId, { itemNotes: batch.itemNotes });
   }
 };
+
+export async function GET(
+  request: Request,
+  context: { params: { itemId: string } }
+) {
+  const auth = await requireRoles(request, [
+    'admin',
+    'manager',
+    'manufacturing_manager',
+    'customer_support',
+    'cutting',
+    'tailor',
+    'handwork',
+    'qc',
+    'packing',
+  ]);
+  if (!auth.ok) return auth.response;
+
+  try {
+    const itemId = String(context.params.itemId || '').trim();
+    if (!itemId) {
+      return fail('itemId is required.', 400);
+    }
+
+    const stateId = getStateIdFromRequest(request);
+    const state = await loadState({ stateId, skipSync: true });
+    const item = state.items.find((entry) => entry.id === itemId || entry.barcode === itemId);
+    if (!item) {
+      return fail('Item not found.', 404);
+    }
+
+    const order = state.orders.find((entry) => entry.id === item.orderId);
+    if (!order) {
+      return fail('Order not found for this item.', 404);
+    }
+
+    const orderItems = state.items.filter((entry) => entry.orderId === order.id);
+    return ok({
+      order: {
+        ...order,
+        items: orderItems,
+      },
+      item,
+    });
+  } catch (error) {
+    return fail('Unable to load item.', 500, (error as Error).message);
+  }
+}
 
 export async function PATCH(
   request: Request,

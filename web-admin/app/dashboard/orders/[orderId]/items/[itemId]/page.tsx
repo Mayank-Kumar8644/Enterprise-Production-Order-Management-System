@@ -65,8 +65,9 @@ type SessionUser = {
   role: string;
 };
 
-type DashboardPayload = {
-  allOrders: OrderRow[];
+type ItemDetailsPayload = {
+  order: OrderRow;
+  item: ItemRow;
 };
 
 const stageLabel = (stage: string) => String(stage || '')
@@ -108,22 +109,19 @@ export default function OrderItemDetailsPage() {
     setError(null);
 
     try {
-      const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', stateId);
+      const [auth, payload] = await Promise.all([
+        apiGet<{ user: SessionUser }>('/api/auth/me', stateId),
+        apiGet<ItemDetailsPayload>(`/api/items/${encodeURIComponent(itemId)}`, stateId),
+      ]);
+
       setUser(auth.user);
 
-      const payload = await apiGet<DashboardPayload>('/api/dashboard', stateId);
-      const foundOrder = payload.allOrders.find((candidate) => candidate.id === orderId);
-      if (!foundOrder) {
-        throw new Error('Order not found.');
-      }
-
-      const foundItem = foundOrder.items.find((candidate) => candidate.id === itemId);
-      if (!foundItem) {
+      if (payload.order.id !== orderId) {
         throw new Error('Item not found for this order.');
       }
 
-      setOrder(foundOrder);
-      setItem(foundItem);
+      setOrder(payload.order);
+      setItem(payload.item);
     } catch (err) {
       setError((err as Error).message || 'Unable to load item details.');
       setOrder(null);

@@ -78,15 +78,8 @@ type ReadyInventoryRow = {
   source: string;
 };
 
-type SessionUser = {
-  id: number;
-  name: string;
-  role: string;
-  interface: 'admin' | 'manager';
-};
-
-type DashboardPayload = {
-  allOrders: OrderRow[];
+type OrderDetailsPayload = {
+  order: OrderRow;
   readyInventory: ReadyInventoryRow[];
 };
 
@@ -125,7 +118,6 @@ export default function OrderDetailsPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [user, setUser] = useState<SessionUser | null>(null);
   const [order, setOrder] = useState<OrderRow | null>(null);
   const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>([]);
   const [orderDraft, setOrderDraft] = useState({
@@ -151,28 +143,22 @@ export default function OrderDetailsPage() {
     setError(null);
     setNotice(null);
     try {
-      const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', stateId);
-      setUser(auth.user);
-      const payload = await apiGet<DashboardPayload>('/api/dashboard', stateId);
-      const found = payload.allOrders.find((entry) => entry.id === orderId);
-      if (!found) {
-        setError('Order not found.');
-        setOrder(null);
-      } else {
-        setOrder(found);
-        setReadyInventory(payload.readyInventory || []);
-        setOrderDraft({
-          address: found.address || '',
-          phone: found.phone || '',
-          pincode: found.pincode || '',
-          shippingMethod: found.shippingMethod || '',
-          awbNumber: found.awbNumber || '',
-          orderNotes: found.orderNotes || found.adminNote || '',
-        });
-        setItemStageDraft(Object.fromEntries(found.items.map((item) => [item.id, item.currentStage || item.workflowStatus || 'confirmed'])));
-        setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
-        setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
-      }
+      const payload = await apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId);
+      const found = payload.order;
+
+      setOrder(found);
+      setReadyInventory(payload.readyInventory || []);
+      setOrderDraft({
+        address: found.address || '',
+        phone: found.phone || '',
+        pincode: found.pincode || '',
+        shippingMethod: found.shippingMethod || '',
+        awbNumber: found.awbNumber || '',
+        orderNotes: found.orderNotes || found.adminNote || '',
+      });
+      setItemStageDraft(Object.fromEntries(found.items.map((item) => [item.id, item.currentStage || item.workflowStatus || 'confirmed'])));
+      setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
+      setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
     } catch (err) {
       setError((err as Error).message || 'Unable to load order details.');
       setOrder(null);
@@ -336,7 +322,6 @@ export default function OrderDetailsPage() {
     try {
       await apiPatch(`/api/items/${item.id}`, {
         action: 'generate-qr',
-        workerId: user?.id,
       }, stateId);
       await loadOrder();
       setInfo('QR generated for item.');
@@ -345,7 +330,7 @@ export default function OrderDetailsPage() {
     } finally {
       setSaving(false);
     }
-  }, [user?.id, stateId, loadOrder, setInfo]);
+  }, [stateId, loadOrder, setInfo]);
 
   const decideInventory = useCallback(async (item: ItemRow, useInventory: boolean) => {
     setSaving(true);
@@ -408,7 +393,6 @@ export default function OrderDetailsPage() {
         action: 'qc',
         approved,
         rejectionReason,
-        inspectorId: user?.id,
       }, stateId);
       await loadOrder();
       setInfo(approved ? 'QC approved.' : 'QC rejected.');
@@ -417,7 +401,7 @@ export default function OrderDetailsPage() {
     } finally {
       setSaving(false);
     }
-  }, [user?.id, stateId, loadOrder, setInfo]);
+  }, [stateId, loadOrder, setInfo]);
 
   const advanceItem = useCallback(async (item: ItemRow) => {
     const current = String(item.currentStage || item.workflowStatus || '');
