@@ -1736,7 +1736,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       timeoutMs: options?.forceSync ? 60_000 : 12_000,
       allowSlowFallback: false,
     });
-    if (!previewPayload && options?.forceSync && isEffectivelyEmptyState(nextState)) {
+    if (!previewPayload && options?.forceSync) {
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
     }
     if (previewPayload) {
