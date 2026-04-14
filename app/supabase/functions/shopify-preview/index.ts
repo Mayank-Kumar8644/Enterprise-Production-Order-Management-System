@@ -462,6 +462,7 @@ function mapShopifyOrder(order: any) {
       country: billingAddress.country || null,
     } : null,
     lineItems: (order.lineItems?.nodes || []).map((item: any) => ({
+      id: item.id,
       title: item.title,
       quantity: item.quantity,
       sku: item.sku,
@@ -604,6 +605,7 @@ const ORDERS_QUERY = `#graphql
         }
         lineItems(first: 250) {
           nodes {
+              id
             title
             quantity
             sku
@@ -692,6 +694,7 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
         }
         lineItems(first: 250) {
           nodes {
+            id
             title
             quantity
             sku
