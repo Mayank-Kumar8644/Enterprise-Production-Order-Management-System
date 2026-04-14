@@ -442,8 +442,8 @@ export default function OrderDetailsPage() {
         <BrandMotion />
         <div className="header-actions">
           <div className="user-chip">
-            <strong>{user?.name || 'User'}</strong>
-            <span>{user?.role || 'unknown role'}</span>
+            <strong>Order Details</strong>
+            <span>{stateId}</span>
           </div>
           <button className="ghost-btn" onClick={() => goBack()}>Back</button>
         </div>

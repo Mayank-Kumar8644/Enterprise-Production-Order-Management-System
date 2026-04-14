@@ -5,8 +5,14 @@ import { mockAxiosAdapter } from '../mock/mockBackend';
 const rawApiUrl = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
 const isLocalHostUrl = /localhost|127\.0\.0\.1/.test(rawApiUrl);
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
-const useRemoteApi = !!rawApiUrl && (!isLocalHostUrl || forceRemoteApi);
+const enableLocalAdapter = String(process.env.EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER || '').trim() === '1';
+const useRemoteApi = !!rawApiUrl && (!isLocalHostUrl || forceRemoteApi || !enableLocalAdapter);
+const useLocalAdapter = !useRemoteApi && enableLocalAdapter;
 const localAdapterBaseUrl = 'http://local-adapter';
+
+if (!useRemoteApi && !useLocalAdapter) {
+  throw new Error('API is not configured. Set EXPO_PUBLIC_API_URL for production API, or set EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER=1 only for local testing.');
+}
 
 export const apiClient = axios.create({
   baseURL: useRemoteApi ? rawApiUrl : localAdapterBaseUrl,
@@ -14,7 +20,7 @@ export const apiClient = axios.create({
   headers: {
     'Content-Type': 'application/json',
   },
-  ...(useRemoteApi ? {} : { adapter: mockAxiosAdapter }),
+  ...(useLocalAdapter ? { adapter: mockAxiosAdapter } : {}),
 });
 
 apiClient.interceptors.request.use((config) => {
