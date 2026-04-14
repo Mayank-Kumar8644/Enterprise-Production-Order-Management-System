@@ -87,6 +87,7 @@ export default function OrderItemDetailsPage() {
   const [order, setOrder] = useState<OrderRow | null>(null);
   const [item, setItem] = useState<ItemRow | null>(null);
   const barcodeSvgRef = useRef<SVGSVGElement | null>(null);
+  const panelInnerStyle = useMemo(() => ({ width: '94%', margin: '0 auto' as const }), []);
 
   const goBack = useCallback(() => {
     if (typeof window !== 'undefined' && window.history.length > 1) {
@@ -248,23 +249,25 @@ export default function OrderItemDetailsPage() {
 
           <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 400px) minmax(0, 1fr)', gap: 16, alignItems: 'start' }}>
             <section className="panel" style={{ margin: 0, padding: 12, overflow: 'hidden', minHeight: 0 }}>
-              {item.productImage ? (
-                <Image
-                  src={item.productImage}
-                  alt={item.productName}
-                  width={400}
-                  height={520}
-                  unoptimized
-                  style={{ width: '100%', height: 'auto', borderRadius: 14, border: '1px solid #e8c8d0', objectFit: 'cover' }}
-                />
-              ) : (
-                <div className="field-hint">No image available.</div>
-              )}
+              <div style={panelInnerStyle}>
+                {item.productImage ? (
+                  <Image
+                    src={item.productImage}
+                    alt={item.productName}
+                    width={400}
+                    height={520}
+                    unoptimized
+                    style={{ width: '100%', height: 'auto', borderRadius: 14, border: '1px solid #e8c8d0', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <div className="field-hint">No image available.</div>
+                )}
+              </div>
             </section>
 
             <div style={{ display: 'grid', gap: 12 }}>
               <section className="panel" style={{ margin: 0, minHeight: 0 }}>
-                <div className="history-grid">
+                <div className="history-grid" style={panelInnerStyle}>
                   <div className="mini-row"><strong>SKU</strong><span>{item.sku}</span></div>
                   <div className="mini-row"><strong>Size</strong><span>{item.size}</span></div>
                   <div className="mini-row"><strong>Quantity</strong><span>{item.quantity}</span></div>
@@ -275,31 +278,36 @@ export default function OrderItemDetailsPage() {
               </section>
 
               <section className="panel" style={{ margin: 0, minHeight: 0 }}>
-                <h3 style={{ marginTop: 0 }}>Barcode</h3>
-                <div className="barcode-row" style={{ alignItems: 'center', gridTemplateColumns: '1fr' }}>
-                  <svg ref={barcodeSvgRef} aria-label={`Barcode for ${item.barcode}`} style={{ width: '100%', maxWidth: '920px' }} />
-                  <div className="field-hint" style={{ wordBreak: 'break-all', textAlign: 'center' }}>{item.barcode}</div>
+                <div style={panelInnerStyle}>
+                  <h3 style={{ marginTop: 0 }}>Barcode</h3>
+                  <div className="barcode-row" style={{ alignItems: 'center', gridTemplateColumns: '1fr' }}>
+                    <svg ref={barcodeSvgRef} aria-label={`Barcode for ${item.barcode}`} style={{ width: '100%', maxWidth: '920px' }} />
+                    <div className="field-hint" style={{ wordBreak: 'break-all', textAlign: 'center' }}>{item.barcode}</div>
+                  </div>
                 </div>
               </section>
 
               {!hasPricing ? <p className="field-hint">Pricing will appear after the next successful Shopify refresh.</p> : pricing.fallback ? <p className="field-hint">Price is estimated from order total because Shopify line-level amount was unavailable for this item.</p> : null}
 
               <section className="panel" style={{ margin: 0, minHeight: 0 }}>
-                <h3 style={{ marginTop: 0 }}>Timeline</h3>
-                <ol style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 8 }}>
-                  {timelineRows.map((row, index) => (
-                    <li key={`${item.id}-timeline-${index}`}>
-                      <div style={{ display: 'grid', gap: 2 }}>
-                        <strong>{row.label}</strong>
-                        {row.at ? <span className="field-hint">{new Date(row.at).toLocaleString()}</span> : null}
-                        {row.worker ? <span className="field-hint">{row.worker}</span> : null}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+                <div style={panelInnerStyle}>
+                  <h3 style={{ marginTop: 0 }}>Timeline</h3>
+                  <ol style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 8 }}>
+                    {timelineRows.map((row, index) => (
+                      <li key={`${item.id}-timeline-${index}`}>
+                        <div style={{ display: 'grid', gap: 2 }}>
+                          <strong>{row.label}</strong>
+                          {row.at ? <span className="field-hint">{new Date(row.at).toLocaleString()}</span> : null}
+                          {row.worker ? <span className="field-hint">{row.worker}</span> : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
               </section>
 
               <section className="panel" style={{ margin: 0, minHeight: 0 }}>
+                <div style={panelInnerStyle}>
                 <h3 style={{ marginTop: 0 }}>Item Metafields</h3>
                 {item.metafields?.length ? (
                   <div className="history-grid">
@@ -313,9 +321,11 @@ export default function OrderItemDetailsPage() {
                 ) : (
                   <p className="field-hint">No item metafields available.</p>
                 )}
+                </div>
               </section>
 
               <section className="panel" style={{ margin: 0, minHeight: 0 }}>
+                <div style={panelInnerStyle}>
                 <h3 style={{ marginTop: 0 }}>Order Metafields</h3>
                 {order.metafields?.length ? (
                   <div className="history-grid">
@@ -329,6 +339,7 @@ export default function OrderItemDetailsPage() {
                 ) : (
                   <p className="field-hint">No order metafields available.</p>
                 )}
+                </div>
               </section>
             </div>
           </div>
