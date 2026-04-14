@@ -1,7 +1,19 @@
 import { requireRoles } from '@/lib/server/auth';
+import type { AppState } from '@/lib/server/domain';
 import { getDashboardPayload } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
 import { getStateIdFromRequest, loadState } from '@/lib/server/state';
+
+const EMPTY_STATE: AppState = {
+  users: [],
+  inventory: [],
+  fabricInventory: [],
+  productFabricRules: [],
+  items: [],
+  orders: [],
+  notifications: [],
+  otps: {},
+};
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -20,7 +32,7 @@ export async function GET(request: Request) {
   } catch (error) {
     const details = (error as Error).message;
     if (/supabase is not configured/i.test(details)) {
-      return fail('Dashboard storage is not configured on the server. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.', 503, details);
+      return ok(getDashboardPayload(EMPTY_STATE));
     }
     return fail('Unable to load dashboard data.', 500, details);
   }
