@@ -32,11 +32,6 @@ import type {
   WorkflowStage,
 } from './domain';
 
-const globalState = globalThis as unknown as {
-  __indubinduWebStateById?: Record<string, AppState>;
-  __indubinduWebStateAtById?: Record<string, number>;
-};
-
 const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([SHOPIFY_CACHE_STATE_ID]);
 const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
@@ -71,17 +66,6 @@ export const getStateIdFromRequest = (request: Request) => {
   const token = String(request.headers.get(STATE_ID_HEADER) || '').trim();
   if (!token) return SHOPIFY_CACHE_STATE_ID;
   return ALLOWED_STATE_IDS.has(token) ? token : SHOPIFY_CACHE_STATE_ID;
-};
-
-const getCachedState = (stateId: string) => {
-  return globalState.__indubinduWebStateById?.[stateId];
-};
-
-const setCachedState = (stateId: string, state: AppState) => {
-  if (!globalState.__indubinduWebStateById) globalState.__indubinduWebStateById = {};
-  if (!globalState.__indubinduWebStateAtById) globalState.__indubinduWebStateAtById = {};
-  globalState.__indubinduWebStateById[stateId] = state;
-  globalState.__indubinduWebStateAtById[stateId] = Date.now();
 };
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
@@ -1653,12 +1637,6 @@ const signatureForState = (state: AppState) => {
   });
 };
 
-const shouldSkipSync = (stateId: string) => {
-  const last = globalState.__indubinduWebStateAtById?.[stateId];
-  if (!last) return false;
-  return Date.now() - last < SHOPIFY_SYNC_INTERVAL_MS;
-};
-
 export async function loadState(options?: { stateId?: string; forceSync?: boolean; skipSync?: boolean }): Promise<AppState> {
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
 
@@ -1725,7 +1703,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   const shouldRunPreviewSync = stateId === SHOPIFY_CACHE_STATE_ID
     && SHOPIFY_SYNC_FROM_PREVIEW
     && !options?.skipSync
-    && (options?.forceSync || (!shouldSkipSync(stateId) && !rowIsFresh));
+    && (options?.forceSync || !rowIsFresh);
 
   if (shouldRunPreviewSync) {
     const previewPayload = await fetchShopifyPreviewPayload({
@@ -1765,7 +1743,6 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       }, { onConflict: 'id' });
   }
 
-  setCachedState(stateId, nextState);
   return clone(nextState);
 }
 
@@ -1776,7 +1753,6 @@ export async function saveState(
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
 
   const normalized = normalizeState(state);
-  setCachedState(stateId, clone(normalized));
 
   const supabaseClient = requireSupabaseClient();
 
