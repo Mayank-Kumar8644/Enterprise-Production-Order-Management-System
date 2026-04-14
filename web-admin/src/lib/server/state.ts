@@ -1554,14 +1554,9 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
     }
     url.searchParams.set('_ts', String(Date.now()));
 
-    const previewAuthToken = String(SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY || '').trim();
     const previewHeaders: Record<string, string> = {
       Accept: 'application/json',
     };
-    if (previewAuthToken) {
-      previewHeaders.apikey = previewAuthToken;
-      previewHeaders.Authorization = `Bearer ${previewAuthToken}`;
-    }
 
     const controller = new AbortController();
     const timeoutMs = Math.max(3_000, Number(options?.timeoutMs || 12_000));
