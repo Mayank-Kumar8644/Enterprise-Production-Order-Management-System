@@ -31,9 +31,7 @@ export async function GET(request: Request) {
     return ok(getDashboardPayload(state));
   } catch (error) {
     const details = (error as Error).message;
-    if (/supabase is not configured/i.test(details)) {
-      return ok(getDashboardPayload(EMPTY_STATE));
-    }
-    return fail('Unable to load dashboard data.', 500, details);
+    console.error('[dashboard] state load failed, serving empty payload:', details);
+    return ok(getDashboardPayload(EMPTY_STATE));
   }
 }
