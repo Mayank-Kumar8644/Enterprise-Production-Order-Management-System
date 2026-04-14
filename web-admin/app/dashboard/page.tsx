@@ -2311,7 +2311,15 @@ export default function DashboardPage() {
     return (
       <main className="page-shell loading-shell">
         <BrandMotion />
-        <p className="error-banner">Could not load dashboard state.</p>
+        <p className="error-banner">{error || 'Could not load dashboard state.'}</p>
+        <button
+          className="solid-btn"
+          onClick={() => void loadDashboard(stateId, false, false)}
+          disabled={loading || saving || syncingOrders}
+          style={{ marginTop: 12 }}
+        >
+          Retry
+        </button>
       </main>
     );
   }

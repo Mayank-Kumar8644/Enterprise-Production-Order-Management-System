@@ -14,12 +14,25 @@ function buildHeaders(stateId?: WebStateId) {
   };
 }
 
+async function parseApiPayload(response: Response): Promise<any> {
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('application/json')) {
+    return response.json();
+  }
+
+  const raw = await response.text();
+  return {
+    ok: false,
+    message: raw?.slice(0, 200)?.trim() || `Request failed: ${response.status}`,
+  };
+}
+
 export async function apiGet<T>(url: string, stateId?: WebStateId): Promise<T> {
   const response = await fetch(url, {
     cache: 'no-store',
     headers: buildHeaders(stateId),
   });
-  const payload = await response.json();
+  const payload = await parseApiPayload(response);
   if (!response.ok || !payload?.ok) {
     throw new Error(payload?.message || `Request failed: ${response.status}`);
   }
@@ -35,7 +48,7 @@ export async function apiPatch<T>(url: string, body: Record<string, unknown>, st
     },
     body: JSON.stringify(body),
   });
-  const payload = await response.json();
+  const payload = await parseApiPayload(response);
   if (!response.ok || !payload?.ok) {
     throw new Error(payload?.message || `Request failed: ${response.status}`);
   }
@@ -51,7 +64,7 @@ export async function apiPost<T>(url: string, body: Record<string, unknown>, sta
     },
     body: JSON.stringify(body),
   });
-  const payload = await response.json();
+  const payload = await parseApiPayload(response);
   if (!response.ok || !payload?.ok) {
     throw new Error(payload?.message || `Request failed: ${response.status}`);
   }
@@ -63,7 +76,7 @@ export async function apiDelete<T>(url: string, stateId?: WebStateId): Promise<T
     method: 'DELETE',
     headers: buildHeaders(stateId),
   });
-  const payload = await response.json();
+  const payload = await parseApiPayload(response);
   if (!response.ok || !payload?.ok) {
     throw new Error(payload?.message || `Request failed: ${response.status}`);
   }

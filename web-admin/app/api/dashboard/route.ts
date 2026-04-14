@@ -18,6 +18,10 @@ export async function GET(request: Request) {
     });
     return ok(getDashboardPayload(state));
   } catch (error) {
-    return fail('Unable to load dashboard data.', 500, (error as Error).message);
+    const details = (error as Error).message;
+    if (/supabase is not configured/i.test(details)) {
+      return fail('Dashboard storage is not configured on the server. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.', 503, details);
+    }
+    return fail('Unable to load dashboard data.', 500, details);
   }
 }
