@@ -668,6 +668,8 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
       nodes {
         id
         name
+        email
+        phone
         note
         displayFinancialStatus
         displayFulfillmentStatus
@@ -679,6 +681,14 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
             amount
             currencyCode
           }
+        }
+        shippingAddress {
+          name
+          phone
+        }
+        billingAddress {
+          name
+          phone
         }
         lineItems(first: 250) {
           nodes {

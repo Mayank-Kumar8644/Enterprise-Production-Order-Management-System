@@ -521,8 +521,8 @@ export default function DashboardPage() {
     const activeStateId = selectedStateId || getWebStateId();
     if (!silent) {
       setLoading(true);
+      setError(null);
     }
-    setError(null);
     try {
       const auth = await apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId);
       setCurrentUser(auth.user);
@@ -545,8 +545,10 @@ export default function DashboardPage() {
         redirectToLogin();
         return null;
       }
-      setError(message);
-      showNotice('error', message, { durationMs: 5000 });
+      if (!silent) {
+        setError(message);
+        showNotice('error', message, { durationMs: 5000 });
+      }
       return null;
     } finally {
       if (!silent) {
@@ -588,6 +590,8 @@ export default function DashboardPage() {
       const data = await loadDashboard(stateId, true, true);
       if (data) {
         showNotice('success', summarizeOrderSync(before, data), { durationMs: 4200 });
+      } else {
+        showNotice('error', 'Sync failed. Showing last cached dashboard state.', { durationMs: 5200 });
       }
     } finally {
       setSyncingOrders(false);

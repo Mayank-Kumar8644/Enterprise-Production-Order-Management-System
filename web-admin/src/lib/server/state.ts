@@ -898,24 +898,22 @@ export const buildShopifyPreviewState = (
     if (createdDateKey < cutoffKey && isTerminalOrderStatus(status)) return;
     if (computedDueDate < dueDateCutoffKey) return;
 
-    const customerName = (SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-      ? String(
-        order?.customer?.displayName
-        || order?.customer?.name
-        || order?.shippingAddress?.name
-        || order?.billingAddress?.name
-        || ''
-      ).trim()
-      : '')
+    const customerNameFromPreview = String(
+      order?.customer?.displayName
+      || order?.customer?.name
+      || order?.shippingAddress?.name
+      || order?.billingAddress?.name
+      || ''
+    ).trim();
+    const customerName = customerNameFromPreview
+      || String(previousOrder?.customer || '').trim()
       || `Shopify Order ${orderIndex + 1}`;
 
-    const customerEmail = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-      ? String(order?.customer?.email || order?.email || '').trim().toLowerCase() || undefined
-      : undefined;
+    const customerEmailFromPreview = String(order?.customer?.email || order?.email || '').trim().toLowerCase() || undefined;
+    const customerEmail = customerEmailFromPreview || previousOrder?.customerEmail;
 
-    const customerPhone = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
-      ? String(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone || '').trim() || undefined
-      : undefined;
+    const customerPhoneFromPreview = String(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone || '').trim() || undefined;
+    const customerPhone = customerPhoneFromPreview || previousOrder?.phone;
 
     const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
     const orderAmount = getOrderAmount(order, lineItems);
@@ -1015,7 +1013,7 @@ export const buildShopifyPreviewState = (
       }
     });
 
-    const address = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+    const addressFromPreview = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? formatAddress(
         order?.shippingAddress?.address1,
         order?.shippingAddress?.address2,
@@ -1025,10 +1023,12 @@ export const buildShopifyPreviewState = (
         order?.shippingAddress?.country,
       )
       : '';
+    const address = addressFromPreview || String(previousOrder?.address || '').trim();
 
-    const pincode = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
+    const pincodeFromPreview = SHOPIFY_INCLUDE_CUSTOMER_DETAILS
       ? String(order?.shippingAddress?.zip || '').trim()
       : '';
+    const pincode = pincodeFromPreview || String(previousOrder?.pincode || '').trim();
 
     shopifyOrders.push({
       id: orderId,
@@ -1736,7 +1736,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       timeoutMs: options?.forceSync ? 60_000 : 12_000,
       allowSlowFallback: false,
     });
-    if (!previewPayload && options?.forceSync) {
+    if (!previewPayload && options?.forceSync && isEffectivelyEmptyState(nextState)) {
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
     }
     if (previewPayload) {
