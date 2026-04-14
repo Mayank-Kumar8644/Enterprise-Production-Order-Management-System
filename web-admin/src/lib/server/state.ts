@@ -1175,16 +1175,7 @@ const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
             currencyCode
           }
         }
-        metafields(first: 30) {
-          nodes {
-            namespace
-            key
-            value
-            type
-          }
-        }
         customer {
-          id
           displayName
           email
           phone
@@ -1209,7 +1200,7 @@ const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
           zip
           country
         }
-        lineItems(first: 250) {
+        lineItems(first: 100) {
           nodes {
             id
             title
