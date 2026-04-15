@@ -2,5 +2,6 @@
     "task.notifyWindowOnTaskCompletion": 0,
     "chat.viewSessions.enabled": false,
     "chat.emptyState.history.enabled": false,
-    "workbench.startupEditor": "none"
+    "workbench.startupEditor": "none",
+    "chat.agent.maxRequests": 100
 }

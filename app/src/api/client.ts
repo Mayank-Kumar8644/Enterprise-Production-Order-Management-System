@@ -7,11 +7,11 @@ const isLocalHostUrl = /localhost|127\.0\.0\.1/.test(rawApiUrl);
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
 const enableLocalAdapter = String(process.env.EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER || '').trim() === '1';
 const useRemoteApi = !!rawApiUrl && (!isLocalHostUrl || forceRemoteApi || !enableLocalAdapter);
-const useLocalAdapter = !useRemoteApi && enableLocalAdapter;
+const useLocalAdapter = !useRemoteApi;
 const localAdapterBaseUrl = 'http://local-adapter';
 
-if (!useRemoteApi && !useLocalAdapter) {
-  throw new Error('API is not configured. Set EXPO_PUBLIC_API_URL for production API, or set EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER=1 only for local testing.');
+if (!useRemoteApi && !enableLocalAdapter) {
+  console.warn('EXPO_PUBLIC_API_URL is empty. Falling back to local adapter mode.');
 }
 
 export const apiClient = axios.create({

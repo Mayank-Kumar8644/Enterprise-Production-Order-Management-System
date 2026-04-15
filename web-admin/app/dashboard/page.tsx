@@ -187,7 +187,7 @@ type CodeRow = {
 };
 
 type CodeMode = 'barcode' | 'qr';
-type CodeFilterPreset = 'all' | 'not-manufacturing' | 'today' | 'yesterday' | 'week';
+type CodeFilterPreset = 'all' | 'recent' | 'not-manufacturing' | 'today' | 'yesterday' | 'week';
 
 const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inCutting',
@@ -389,6 +389,7 @@ export default function DashboardPage() {
   const [codeMode, setCodeMode] = useState<CodeMode>('barcode');
   const [codeSearch, setCodeSearch] = useState('');
   const [codeFilterPreset, setCodeFilterPreset] = useState<CodeFilterPreset>('all');
+  const [recentGeneratedCodeIds, setRecentGeneratedCodeIds] = useState<string[]>([]);
   const [codePage, setCodePage] = useState(1);
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [manageSearch, setManageSearch] = useState('');
@@ -402,7 +403,6 @@ export default function DashboardPage() {
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const didInitialAutoSyncRef = useRef(false);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
@@ -460,7 +460,8 @@ export default function DashboardPage() {
         : path.endsWith('/inventory') ? 'inventory'
           : '';
     const nextTab = token || fromPath;
-    if (nextTab === 'orders' || nextTab === 'manufacturing' || nextTab === 'inventory' || nextTab === 'home') {
+    const allowedTabs: ViewTab[] = ['home', 'orders', 'manufacturing', 'inventory', 'workbench', 'review', 'manage', 'team', 'reports', 'codes'];
+    if (allowedTabs.includes(nextTab as ViewTab)) {
       setViewTab(nextTab as ViewTab);
     }
   }, []);
@@ -525,9 +526,10 @@ export default function DashboardPage() {
     }
     try {
       const dashboardPath = forceSync ? '/api/dashboard?sync=1' : '/api/dashboard';
-      const [auth, data] = await Promise.all([
+      const [auth, data, teamSnapshot] = await Promise.all([
         apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId),
         apiGet<DashboardPayload>(dashboardPath, activeStateId),
+        canManageTeamUsers ? apiGet<TeamUser[]>('/api/users', activeStateId).catch(() => null) : Promise.resolve(null),
       ]);
 
       setCurrentUser(auth.user);
@@ -536,6 +538,8 @@ export default function DashboardPage() {
       setFabricRules(data.productFabricRules || []);
       if (!['admin', 'manager', 'manufacturing_manager'].includes(auth.user.role)) {
         setTeamUsers([]);
+      } else if (Array.isArray(teamSnapshot)) {
+        setTeamUsers(teamSnapshot);
       }
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
@@ -557,7 +561,7 @@ export default function DashboardPage() {
         setLoading(false);
       }
     }
-  }, [redirectToLogin, showNotice]);
+  }, [redirectToLogin, showNotice, canManageTeamUsers]);
 
   const summarizeOrderSync = useCallback((before: DashboardPayload | null, after: DashboardPayload) => {
     const beforeById = new Map((before?.allOrders || []).map((order) => [order.id, order] as const));
@@ -605,16 +609,9 @@ export default function DashboardPage() {
   }, [loadDashboard]);
 
   useEffect(() => {
-    if (!payload) return;
-    if (didInitialAutoSyncRef.current) return;
-    didInitialAutoSyncRef.current = true;
-    void loadDashboard(stateId, true, true);
-  }, [payload, loadDashboard, stateId]);
-
-  useEffect(() => {
     const timer = setInterval(() => {
-      void loadDashboard(stateId, true, true);
-    }, 120000);
+      void loadDashboard(stateId, false, true);
+    }, 300000);
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
 
@@ -1325,10 +1322,15 @@ export default function DashboardPage() {
     const yesterdayKey = yesterday.toISOString().slice(0, 10);
     const weekAgo = new Date(now);
     weekAgo.setDate(weekAgo.getDate() - 7);
+    const recentSet = new Set(recentGeneratedCodeIds);
 
     return codeRows.filter((row) => {
       const createdAt = row.createdAt ? new Date(row.createdAt) : null;
       const createdAtKey = createdAt ? createdAt.toISOString().slice(0, 10) : '';
+
+      if (codeFilterPreset === 'recent' && !recentSet.has(row.id)) {
+        return false;
+      }
 
       if (codeFilterPreset === 'not-manufacturing' && row.orderStatus === 'inManufacturing') {
         return false;
@@ -1355,7 +1357,7 @@ export default function DashboardPage() {
       ].join(' ').toLowerCase();
       return haystack.includes(token);
     });
-  }, [codeRows, codeSearch, codeFilterPreset]);
+  }, [codeRows, codeSearch, codeFilterPreset, recentGeneratedCodeIds]);
 
   const codePageCount = useMemo(() => {
     return Math.max(1, Math.ceil(filteredCodeRows.length / CODES_PAGE_SIZE));
@@ -1481,11 +1483,15 @@ export default function DashboardPage() {
       const qrRenderer = codeMode === 'qr' ? await import('qrcode') : null;
       const canvas = document.createElement('canvas');
       const totalBatches = Math.ceil(rows.length / PDF_EXPORT_BATCH_SIZE);
+      let totalRendered = 0;
+      let totalSkipped = 0;
+      let savedFiles = 0;
 
       for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
         const batchStart = batchIndex * PDF_EXPORT_BATCH_SIZE;
         const batchRows = rows.slice(batchStart, batchStart + PDF_EXPORT_BATCH_SIZE);
         let skippedRows = 0;
+        let renderedRows = 0;
         const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
         const pageWidth = pdf.internal.pageSize.getWidth();
         const pageHeight = pdf.internal.pageSize.getHeight();
@@ -1524,6 +1530,7 @@ export default function DashboardPage() {
             skippedRows += 1;
             continue;
           }
+          renderedRows += 1;
 
           pdf.setDrawColor(220);
           pdf.setFillColor(255, 255, 255);
@@ -1553,15 +1560,28 @@ export default function DashboardPage() {
           }
         }
 
+        totalRendered += renderedRows;
+        totalSkipped += skippedRows;
+        if (!renderedRows) {
+          continue;
+        }
+
         const baseName = `indubindu-${codeMode}-codes-${new Date().toISOString().slice(0, 10)}`;
         const fileName = totalBatches > 1
           ? `${baseName}-part-${batchIndex + 1}-of-${totalBatches}.pdf`
           : `${baseName}.pdf`;
         pdf.save(fileName);
+        savedFiles += 1;
+      }
 
-        if (skippedRows > 0) {
-          showNotice('error', `Skipped ${skippedRows} invalid code row(s) during export.`, { durationMs: 5000 });
-        }
+      if (!totalRendered) {
+        throw new Error('Could not render any selected code rows. Please verify barcode/QR values and retry.');
+      }
+
+      if (totalSkipped > 0) {
+        showNotice('error', `Exported ${totalRendered} rows in ${savedFiles} file(s). Skipped ${totalSkipped} invalid row(s).`, { durationMs: 6500 });
+      } else {
+        showNotice('success', `Exported ${totalRendered} rows in ${savedFiles} file(s).`);
       }
     } catch (err) {
       setError((err as Error).message || 'Could not generate the PDF file.');
@@ -2171,19 +2191,56 @@ export default function DashboardPage() {
       return;
     }
 
+    const inventoryPending = manufacturingRows
+      .filter((entry) => selectedPendingItemIds.includes(entry.id))
+      .some((entry) => (entry.inventoryStatus || 'pending') === 'pending' || typeof entry.inventoryUsed !== 'boolean');
+    if (inventoryPending) {
+      const message = 'At least one selected item is pending inventory decision. Complete inventory check first.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
-      for (const itemId of selectedPendingItemIds) {
-        await apiPatch(`/api/items/${itemId}`, {
+      const results = await Promise.allSettled(
+        selectedPendingItemIds.map((itemId) => apiPatch(`/api/items/${itemId}`, {
           action: 'generate-qr',
           workerId: currentUser?.id,
-        }, stateId);
-      }
+        }, stateId))
+      );
+
+      const successIds = selectedPendingItemIds.filter((_, index) => results[index].status === 'fulfilled');
+      const failures = results
+        .map((result, index) => {
+          if (result.status === 'fulfilled') return null;
+          const reason = (result.reason as Error)?.message || 'Unknown error';
+          return `${selectedPendingItemIds[index]}: ${reason}`;
+        })
+        .filter((entry): entry is string => !!entry);
+
       setSelectedPendingItems({});
       await loadDashboard(stateId, false, true);
       setManufacturingTab('master-cutter');
-      showNotice('success', `Generated QR/barcode for ${selectedPendingItemIds.length} item(s).`);
+
+      if (successIds.length) {
+        setRecentGeneratedCodeIds(successIds);
+        setSelectedCodes(Object.fromEntries(successIds.map((id) => [id, true] as const)));
+        setCodeFilterPreset('recent');
+        setCodePage(1);
+        setViewTab('codes');
+      }
+
+      if (failures.length && successIds.length) {
+        showNotice('error', `Generated ${successIds.length} item(s). ${failures.length} failed. First: ${failures[0]}`, { durationMs: 7000 });
+      } else if (failures.length) {
+        const message = `QR generation failed for all selected items. First: ${failures[0]}`;
+        setError(message);
+        showNotice('error', message, { durationMs: 7000 });
+      } else {
+        showNotice('success', `Generated QR/barcode for ${successIds.length} item(s). Review and export from Codes tab.`);
+      }
     } catch (err) {
       const message = (err as Error).message || 'QR generation failed.';
       setError(message);
@@ -2191,7 +2248,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedPendingItemIds, showNotice, currentUser?.id, stateId, loadDashboard]);
+  }, [selectedPendingItemIds, showNotice, currentUser?.id, stateId, loadDashboard, manufacturingRows]);
 
   const transitionManufacturingItem = useCallback(async (itemId: string, nextStage: string) => {
     setSaving(true);
@@ -2355,6 +2412,9 @@ export default function DashboardPage() {
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
+            {canManageTeamUsers ? (
+              <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
+            ) : null}
             <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
           </aside>
 
@@ -2678,6 +2738,77 @@ export default function DashboardPage() {
                   </table>
                 </div>
                 {!filteredInventoryRows.length ? <p className="empty-text">No inventory rows matched your search.</p> : null}
+              </section>
+            ) : null}
+
+            {viewTab === 'team' && canManageTeamUsers ? (
+              <section className="panel team-panel">
+                <div className="team-header">
+                  <h3>Team Management</h3>
+                  <div className="action-row">
+                    <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
+                    <button className="solid-btn" onClick={openCreateUser} disabled={saving || !canOpenUserModal}>Add User</button>
+                  </div>
+                </div>
+                <div className="control-row two-col">
+                  <input
+                    className="search-input"
+                    placeholder="Search name, phone, email, employee id"
+                    value={teamSearch}
+                    onChange={(event) => {
+                      setTeamSearch(event.target.value);
+                      setTeamPage(1);
+                    }}
+                  />
+                  <select
+                    value={teamRoleFilter}
+                    onChange={(event) => {
+                      setTeamRoleFilter(event.target.value);
+                      setTeamPage(1);
+                    }}
+                  >
+                    <option value="all">All Roles</option>
+                    <option value="manager">manager</option>
+                    <option value="manufacturing_manager">manufacturing_manager</option>
+                    <option value="customer_support">customer_support</option>
+                    <option value="cutting">cutting</option>
+                    <option value="tailor">tailor</option>
+                    <option value="handwork">handwork</option>
+                    <option value="qc">qc</option>
+                    <option value="packing">packing</option>
+                  </select>
+                </div>
+                {teamLoading ? <p className="empty-text">Loading team...</p> : null}
+                <div className="team-grid">
+                  {pagedTeamUsers.length ? pagedTeamUsers.map((member) => (
+                    <article key={member.id} className="team-card">
+                      <div className="team-top">
+                        <strong>{member.name}</strong>
+                        <span className="status-pill status-confirmed team-role-pill">{member.role}</span>
+                      </div>
+                      <p>{member.phone || 'No phone'} • {member.email || 'No email'}</p>
+                      <p>Employee ID: {member.employeeId || 'N/A'}</p>
+                      <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
+                      <p>
+                        Earnings today Rs {member.earningsToday || 0} • Weekly Rs {member.earningsWeek || 0}
+                      </p>
+                      <p>
+                        Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
+                      </p>
+                      {renderWorkerTrend(member.dailySeries)}
+                      <div className="action-row">
+                        <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
+                        <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Edit</button>
+                        <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Remove</button>
+                      </div>
+                    </article>
+                  )) : <p className="empty-text">No team users found.</p>}
+                </div>
+                <div className="pager-row">
+                  <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.max(1, prev - 1))} disabled={teamPage <= 1}>Previous</button>
+                  <span>Page {Math.min(teamPage, teamPageCount)} / {teamPageCount}</span>
+                  <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.min(teamPageCount, prev + 1))} disabled={teamPage >= teamPageCount}>Next</button>
+                </div>
               </section>
             ) : null}
 
@@ -3432,6 +3563,7 @@ export default function DashboardPage() {
               </select>
               <select value={codeFilterPreset} onChange={(event) => setCodeFilterPreset(event.target.value as CodeFilterPreset)}>
                 <option value="all">All Orders</option>
+                <option value="recent">Recently Generated</option>
                 <option value="not-manufacturing">Not In Manufacturing</option>
                 <option value="today">Today</option>
                 <option value="yesterday">Yesterday</option>
@@ -3455,6 +3587,10 @@ export default function DashboardPage() {
           <p className="codes-meta">
             Showing {pagedCodeRows.length} of {filteredCodeRows.length} rows. Selected {selectedCodeRows.length}.
           </p>
+
+          {codeFilterPreset === 'recent' && !recentGeneratedCodeIds.length ? (
+            <p className="field-hint">No recent generated items yet. Generate from Manufacturing -&gt; Ready for QR first.</p>
+          ) : null}
 
           <div className="codes-grid">
             {pagedCodeRows.length ? pagedCodeRows.map((row) => (

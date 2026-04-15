@@ -861,9 +861,32 @@ const ensureUniqueUserIdentifiers = (state: AppState, options: { phone?: string;
   }
 };
 
-const generateEmployeeId = (role: User['role'], userId: number) => {
+const ensureUniqueEmployeeId = (state: AppState, employeeIdRaw: unknown, excludeUserId?: number) => {
+  const employeeId = String(employeeIdRaw || '').trim().toUpperCase();
+  if (!employeeId) return;
+
+  const conflict = state.users.find((entry) => {
+    if (excludeUserId && entry.id === excludeUserId) return false;
+    return String(entry.employeeId || '').trim().toUpperCase() === employeeId;
+  });
+
+  if (conflict) {
+    throw new Error('Another user already exists with the same employee ID.');
+  }
+};
+
+const generateEmployeeId = (state: AppState, role: User['role']) => {
   const prefix = ROLE_PREFIX[role] || 'USR';
-  return `${prefix}-${String(userId).padStart(3, '0')}`;
+  const matcher = new RegExp(`^${prefix}-(\\d+)$`, 'i');
+  const maxByRole = state.users.reduce((max, entry) => {
+    const match = String(entry.employeeId || '').trim().match(matcher);
+    if (!match) return max;
+    const current = Number.parseInt(match[1], 10);
+    if (!Number.isFinite(current)) return max;
+    return Math.max(max, current);
+  }, 0);
+
+  return `${prefix}-${String(maxByRole + 1).padStart(3, '0')}`;
 };
 
 export function listTeamUsers(state: AppState) {
@@ -978,9 +1001,11 @@ export function createTeamUser(state: AppState, payload: Record<string, any>) {
     role,
     phone,
     email: email || undefined,
-    employeeId: String(payload.employeeId || '').trim() || generateEmployeeId(role, nextId),
+    employeeId: String(payload.employeeId || '').trim().toUpperCase() || generateEmployeeId(state, role),
     isActive: payload.isActive === undefined ? true : !!payload.isActive,
   };
+
+  ensureUniqueEmployeeId(state, user.employeeId);
 
   state.users.push(user);
   return user;
@@ -1009,13 +1034,18 @@ export function updateTeamUser(state: AppState, userId: number, payload: Record<
   user.name = nextName;
   user.phone = nextPhone;
   user.email = nextEmail || undefined;
+  const roleChanged = nextRole !== user.role;
   user.role = nextRole;
 
   if (payload.employeeId !== undefined) {
-    user.employeeId = String(payload.employeeId || '').trim() || generateEmployeeId(nextRole, user.id);
+    user.employeeId = String(payload.employeeId || '').trim().toUpperCase() || generateEmployeeId(state, nextRole);
   } else if (!user.employeeId) {
-    user.employeeId = generateEmployeeId(nextRole, user.id);
+    user.employeeId = generateEmployeeId(state, nextRole);
+  } else if (roleChanged) {
+    user.employeeId = generateEmployeeId(state, nextRole);
   }
+
+  ensureUniqueEmployeeId(state, user.employeeId, user.id);
 
   if (payload.isActive !== undefined) {
     user.isActive = !!payload.isActive;

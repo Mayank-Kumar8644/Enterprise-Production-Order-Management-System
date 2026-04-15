@@ -1,5 +1,5 @@
 import { fail, ok } from '@/lib/server/http';
-import { loadState } from '@/lib/server/state';
+import { loadState, saveState } from '@/lib/server/state';
 import { SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 import {
   createSessionCookieValue,
@@ -25,6 +25,7 @@ export async function POST(request: Request) {
     const phone = String(decoded.phone_number || '').trim();
 
     const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
+    const allowFirstLoginBootstrap = String(process.env.WEB_ADMIN_ALLOW_FIRST_LOGIN_BOOTSTRAP || '').trim() === '1';
 
     let user = email ? findUserByIdentifier(state.users, email) : null;
     if (!user && phone) {
@@ -32,11 +33,28 @@ export async function POST(request: Request) {
     }
 
     if (!user && decoded.uid) {
-      const displayName = String(decoded.name || '').trim();
-      const token = displayName || String(decoded.uid);
+      const token = String(decoded.uid || '').trim();
       if (token) {
         user = findUserByIdentifier(state.users, token);
       }
+    }
+
+    if (!user && allowFirstLoginBootstrap && state.users.length === 0) {
+      const nextUserId = 1;
+      user = {
+        id: nextUserId,
+        name: 'Deepanshu',
+        role: 'admin',
+        phone: phone || undefined,
+        email: email || undefined,
+        employeeId: `ADM-${String(nextUserId).padStart(3, '0')}`,
+        isActive: true,
+      };
+
+      await saveState({
+        ...state,
+        users: [user],
+      }, { stateId: SHOPIFY_CACHE_STATE_ID });
     }
 
     if (!user || user.isActive === false) {

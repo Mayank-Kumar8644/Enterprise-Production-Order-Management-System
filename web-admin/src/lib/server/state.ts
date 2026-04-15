@@ -1263,16 +1263,52 @@ const resolveDirectShopifyCredentials = async (): Promise<{
   accessToken: string;
   apiVersion: string;
 } | null> => {
-  try {
+  const previewRefreshIfNeeded = async (tokenCreatedAtRaw: unknown) => {
+    const createdAt = String(tokenCreatedAtRaw || '').trim();
+    if (!createdAt || !SHOPIFY_PREVIEW_URL) return;
+
+    const maxAgeHours = Math.max(
+      1,
+      Number.parseInt(String(process.env.SHOPIFY_TOKEN_MAX_AGE_HOURS || '24').trim(), 10) || 24,
+    );
+    const createdAtMs = Date.parse(createdAt);
+    if (!Number.isFinite(createdAtMs)) return;
+
+    const ageHours = (Date.now() - createdAtMs) / (1000 * 60 * 60);
+    if (!Number.isFinite(ageHours) || ageHours < maxAgeHours) return;
+
+    try {
+      const endpoint = new URL(SHOPIFY_PREVIEW_URL);
+      endpoint.searchParams.set('check', '1');
+      endpoint.searchParams.set('ensureFreshToken', '1');
+      await fetch(endpoint.toString(), { cache: 'no-store' });
+    } catch {
+      // Best-effort refresh check; direct flow continues with currently stored token.
+    }
+  };
+
+  const readSupabaseCredential = async () => {
     const supabaseClient = requireSupabaseClient();
     const { data } = await supabaseClient
       .from(SHOPIFY_CREDENTIALS_TABLE)
-      .select('shop_domain, admin_access_token, api_version, is_active')
+      .select('shop_domain, admin_access_token, api_version, token_created_at, is_active')
       .eq('is_active', true)
       .order('updated_at', { ascending: false })
       .order('id', { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    return data as any;
+  };
+
+  try {
+    let data = await readSupabaseCredential();
+
+    await previewRefreshIfNeeded(data?.token_created_at);
+
+    if (String(data?.token_created_at || '').trim()) {
+      data = await readSupabaseCredential();
+    }
 
     const tableDomain = normalizeShopDomain(String((data as any)?.shop_domain || ''));
     const tableToken = String((data as any)?.admin_access_token || '').trim();
@@ -1515,7 +1551,7 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
       10
     );
     const normalizedOrdersFirst = Number.isFinite(requestedOrdersFirst)
-      ? Math.max(200, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, requestedOrdersFirst))
+      ? Math.max(10, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, requestedOrdersFirst))
       : SHOPIFY_SYNC_MAX_ORDERS_FIRST;
     url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
     const requestedLookbackDays = Number.parseInt(
@@ -1548,6 +1584,10 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
     const previewHeaders: Record<string, string> = {
       Accept: 'application/json',
     };
+    if (SUPABASE_ANON_KEY) {
+      previewHeaders.apikey = SUPABASE_ANON_KEY;
+      previewHeaders.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+    }
 
     const controller = new AbortController();
     const timeoutMs = Math.max(3_000, Number(options?.timeoutMs || 12_000));
