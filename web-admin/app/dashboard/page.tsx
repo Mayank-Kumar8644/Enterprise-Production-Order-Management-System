@@ -1731,6 +1731,12 @@ export default function DashboardPage() {
   }, []);
 
   const openCreateUser = () => {
+    if (!manageableRoles.length) {
+      const message = 'You do not have permission to add team users.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+      return;
+    }
     resetUserForm();
     if (manageableRoles.length) {
       setUserForm((prev) => ({ ...prev, role: manageableRoles[0] }));
@@ -2755,7 +2761,7 @@ export default function DashboardPage() {
                   <h3>Team Management</h3>
                   <div className="action-row">
                     <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
-                    <button className="solid-btn" onClick={openCreateUser} disabled={saving || !canOpenUserModal}>Add User</button>
+                    <button className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
                   </div>
                 </div>
                 <div className="control-row two-col">
@@ -2806,8 +2812,8 @@ export default function DashboardPage() {
                       {renderWorkerTrend(member.dailySeries)}
                       <div className="action-row">
                         <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
-                        <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Edit</button>
-                        <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Remove</button>
+                        <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
+                        <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
                       </div>
                     </article>
                   )) : <p className="empty-text">No team users found.</p>}
@@ -3451,7 +3457,7 @@ export default function DashboardPage() {
             <h3>Team Management</h3>
             <div className="action-row">
               <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
-              <button className="solid-btn" onClick={openCreateUser} disabled={saving || !canOpenUserModal}>Add User</button>
+              <button className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
             </div>
           </div>
             <div className="control-row two-col">
@@ -3502,8 +3508,8 @@ export default function DashboardPage() {
                 {renderWorkerTrend(member.dailySeries)}
                 <div className="action-row">
                   <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
-                    <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Edit</button>
-                    <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly || !canManageMember(member)}>Remove</button>
+                    <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
+                    <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
                 </div>
               </article>
               )) : <p className="empty-text">No team users found.</p>}
