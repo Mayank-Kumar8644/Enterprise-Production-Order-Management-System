@@ -366,6 +366,7 @@ export default function DashboardPage() {
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
   const [teamLoading, setTeamLoading] = useState(false);
+  const [teamLoaded, setTeamLoaded] = useState(false);
   const [teamSearch, setTeamSearch] = useState('');
   const [teamRoleFilter, setTeamRoleFilter] = useState('all');
   const [teamPage, setTeamPage] = useState(1);
@@ -514,6 +515,7 @@ export default function DashboardPage() {
 
       setError(message);
     } finally {
+      setTeamLoaded(true);
       setTeamLoading(false);
     }
   }, []);
@@ -538,8 +540,10 @@ export default function DashboardPage() {
       setFabricRules(data.productFabricRules || []);
       if (!['admin', 'manager', 'manufacturing_manager'].includes(auth.user.role)) {
         setTeamUsers([]);
+        setTeamLoaded(false);
       } else if (Array.isArray(teamSnapshot)) {
         setTeamUsers(teamSnapshot);
+        setTeamLoaded(true);
       }
 
       const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
@@ -616,11 +620,15 @@ export default function DashboardPage() {
   }, [loadDashboard, stateId]);
 
   useEffect(() => {
+    setTeamLoaded(false);
+  }, [stateId]);
+
+  useEffect(() => {
     if (viewTab !== 'team') return;
     if (!canManageTeamUsers) return;
-    if (teamLoading || teamUsers.length) return;
+    if (teamLoading || teamLoaded) return;
     void loadTeamUsers(stateId);
-  }, [viewTab, canManageTeamUsers, teamLoading, teamUsers.length, loadTeamUsers, stateId]);
+  }, [viewTab, canManageTeamUsers, teamLoading, teamLoaded, loadTeamUsers, stateId]);
 
   const logout = async () => {
     setSaving(true);
