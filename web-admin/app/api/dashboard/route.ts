@@ -1,19 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
-import type { AppState } from '@/lib/server/domain';
 import { getDashboardPayload } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
 import { getStateIdFromRequest, loadState } from '@/lib/server/state';
-
-const EMPTY_STATE: AppState = {
-  users: [],
-  inventory: [],
-  fabricInventory: [],
-  productFabricRules: [],
-  items: [],
-  orders: [],
-  notifications: [],
-  otps: {},
-};
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -31,7 +19,7 @@ export async function GET(request: Request) {
     return ok(getDashboardPayload(state));
   } catch (error) {
     const details = (error as Error).message;
-    console.error('[dashboard] state load failed, serving empty payload:', details);
-    return ok(getDashboardPayload(EMPTY_STATE));
+    console.error('[dashboard] state load failed:', details);
+    return fail('Unable to load dashboard data.', 500, details);
   }
 }

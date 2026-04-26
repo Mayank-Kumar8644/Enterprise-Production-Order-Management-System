@@ -1688,16 +1688,28 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
 
   let payload: AppState;
   if (!data?.payload) {
-    payload = normalizeState({
-      users: [],
-      inventory: [],
-      fabricInventory: [],
-      productFabricRules: [],
-      items: [],
-      orders: [],
-      notifications: [],
-      otps: {},
-    });
+    if (stateId === SHOPIFY_CACHE_STATE_ID) {
+      const previewPayload = await fetchShopifyPreviewPayload({
+        timeoutMs: options?.forceSync ? 60_000 : 12_000,
+        allowSlowFallback: true,
+      });
+      if (!previewPayload) {
+        throw new Error('No cached Shopify state exists and Shopify preview is unavailable. Cache was not initialized.');
+      }
+
+      payload = buildShopifyPreviewState(previewPayload, buildShopifyShellState(normalizeState({})));
+    } else {
+      payload = normalizeState({
+        users: [],
+        inventory: [],
+        fabricInventory: [],
+        productFabricRules: [],
+        items: [],
+        orders: [],
+        notifications: [],
+        otps: {},
+      });
+    }
 
     const { error: bootstrapError } = await supabaseClient
       .from(SUPABASE_STATE_TABLE)

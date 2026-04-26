@@ -29,7 +29,7 @@ const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL |
 const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
 const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
 const SUPABASE_ANON_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
-const APP_DIRECT_SHOPIFY_SYNC = false;
+const APP_DIRECT_SHOPIFY_SYNC = true;
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
 const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
 const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 45;
