@@ -23,12 +23,18 @@ export type MockDatabase = {
 };
 
 const SUPABASE_STATE_TABLE = 'indubindu_app_state';
-const SUPABASE_SHOPIFY_CACHE_ID = String(process.env.EXPO_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID || 'shopify-cache').trim() || 'shopify-cache';
+const cleanEnv = (value: unknown) => String(value || '')
+  .trim()
+  .replace(/^["']|["']$/g, '')
+  .replace(/\\n$/g, '')
+  .replace(/\n$/g, '');
+
+const SUPABASE_SHOPIFY_CACHE_ID = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID || 'shopify-cache') || 'shopify-cache';
 const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SUPABASE_CACHE_TTL_MS || 120_000));
-const SHOPIFY_PREVIEW_URL = String(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '').trim();
-const API_URL = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
-const SUPABASE_URL = String(process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-const SUPABASE_ANON_KEY = String(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+const SHOPIFY_PREVIEW_URL = cleanEnv(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '');
+const API_URL = cleanEnv(process.env.EXPO_PUBLIC_API_URL || '');
+const SUPABASE_URL = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '');
 const APP_DIRECT_SHOPIFY_SYNC = true;
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
 const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;

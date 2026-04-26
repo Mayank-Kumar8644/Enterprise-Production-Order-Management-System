@@ -31,7 +31,10 @@ type ProductFabricRule = {
 
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
-const ADD_USER_ROLE_OPTIONS: UserRole[] = ['manager', 'cutting', 'tailor', 'handwork', 'qc'];
+const ADD_USER_ROLE_OPTIONS_BY_ROLE: Record<'admin' | 'manager', UserRole[]> = {
+  admin: ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'],
+  manager: ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'],
+};
 const INITIAL_ORDER_RENDER = 80;
 const INITIAL_ITEM_RENDER = 120;
 const INITIAL_REVIEW_RENDER = 80;
@@ -127,11 +130,10 @@ export const AdminDashboard = () => {
   const canManageUsers = isAdmin || isManager;
   const canReviewQueue = isAdmin || isManager;
   const availableRoleOptions = useMemo<UserRole[]>(() => {
-    if (editingUserId && newUserRole === 'packing') {
-      return [...ADD_USER_ROLE_OPTIONS, 'packing'];
-    }
-    return ADD_USER_ROLE_OPTIONS;
-  }, [editingUserId, newUserRole]);
+    if (isAdmin) return ADD_USER_ROLE_OPTIONS_BY_ROLE.admin;
+    if (isManager) return ADD_USER_ROLE_OPTIONS_BY_ROLE.manager;
+    return [];
+  }, [isAdmin, isManager]);
 
   const showBanner = useCallback((type: BannerState['type'], message: string, options?: { persist?: boolean; durationMs?: number }) => {
     if (bannerTimerRef.current) {
@@ -1026,7 +1028,7 @@ export const AdminDashboard = () => {
                     setNewUserName('');
                     setNewUserPhone('');
                     setNewUserEmail('');
-                    setNewUserRole('tailor');
+                    setNewUserRole(isAdmin ? 'customer_support' : 'tailor');
                     setShowAddUser(true);
                   }}
                 >
@@ -1107,7 +1109,7 @@ export const AdminDashboard = () => {
             </View>
 
             <View style={s.modalActions}>
-              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); setNewUserName(''); setNewUserPhone(''); setNewUserEmail(''); setNewUserRole('tailor'); }}>
+              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); setNewUserName(''); setNewUserPhone(''); setNewUserEmail(''); setNewUserRole(isAdmin ? 'customer_support' : 'tailor'); }}>
                 <Text style={s.mCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[s.mBtn, s.mSaveBtn]} onPress={handleSaveUser} disabled={actionLoading}>
@@ -1543,4 +1545,3 @@ const s = StyleSheet.create({
     color: Colors.danger,
   },
 });
-

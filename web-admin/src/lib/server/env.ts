@@ -1,17 +1,23 @@
 export const BRAND_BG = '#f7e6e6';
 export const BRAND_FG = '#8c2131';
 
+const cleanEnv = (value: unknown) => String(value || '')
+  .trim()
+  .replace(/^["']|["']$/g, '')
+  .replace(/\\n$/g, '')
+  .replace(/\n$/g, '');
+
 export const SUPABASE_URL = String(
-  process.env.SUPABASE_URL
-  || process.env.NEXT_PUBLIC_SUPABASE_URL
-  || process.env.EXPO_PUBLIC_SUPABASE_URL
+  cleanEnv(process.env.SUPABASE_URL)
+  || cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL)
+  || cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_URL)
   || ''
 ).trim();
-export const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+export const SUPABASE_SERVICE_ROLE_KEY = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY || '');
 export const SUPABASE_ANON_KEY = String(
-  process.env.SUPABASE_ANON_KEY
-  || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
-  || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+  cleanEnv(process.env.SUPABASE_ANON_KEY)
+  || cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
+  || cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY)
   || ''
 ).trim();
 
@@ -87,7 +93,7 @@ export const WEB_ADMIN_SESSION_TTL_HOURS = Math.max(
 );
 
 export const SHOPIFY_PREVIEW_URL = String(
-  process.env.SHOPIFY_PREVIEW_URL
+  cleanEnv(process.env.SHOPIFY_PREVIEW_URL)
   || (SUPABASE_URL ? `${SUPABASE_URL}/functions/v1/shopify-preview` : '')
 ).trim();
 

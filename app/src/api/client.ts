@@ -2,7 +2,13 @@ import axios from 'axios';
 import { useAuthStore } from '../store/useAuthStore';
 import { mockAxiosAdapter } from '../mock/mockBackend';
 
-const rawApiUrl = String(process.env.EXPO_PUBLIC_API_URL || '').trim();
+const cleanEnv = (value: unknown) => String(value || '')
+  .trim()
+  .replace(/^["']|["']$/g, '')
+  .replace(/\\n$/g, '')
+  .replace(/\n$/g, '');
+
+const rawApiUrl = cleanEnv(process.env.EXPO_PUBLIC_API_URL || '');
 const isLocalHostUrl = /localhost|127\.0\.0\.1/.test(rawApiUrl);
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
 const enableLocalAdapter = String(process.env.EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER || '').trim() === '1';
