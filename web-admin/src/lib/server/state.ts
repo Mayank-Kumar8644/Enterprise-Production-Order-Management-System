@@ -24,6 +24,7 @@ import type {
   InventorySource,
   MetaFieldEntry,
   Order,
+  OrderTimelineComment,
   OrderStatus,
   OrderItem,
   PaymentType,
@@ -264,14 +265,14 @@ const normalizeOrders = (raw: any[]): Order[] => {
     orderNotes: String(entry?.orderNotes || '').trim() || undefined,
     adminNote: String(entry?.adminNote || entry?.orderNotes || '').trim() || undefined,
     timelineComments: Array.isArray(entry?.timelineComments)
-      ? entry.timelineComments.map((comment: any) => ({
+      ? (entry.timelineComments as any[]).map((comment: any): OrderTimelineComment => ({
         id: String(comment?.id || `COMMENT-${index + 1}-${Date.now()}`),
         authorId: String(comment?.authorId || '').trim() || undefined,
         authorName: String(comment?.authorName || comment?.name || 'User').trim() || 'User',
         authorRole: String(comment?.authorRole || '').trim() || undefined,
         message: String(comment?.message || '').trim() || '',
         createdAt: String(comment?.createdAt || now),
-      })).filter((comment) => comment.message)
+      })).filter((comment: OrderTimelineComment) => comment.message)
       : [],
     metafields: normalizeMetafields(entry?.metafields),
     totalItems: Number(entry?.totalItems || 0),
