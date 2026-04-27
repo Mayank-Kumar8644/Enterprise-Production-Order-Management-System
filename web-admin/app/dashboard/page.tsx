@@ -1804,11 +1804,11 @@ export default function DashboardPage() {
         isActive: userForm.isActive,
       };
 
-      const nextUsers = editingUserId
-        ? await apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload, stateId)
-        : await apiPost<TeamUser[]>('/api/users', payload, stateId);
+      await (editingUserId
+        ? apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload, stateId)
+        : apiPost<TeamUser[]>('/api/users', payload, stateId));
 
-      setTeamUsers(nextUsers);
+      await loadTeamUsers(stateId);
       setShowUserModal(false);
       resetUserForm();
       showNotice('success', editingUserId ? 'Team member updated.' : 'Team member added.');
@@ -1838,8 +1838,8 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
-      setTeamUsers(nextUsers);
+      await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
+      await loadTeamUsers(stateId);
       showNotice('success', 'Team member removed.');
     } catch (err) {
       const message = (err as Error).message || 'Could not remove user.';

@@ -1263,20 +1263,8 @@ const resolveDirectShopifyCredentials = async (): Promise<{
   accessToken: string;
   apiVersion: string;
 } | null> => {
-  const previewRefreshIfNeeded = async (tokenCreatedAtRaw: unknown) => {
-    const createdAt = String(tokenCreatedAtRaw || '').trim();
-    if (!createdAt || !SHOPIFY_PREVIEW_URL) return;
-
-    const maxAgeHours = Math.max(
-      1,
-      Number.parseInt(String(process.env.SHOPIFY_TOKEN_MAX_AGE_HOURS || '24').trim(), 10) || 24,
-    );
-    const createdAtMs = Date.parse(createdAt);
-    if (!Number.isFinite(createdAtMs)) return;
-
-    const ageHours = (Date.now() - createdAtMs) / (1000 * 60 * 60);
-    if (!Number.isFinite(ageHours) || ageHours < maxAgeHours) return;
-
+  const refreshPreviewToken = async () => {
+    if (!SHOPIFY_PREVIEW_URL) return;
     try {
       const endpoint = new URL(SHOPIFY_PREVIEW_URL);
       endpoint.searchParams.set('check', '1');
@@ -1285,6 +1273,23 @@ const resolveDirectShopifyCredentials = async (): Promise<{
     } catch {
       // Best-effort refresh check; direct flow continues with currently stored token.
     }
+  };
+
+  const previewRefreshIfNeeded = async (tokenCreatedAtRaw: unknown) => {
+    const createdAt = String(tokenCreatedAtRaw || '').trim();
+    if (!createdAt || !SHOPIFY_PREVIEW_URL) return;
+
+    const maxAgeHours = Math.max(
+      1,
+      Number.parseInt(String(process.env.SHOPIFY_TOKEN_MAX_AGE_HOURS || '23').trim(), 10) || 23,
+    );
+    const createdAtMs = Date.parse(createdAt);
+    if (!Number.isFinite(createdAtMs)) return;
+
+    const ageHours = (Date.now() - createdAtMs) / (1000 * 60 * 60);
+    if (!Number.isFinite(ageHours) || ageHours < maxAgeHours) return;
+
+    await refreshPreviewToken();
   };
 
   const readSupabaseCredential = async () => {
@@ -1336,14 +1341,18 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
   const credentials = await resolveDirectShopifyCredentials();
   if (!credentials) return null;
 
-  const endpoint = `https://${credentials.domain}/admin/api/${credentials.apiVersion}/graphql.json`;
-
-  const runQuery = async (query: string, variables: Record<string, unknown> = {}) => {
+  const runQuery = async (
+    activeCredentials: { domain: string; accessToken: string; apiVersion: string },
+    query: string,
+    variables: Record<string, unknown> = {},
+    allowCredentialRefresh = true,
+  ) => {
+    const endpoint = `https://${activeCredentials.domain}/admin/api/${activeCredentials.apiVersion}/graphql.json`;
     const response = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Shopify-Access-Token': credentials.accessToken,
+        'X-Shopify-Access-Token': activeCredentials.accessToken,
       },
       body: JSON.stringify({ query, variables }),
       cache: 'no-store',
@@ -1351,6 +1360,19 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
 
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
+      if ((response.status === 401 || response.status === 403) && allowCredentialRefresh) {
+        const refreshedCredentials = await resolveDirectShopifyCredentials();
+        if (
+          refreshedCredentials
+          && (
+            refreshedCredentials.domain !== activeCredentials.domain
+            || refreshedCredentials.apiVersion !== activeCredentials.apiVersion
+            || refreshedCredentials.accessToken !== activeCredentials.accessToken
+          )
+        ) {
+          return runQuery(refreshedCredentials, query, variables, false);
+        }
+      }
       throw new Error(`Shopify request failed (${response.status}).`);
     }
     if (!payload || payload.errors) {
@@ -1368,7 +1390,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
   const requestedOrders = searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST);
   const requestedProducts = Math.max(250, SHOPIFY_PREVIEW_PRODUCTS_FIRST);
 
-  const shopData = await runQuery(SHOPIFY_DIRECT_SHOP_QUERY);
+  const shopData = await runQuery(credentials, SHOPIFY_DIRECT_SHOP_QUERY);
 
   const productNodes: any[] = [];
   let productsHasNext = true;
@@ -1378,7 +1400,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
 
   while (productsHasNext && productPage < productMaxPages) {
     const batchSize = 250;
-    const productsData = await runQuery(SHOPIFY_DIRECT_PRODUCTS_QUERY, {
+    const productsData = await runQuery(credentials, SHOPIFY_DIRECT_PRODUCTS_QUERY, {
       first: batchSize,
       after: productsCursor,
     });
@@ -1402,7 +1424,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
 
   while (hasNextPage && orderNodes.length < requestedOrders && pageCount < maxPages) {
     const batchSize = Math.min(100, requestedOrders - orderNodes.length);
-    const ordersData = await runQuery(SHOPIFY_DIRECT_ORDERS_QUERY, {
+    const ordersData = await runQuery(credentials, SHOPIFY_DIRECT_ORDERS_QUERY, {
       first: batchSize,
       after: afterCursor,
       query: ordersQuery,
