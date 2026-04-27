@@ -757,7 +757,7 @@ export default function OrderDetailsPage() {
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
                   <h3>Timeline</h3>
-                  <span className="field-hint">Comments are saved with the logged-in user's name and timestamp.</span>
+                  <span className="field-hint">Comments are saved with the logged-in user&apos;s name and timestamp.</span>
                 </div>
                 <div className="timeline-composer">
                   <textarea

@@ -2916,7 +2916,7 @@ export default function DashboardPage() {
                   <h3>Team Management</h3>
                   <div className="action-row">
                     <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
-                    <button className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
+                    <button type="button" className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
                   </div>
                 </div>
                 <div className="control-row two-col">
@@ -3612,7 +3612,7 @@ export default function DashboardPage() {
             <h3>Team Management</h3>
             <div className="action-row">
               <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
-              <button className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
+              <button type="button" className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
             </div>
           </div>
             <div className="control-row two-col">
@@ -3845,8 +3845,8 @@ export default function DashboardPage() {
             <label>Employee ID<input value={userForm.employeeId} onChange={(e) => setUserForm((prev) => ({ ...prev, employeeId: e.target.value }))} /></label>
             <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
             <div className="action-row">
-              <button className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
-              <button className="solid-btn" onClick={() => void saveUser()} disabled={saving || isShopifyReadOnly}>{editingUserId ? 'Save Changes' : 'Add User'}</button>
+              <button type="button" className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
+              <button type="button" className="solid-btn" onClick={() => void saveUser()} disabled={saving || isShopifyReadOnly}>{editingUserId ? 'Save Changes' : 'Add User'}</button>
             </div>
           </div>
         </div>

@@ -1480,7 +1480,7 @@ textarea {
 .customer-name-large {
   display: block;
   margin-top: 4px;
-  font-size: 24px;
+  font-size: 20px;
   line-height: 1.15;
   color: #5d2833;
   font-weight: 900;
@@ -1489,14 +1489,23 @@ textarea {
 .customer-meta-large {
   margin: 6px 0 0;
   color: #6f3e47;
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 800;
 }
 
 .customer-detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
+}
+
+.customer-detail-grid .mini-row strong {
+  font-size: 14px;
+}
+
+.customer-detail-grid .mini-row span {
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .customer-history-metrics {
