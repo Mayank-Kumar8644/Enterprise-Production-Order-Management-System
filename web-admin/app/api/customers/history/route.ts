@@ -130,13 +130,13 @@ export async function GET(request: Request) {
       })
       .sort((a: any, b: any) => Date.parse(String(b?.createdAt || '')) - Date.parse(String(a?.createdAt || '')));
 
-    const historyOrders = orders.map((order: any, index: number) => buildHistoryOrder(order, index));
+    const historyOrders: CustomerHistoryOrder[] = orders.map((order: any, index: number) => buildHistoryOrder(order, index));
     return ok({
       totalOrders: historyOrders.length,
-      deliveredOrders: historyOrders.filter((entry) => entry.status === 'delivered').length,
-      rtoOrders: historyOrders.filter((entry) => entry.status === 'cancelled').length,
-      cancelledOrders: historyOrders.filter((entry) => entry.status === 'cancelled').length,
-      previousProducts: [...new Set(historyOrders.flatMap((entry) => entry.items.map((item) => item.productName)))],
+      deliveredOrders: historyOrders.filter((entry: CustomerHistoryOrder) => entry.status === 'delivered').length,
+      rtoOrders: historyOrders.filter((entry: CustomerHistoryOrder) => entry.status === 'cancelled').length,
+      cancelledOrders: historyOrders.filter((entry: CustomerHistoryOrder) => entry.status === 'cancelled').length,
+      previousProducts: [...new Set(historyOrders.flatMap((entry: CustomerHistoryOrder) => entry.items.map((item) => item.productName)))],
       orders: historyOrders,
     });
   } catch (error) {

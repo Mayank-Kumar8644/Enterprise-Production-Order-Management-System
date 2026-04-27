@@ -281,7 +281,7 @@ export default function OrderDetailsPage() {
 
   useEffect(() => {
     void loadOrder({ background: Boolean(cachedOrder?.order) });
-  }, [loadOrder]);
+  }, [loadOrder, cachedOrder?.order]);
 
   const customerHistoryKey = useMemo(() => {
     if (!order) return '';
