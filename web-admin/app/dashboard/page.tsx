@@ -205,14 +205,23 @@ const formatShopifyDateTime = (value?: string) => {
   if (!value) return 'N/A';
   const stamp = new Date(value);
   if (Number.isNaN(stamp.getTime())) return 'N/A';
-  return new Intl.DateTimeFormat('en-IN', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
+  const today = new Date();
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const startOfInput = new Date(stamp.getFullYear(), stamp.getMonth(), stamp.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfInput) / (24 * 60 * 60 * 1000));
+  const time = new Intl.DateTimeFormat('en-IN', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
   }).format(stamp);
+  if (diffDays === 0) return `Today at ${time}`;
+  if (diffDays === 1) return `Yesterday at ${time}`;
+
+  return new Intl.DateTimeFormat('en-US', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(stamp) + ` at ${time}`;
 };
 
 const formatFulfillmentLabel = (value?: string) => {
@@ -222,6 +231,44 @@ const formatFulfillmentLabel = (value?: string) => {
     .toLowerCase()
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (match) => match.toUpperCase());
+};
+
+const DASHBOARD_CACHE_KEY = 'indubindu:web-admin:dashboard-cache';
+
+type DashboardCacheSnapshot = {
+  payload: DashboardPayload;
+  currentUser: SessionUser | null;
+  viewTab: ViewTab;
+  activeOrderId: string | null;
+  savedAt: string;
+};
+
+const readDashboardCache = (): DashboardCacheSnapshot | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DashboardCacheSnapshot> | null;
+    if (!parsed?.payload) return null;
+    return {
+      payload: parsed.payload as DashboardPayload,
+      currentUser: (parsed.currentUser as SessionUser | null) || null,
+      viewTab: (parsed.viewTab as ViewTab) || 'home',
+      activeOrderId: typeof parsed.activeOrderId === 'string' ? parsed.activeOrderId : null,
+      savedAt: String(parsed.savedAt || ''),
+    };
+  } catch {
+    return null;
+  }
+};
+
+const writeDashboardCache = (snapshot: DashboardCacheSnapshot) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage failures.
+  }
 };
 
 const WORKER_REQUIRED_STAGES = new Set([
@@ -352,13 +399,14 @@ const workflowBuckets = {
 
 export default function DashboardPage() {
   const router = useRouter();
-  const [payload, setPayload] = useState<DashboardPayload | null>(null);
+  const cachedDashboard = readDashboardCache();
+  const [payload, setPayload] = useState<DashboardPayload | null>(cachedDashboard?.payload || null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
+  const [currentUser, setCurrentUser] = useState<SessionUser | null>(cachedDashboard?.currentUser || null);
   const [stateId] = useState<WebStateId>('shopify-cache');
-  const [viewTab, setViewTab] = useState<ViewTab>('home');
+  const [viewTab, setViewTab] = useState<ViewTab>(cachedDashboard?.viewTab || 'home');
   const [ordersTab, setOrdersTab] = useState<OrdersTab>('all');
   const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('pending');
   const [selectedOrderRows, setSelectedOrderRows] = useState<Record<string, boolean>>({});
@@ -430,6 +478,7 @@ export default function DashboardPage() {
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeOrderIdRef = useRef<string | null>(cachedDashboard?.activeOrderId || null);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
@@ -639,11 +688,61 @@ export default function DashboardPage() {
   }, [loadDashboard]);
 
   useEffect(() => {
+    activeOrderIdRef.current = activeOrderId;
+  }, [activeOrderId]);
+
+  useEffect(() => {
+    if (!payload) return;
+    writeDashboardCache({
+      payload,
+      currentUser,
+      viewTab,
+      activeOrderId: activeOrderIdRef.current,
+      savedAt: new Date().toISOString(),
+    });
+  }, [payload, currentUser, viewTab]);
+
+  useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboard(stateId, false, true);
     }, 300000);
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
+
+  const dashboardLoadingShell = (
+    <main className="page-shell">
+      <header className="page-header">
+        <BrandMotion />
+        <div className="header-actions">
+          <div className="user-chip">
+            <strong>{currentUser?.name || 'User'}</strong>
+            <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
+          </div>
+          <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
+          <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
+        </div>
+      </header>
+
+      <section className="shopify-shell">
+        <aside className="shopify-sidebar">
+          <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
+          <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
+          <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+          <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
+          {canManageTeamUsers ? (
+            <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
+          ) : null}
+          <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
+        </aside>
+
+        <div className="shopify-main">
+          <section className="panel shopify-orders-panel">
+            <p className="loading-text">Loading dashboard...</p>
+          </section>
+        </div>
+      </section>
+    </main>
+  );
 
   useEffect(() => {
     setTeamLoaded(false);
@@ -1830,11 +1929,11 @@ export default function DashboardPage() {
         isActive: userForm.isActive,
       };
 
-      await (editingUserId
-        ? apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload, stateId)
-        : apiPost<TeamUser[]>('/api/users', payload, stateId));
+      const nextUsers = editingUserId
+        ? await apiPatch<TeamUser[]>(`/api/users/${editingUserId}`, payload, stateId)
+        : await apiPost<TeamUser[]>('/api/users', payload, stateId);
 
-      await loadTeamUsers(stateId);
+      setTeamUsers(nextUsers);
       setShowUserModal(false);
       resetUserForm();
       showNotice('success', editingUserId ? 'Team member updated.' : 'Team member added.');
@@ -1864,8 +1963,8 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
-      await loadTeamUsers(stateId);
+      const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
+      setTeamUsers(nextUsers);
       showNotice('success', 'Team member removed.');
     } catch (err) {
       const message = (err as Error).message || 'Could not remove user.';
@@ -2396,28 +2495,51 @@ export default function DashboardPage() {
     });
   }, [payload]);
 
-  if (loading) {
-    return (
-      <main className="page-shell loading-shell">
-        <BrandMotion />
-        <p className="loading-text">Loading production control center...</p>
-      </main>
-    );
+  if (loading && !payload) {
+    return dashboardLoadingShell;
   }
 
   if (!payload) {
     return (
-      <main className="page-shell loading-shell">
-        <BrandMotion />
-        <p className="error-banner">{error || 'Could not load dashboard state.'}</p>
-        <button
-          className="solid-btn"
-          onClick={() => void loadDashboard(stateId, false, false)}
-          disabled={loading || saving || syncingOrders}
-          style={{ marginTop: 12 }}
-        >
-          Retry
-        </button>
+      <main className="page-shell">
+        <header className="page-header">
+          <BrandMotion />
+          <div className="header-actions">
+            <div className="user-chip">
+              <strong>{currentUser?.name || 'User'}</strong>
+              <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
+            </div>
+            <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
+            <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
+          </div>
+        </header>
+
+        <section className="shopify-shell">
+          <aside className="shopify-sidebar">
+            <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
+            <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
+            <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+            <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
+            {canManageTeamUsers ? (
+              <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
+            ) : null}
+            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
+          </aside>
+
+          <div className="shopify-main">
+            <section className="panel shopify-orders-panel">
+              <p className="error-banner">{error || 'Could not load dashboard state.'}</p>
+              <button
+                className="solid-btn"
+                onClick={() => void loadDashboard(stateId, false, false)}
+                disabled={loading || saving || syncingOrders}
+                style={{ marginTop: 12 }}
+              >
+                Retry
+              </button>
+            </section>
+          </div>
+        </section>
       </main>
     );
   }

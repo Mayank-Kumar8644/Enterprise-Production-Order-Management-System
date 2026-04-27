@@ -105,14 +105,23 @@ const formatShopifyDateTime = (value?: string) => {
   if (!value) return 'N/A';
   const stamp = new Date(value);
   if (Number.isNaN(stamp.getTime())) return 'N/A';
-  return new Intl.DateTimeFormat('en-IN', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
+  const today = new Date();
+  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const startOfInput = new Date(stamp.getFullYear(), stamp.getMonth(), stamp.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfInput) / (24 * 60 * 60 * 1000));
+  const time = new Intl.DateTimeFormat('en-IN', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
   }).format(stamp);
+  if (diffDays === 0) return `Today at ${time}`;
+  if (diffDays === 1) return `Yesterday at ${time}`;
+
+  return new Intl.DateTimeFormat('en-US', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(stamp) + ` at ${time}`;
 };
 
 const formatFulfillmentLabel = (value?: string) => {
@@ -237,16 +246,20 @@ export default function OrderDetailsPage() {
   }, [order?.items]);
 
   const goBack = useCallback(() => {
-    if (typeof window !== 'undefined' && window.history.length > 1) {
-      router.back();
-      return;
-    }
-    router.push('/dashboard?tab=orders');
+    router.replace('/dashboard?tab=orders');
   }, [router]);
 
   const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'inventory' | 'team') => {
     const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
-    router.push(path);
+    router.replace(path);
+  }, [router]);
+
+  useEffect(() => {
+    router.prefetch('/dashboard');
+    router.prefetch('/dashboard?tab=orders');
+    router.prefetch('/dashboard?tab=manufacturing');
+    router.prefetch('/dashboard?tab=inventory');
+    router.prefetch('/dashboard?tab=team');
   }, [router]);
 
   const openItemDetails = useCallback((item: ItemRow) => {
