@@ -2158,9 +2158,24 @@ export default function DashboardPage() {
   };
 
   const openOrderDetails = useCallback((orderId: string) => {
+    const selectedOrder = payload?.allOrders.find((entry) => entry.id === orderId);
+    if (selectedOrder && typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.setItem(
+          `indubindu:web-admin:order-cache:${orderId}`,
+          JSON.stringify({
+            order: selectedOrder,
+            readyInventory: [],
+            savedAt: new Date().toISOString(),
+          })
+        );
+      } catch {
+        // Ignore session storage errors.
+      }
+    }
     void router.prefetch(`/dashboard/orders/${encodeURIComponent(orderId)}`);
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
-  }, [router]);
+  }, [router, payload]);
 
   const newestOrders = useMemo(() => {
     if (!payload) return [] as OrderRow[];
@@ -2678,7 +2693,11 @@ export default function DashboardPage() {
                               <Link
                                 className="link-btn"
                                 href={`/dashboard/orders/${encodeURIComponent(order.id)}`}
-                                onClick={(event) => event.stopPropagation()}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  openOrderDetails(order.id);
+                                }}
                               >
                                 {order.orderNumber}
                               </Link>

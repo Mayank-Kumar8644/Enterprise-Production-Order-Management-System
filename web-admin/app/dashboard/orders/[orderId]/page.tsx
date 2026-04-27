@@ -76,6 +76,42 @@ type OrderDetailsPayload = {
   readyInventory: ReadyInventoryRow[];
 };
 
+type CustomerHistoryOrder = {
+  id: string;
+  orderNumber: string;
+  createdAt?: string;
+  status: string;
+  paymentType: string;
+  fulfillmentStatus?: string;
+  orderValue: number;
+  totalItems: number;
+  customer: string;
+  phone?: string;
+  customerEmail?: string;
+  shippingMethod?: string;
+  dueDate?: string;
+  items: Array<{
+    id: string;
+    productName: string;
+    sku: string;
+    size: string;
+    quantity: number;
+    barcode: string;
+    currentStage: string;
+    unitPrice?: number;
+    linePrice?: number;
+  }>;
+};
+
+type CustomerHistoryPayload = {
+  totalOrders: number;
+  deliveredOrders: number;
+  rtoOrders: number;
+  cancelledOrders: number;
+  previousProducts: string[];
+  orders: CustomerHistoryOrder[];
+};
+
 const stageOptions = [
   'pendingConfirmation',
   'confirmed',
@@ -133,46 +169,83 @@ const formatFulfillmentLabel = (value?: string) => {
     .replace(/\b\w/g, (match) => match.toUpperCase());
 };
 
+const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
+const CUSTOMER_HISTORY_CACHE_PREFIX = 'indubindu:web-admin:customer-history:';
+
+const readCachedJson = <T,>(key: string): T | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+};
+
+const writeCachedJson = (key: string, value: unknown) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
 export default function OrderDetailsPage() {
   const router = useRouter();
   const params = useParams<{ orderId: string }>();
   const orderId = String(params?.orderId || '').trim();
   const stateId = getWebStateId();
+  const cachedOrder = readCachedJson<{ order: OrderRow; readyInventory: ReadyInventoryRow[] }>(`${ORDER_CACHE_PREFIX}${orderId}`);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedOrder?.order);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [order, setOrder] = useState<OrderRow | null>(null);
-  const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>([]);
+  const [order, setOrder] = useState<OrderRow | null>(cachedOrder?.order || null);
+  const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>(cachedOrder?.readyInventory || []);
   const [orderDraft, setOrderDraft] = useState({
-    address: '',
-    phone: '',
-    pincode: '',
-    shippingMethod: '',
-    awbNumber: '',
-    orderNotes: '',
+    address: cachedOrder?.order?.address || '',
+    phone: cachedOrder?.order?.phone || '',
+    pincode: cachedOrder?.order?.pincode || '',
+    shippingMethod: cachedOrder?.order?.shippingMethod || '',
+    awbNumber: cachedOrder?.order?.awbNumber || '',
+    orderNotes: cachedOrder?.order?.orderNotes || cachedOrder?.order?.adminNote || '',
   });
   const [itemStageDraft, setItemStageDraft] = useState<Record<string, string>>({});
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
+  const [customerHistory, setCustomerHistory] = useState<CustomerHistoryPayload | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(Boolean(cachedOrder?.order));
 
   const setInfo = useCallback((message: string) => {
     setNotice(message);
     setTimeout(() => setNotice(null), 2400);
   }, []);
 
-  const loadOrder = useCallback(async () => {
+  const loadOrder = useCallback(async (options?: { background?: boolean }) => {
     if (!orderId) return;
-    setLoading(true);
+    if (!options?.background) {
+      setLoading(true);
+    }
     setError(null);
-    setNotice(null);
+    if (!options?.background) {
+      setNotice(null);
+    }
     try {
       const payload = await apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId);
       const found = payload.order;
 
       setOrder(found);
       setReadyInventory(payload.readyInventory || []);
+      writeCachedJson(`${ORDER_CACHE_PREFIX}${orderId}`, {
+        order: found,
+        readyInventory: payload.readyInventory || [],
+        savedAt: new Date().toISOString(),
+      });
       setOrderDraft({
         address: found.address || '',
         phone: found.phone || '',
@@ -185,16 +258,95 @@ export default function OrderDetailsPage() {
       setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
       setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
     } catch (err) {
-      setError((err as Error).message || 'Unable to load order details.');
-      setOrder(null);
+      if (!options?.background) {
+        setError((err as Error).message || 'Unable to load order details.');
+        setOrder(null);
+      }
     } finally {
-      setLoading(false);
+      if (!options?.background) {
+        setLoading(false);
+      }
     }
   }, [orderId, stateId]);
 
   useEffect(() => {
-    void loadOrder();
+    void loadOrder({ background: Boolean(cachedOrder?.order) });
   }, [loadOrder]);
+
+  const customerHistoryKey = useMemo(() => {
+    if (!order) return '';
+    return [order.phone || '', order.customerEmail || '', order.customer || '']
+      .map((entry) => String(entry || '').trim().toLowerCase())
+      .filter(Boolean)
+      .join(' | ');
+  }, [order]);
+
+  const loadCustomerHistory = useCallback(async (options?: { background?: boolean }) => {
+    if (!customerHistoryKey) return;
+    if (!options?.background) {
+      setHistoryLoading(true);
+    }
+    setHistoryError(null);
+    try {
+      const encoded = encodeURIComponent(customerHistoryKey);
+      const response = await apiGet<CustomerHistoryPayload>(`/api/customers/history?q=${encoded}`, stateId);
+      setCustomerHistory(response);
+      writeCachedJson(`${CUSTOMER_HISTORY_CACHE_PREFIX}${customerHistoryKey}`, response);
+    } catch (err) {
+      setHistoryError((err as Error).message || 'Unable to load customer history.');
+    } finally {
+      if (!options?.background) {
+        setHistoryLoading(false);
+      }
+    }
+  }, [customerHistoryKey, stateId]);
+
+  useEffect(() => {
+    if (!customerHistoryKey) return;
+    const cachedHistory = readCachedJson<CustomerHistoryPayload>(`${CUSTOMER_HISTORY_CACHE_PREFIX}${customerHistoryKey}`);
+    if (cachedHistory) {
+      setCustomerHistory(cachedHistory);
+      setHistoryOpen(true);
+    }
+    void loadCustomerHistory({ background: Boolean(cachedHistory) });
+  }, [customerHistoryKey, loadCustomerHistory]);
+
+  const openHistoryOrder = useCallback((historyOrder: CustomerHistoryOrder) => {
+    const cached: { order: OrderRow; readyInventory: ReadyInventoryRow[]; savedAt: string } = {
+      order: {
+        id: historyOrder.id,
+        orderNumber: historyOrder.orderNumber,
+        customer: historyOrder.customer,
+        phone: historyOrder.phone,
+        customerEmail: historyOrder.customerEmail,
+        paymentType: historyOrder.paymentType,
+        financialStatus: historyOrder.paymentType,
+        fulfillmentStatus: historyOrder.fulfillmentStatus,
+        orderValue: historyOrder.orderValue,
+        status: historyOrder.status,
+        dueDate: historyOrder.dueDate || historyOrder.createdAt || new Date().toISOString(),
+        createdAt: historyOrder.createdAt,
+        shippingMethod: historyOrder.shippingMethod,
+        items: historyOrder.items.map((item) => ({
+          id: item.id,
+          orderId: historyOrder.id,
+          productName: item.productName,
+          sku: item.sku,
+          size: item.size,
+          quantity: item.quantity,
+          barcode: item.barcode,
+          currentStage: item.currentStage,
+          unitPrice: item.unitPrice,
+          linePrice: item.linePrice,
+        })),
+      },
+      readyInventory: [],
+      savedAt: new Date().toISOString(),
+    };
+    writeCachedJson(`${ORDER_CACHE_PREFIX}${historyOrder.id}`, cached);
+    void router.prefetch(`/dashboard/orders/${encodeURIComponent(historyOrder.id)}`);
+    router.push(`/dashboard/orders/${encodeURIComponent(historyOrder.id)}`);
+  }, [router]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
   const totalItemQty = useMemo(
@@ -605,14 +757,78 @@ export default function OrderDetailsPage() {
                       <p className="note-card-text">{order.customerNote || order.orderNotes || 'No notes from customer.'}</p>
                     </section>
 
-                    <section className="order-detail-card">
-                      <h3>Customer</h3>
-                      <div className="stack-list">
-                        <div className="mini-row"><strong>Name</strong><span>{order.customer || 'N/A'}</span></div>
+                    <section className="order-detail-card customer-detail-card">
+                      <div className="customer-detail-head">
+                        <div>
+                          <h3>Customer</h3>
+                          <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
+                          <p className="customer-meta-large">{order.phone || 'N/A'} • {order.customerEmail || 'N/A'}</p>
+                        </div>
+                        <div className="action-row">
+                          <button className="ghost-btn" onClick={() => setHistoryOpen((prev) => !prev)} disabled={historyLoading && !customerHistory}>
+                            {historyOpen ? 'Hide History' : 'Show History'}
+                          </button>
+                          <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>
+                            {historyLoading ? 'Loading...' : 'Refresh History'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="customer-detail-grid">
                         <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
+                        <div className="mini-row"><strong>Orders</strong><span>{customerHistory?.totalOrders ?? 'Loading...'}</span></div>
                       </div>
+                    </section>
+
+                    <section className="order-detail-card">
+                      <div className="shopify-section-head">
+                        <h3>Customer History</h3>
+                        <span className="field-hint">{customerHistory ? `${customerHistory.totalOrders} past orders` : 'Fetched live from Shopify'}</span>
+                      </div>
+                      {historyLoading && !customerHistory ? (
+                        <p className="field-hint">Loading customer history from Shopify...</p>
+                      ) : historyError ? (
+                        <p className="field-hint">{historyError}</p>
+                      ) : customerHistory ? (
+                        <>
+                          <div className="history-grid customer-history-metrics">
+                            <div className="mini-row"><strong>Total Orders</strong><span>{customerHistory.totalOrders}</span></div>
+                            <div className="mini-row"><strong>Delivered</strong><span>{customerHistory.deliveredOrders}</span></div>
+                            <div className="mini-row"><strong>RTO</strong><span>{customerHistory.rtoOrders}</span></div>
+                            <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory.cancelledOrders}</span></div>
+                          </div>
+                          {historyOpen ? (
+                            <div className="customer-history-list">
+                              {customerHistory.orders.length ? customerHistory.orders.map((historyOrder) => (
+                                <button
+                                  key={historyOrder.id}
+                                  type="button"
+                                  className="customer-history-row"
+                                  onClick={() => openHistoryOrder(historyOrder)}
+                                >
+                                  <div className="customer-history-row-top">
+                                    <strong>{historyOrder.orderNumber}</strong>
+                                    <span className="status-pill status-confirmed">{formatFulfillmentLabel(historyOrder.fulfillmentStatus || historyOrder.status)}</span>
+                                  </div>
+                                  <div className="customer-history-row-sub">
+                                    <span>{formatShopifyDateTime(historyOrder.createdAt)}</span>
+                                    <span>{historyOrder.totalItems} items</span>
+                                    <span>Rs {historyOrder.orderValue.toLocaleString('en-IN')}</span>
+                                  </div>
+                                  <p>{historyOrder.items.map((item) => item.productName).join(', ')}</p>
+                                </button>
+                              )) : (
+                                <p className="field-hint">No matching Shopify orders found for this customer.</p>
+                              )}
+                            </div>
+                          ) : (
+                            <p className="field-hint">Click Show History to browse past Shopify orders.</p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="field-hint">Customer history has not been loaded yet.</p>
+                      )}
                     </section>
 
                     <section className="order-detail-card">
