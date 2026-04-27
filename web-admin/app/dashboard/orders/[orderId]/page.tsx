@@ -35,7 +35,6 @@ type ItemRow = {
   unitPrice?: number;
   linePrice?: number;
   currencyCode?: string;
-  metafields?: MetaFieldEntry[];
   stageTimeline?: StageTimelineEntry[];
   createdAt?: string;
   productImage?: string;
