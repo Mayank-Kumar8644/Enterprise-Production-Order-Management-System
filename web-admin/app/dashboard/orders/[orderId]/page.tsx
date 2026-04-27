@@ -201,13 +201,52 @@ export default function OrderDetailsPage() {
     }, 0),
     [order?.items]
   );
+  const groupedItems = useMemo(() => {
+    const source = order?.items || [];
+    const groups = new Map<string, {
+      key: string;
+      title: string;
+      sku: string;
+      size: string;
+      quantity: number;
+      unitPrice: number;
+      linePrice: number;
+      image?: string;
+    }>();
+
+    source.forEach((item) => {
+      const key = [item.productName, item.sku, item.size].join('::');
+      const entry = groups.get(key) || {
+        key,
+        title: item.productName,
+        sku: item.sku,
+        size: item.size,
+        quantity: 0,
+        unitPrice: Number(item.unitPrice || 0),
+        linePrice: 0,
+        image: item.productImage,
+      };
+      entry.quantity += Math.max(1, Number(item.quantity || 1));
+      entry.linePrice += Number(item.linePrice || item.unitPrice || 0);
+      if (!entry.image && item.productImage) entry.image = item.productImage;
+      if (!entry.unitPrice && Number(item.unitPrice || 0) > 0) entry.unitPrice = Number(item.unitPrice || 0);
+      groups.set(key, entry);
+    });
+
+    return [...groups.values()];
+  }, [order?.items]);
 
   const goBack = useCallback(() => {
     if (typeof window !== 'undefined' && window.history.length > 1) {
       router.back();
       return;
     }
-    router.push('/dashboard');
+    router.push('/dashboard?tab=orders');
+  }, [router]);
+
+  const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'inventory' | 'team') => {
+    const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
+    router.push(path);
   }, [router]);
 
   const openItemDetails = useCallback((item: ItemRow) => {
@@ -452,15 +491,6 @@ export default function OrderDetailsPage() {
     }
   }, [stateId, loadOrder, setInfo]);
 
-  if (loading) {
-    return (
-      <main className="page-shell loading-shell">
-        <BrandMotion />
-        <p className="loading-text">Loading order details...</p>
-      </main>
-    );
-  }
-
   return (
     <main className="page-shell">
       <header className="page-header">
@@ -477,45 +507,119 @@ export default function OrderDetailsPage() {
       {error ? <p className="error-banner">{error}</p> : null}
       {notice ? <p className="field-hint">{notice}</p> : null}
 
-      {!order ? null : (
-        <section className="panel shopify-orders-panel">
-          <div className="shopify-section-head">
-            <div>
-              <h2>{order.orderNumber}</h2>
-              <p className="field-hint">{formatShopifyDateTime(order.createdAt)} • {order.customerEmail || 'No email'} • {order.phone || 'No phone'}</p>
-            </div>
-            <div className="action-row">
-              <span className={`status-pill status-${order.status}`}>{order.status}</span>
-              <span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span>
-              <span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span>
-              <button className="ghost-btn" onClick={() => void copyPhone()} disabled={saving}>Copy Phone</button>
-              {canConfirm ? (
-                <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving}>Confirm Order</button>
-              ) : null}
-            </div>
-          </div>
+      <section className="shopify-shell">
+        <aside className="shopify-sidebar">
+          <button className="shopify-nav-btn" onClick={() => navigateTab('home')}>Home</button>
+          <button className="shopify-nav-btn active" onClick={() => navigateTab('orders')}>Orders</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('inventory')}>Inventory</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('team')}>Team</button>
+          <button className="shopify-nav-btn disabled">Fabric (Later)</button>
+        </aside>
 
-          <section className="history-grid" style={{ marginBottom: 12 }}>
-            <div className="mini-row"><strong>Customer</strong><span>{order.customer || 'N/A'}</span></div>
-            <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
-            <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
-            <div className="mini-row"><strong>Payment Status</strong><span>{order.financialStatus || order.paymentType.toUpperCase()}</span></div>
-            <div className="mini-row"><strong>Fulfillment Status</strong><span>{formatFulfillmentLabel(order.fulfillmentStatus)}</span></div>
-            <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
-            <div className="mini-row"><strong>Total Items</strong><span>{order.items.length}</span></div>
-            <div className="mini-row"><strong>Total</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
-            <div className="mini-row"><strong>Shipping</strong><span>{order.shippingMethod || 'N/A'}</span></div>
-            <div className="mini-row"><strong>AWB</strong><span>{order.awbNumber || 'N/A'}</span></div>
-          </section>
+        <div className="shopify-main">
+          {loading ? (
+            <section className="panel shopify-orders-panel">
+              <p className="loading-text">Loading order details...</p>
+            </section>
+          ) : !order ? null : (
+            <>
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <div>
+                    <h2>{order.orderNumber}</h2>
+                    <p className="field-hint">{formatShopifyDateTime(order.createdAt)} • {order.customerEmail || 'No email'} • {order.phone || 'No phone'}</p>
+                  </div>
+                  <div className="action-row">
+                    <span className={`status-pill status-${order.status}`}>{order.status}</span>
+                    <span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span>
+                    <span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span>
+                    <button className="ghost-btn" onClick={() => void copyPhone()} disabled={saving}>Copy Phone</button>
+                    {canConfirm ? (
+                      <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving}>Confirm Order</button>
+                    ) : null}
+                  </div>
+                </div>
 
-          <section className="notes-grid" style={{ marginBottom: 12 }}>
-            <article className="note-card note-card-customer">
-              <div className="note-card-title">Notes</div>
-              <p className="note-card-text">{order.customerNote || order.orderNotes || 'No notes from customer.'}</p>
-            </article>
-          </section>
+                <div className="order-detail-grid">
+                  <div className="order-detail-main">
+                    <section className="order-detail-card">
+                      <div className="shopify-section-head">
+                        <h3>Unfulfilled ({groupedItems.length})</h3>
+                      </div>
+                      <div className="order-line-list">
+                        {groupedItems.map((item) => (
+                          <article key={item.key} className="order-line-row">
+                            <div className="order-line-copy">
+                              {item.image ? (
+                                <Image
+                                  src={item.image}
+                                  alt={item.title}
+                                  width={56}
+                                  height={56}
+                                  unoptimized
+                                  className="order-line-image"
+                                />
+                              ) : null}
+                              <div>
+                                <strong>{item.title}</strong>
+                                <p>{item.sku} • {item.size}</p>
+                              </div>
+                            </div>
+                            <div className="order-line-price">
+                              <span>Rs {Number(item.unitPrice || (item.linePrice / Math.max(1, item.quantity)) || 0).toLocaleString('en-IN')} x {item.quantity}</span>
+                              <strong>Rs {Number(item.linePrice || 0).toLocaleString('en-IN')}</strong>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    </section>
 
-          <div className="form-grid">
+                    <section className="order-detail-card">
+                      <h3>Payment Summary</h3>
+                      <div className="history-grid">
+                        <div className="mini-row"><strong>Subtotal</strong><span>Rs {subtotal.toLocaleString('en-IN')}</span></div>
+                        <div className="mini-row"><strong>Total</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
+                        <div className="mini-row"><strong>Payment</strong><span>{order.financialStatus || order.paymentType.toUpperCase()}</span></div>
+                        <div className="mini-row"><strong>Fulfillment</strong><span>{formatFulfillmentLabel(order.fulfillmentStatus)}</span></div>
+                      </div>
+                    </section>
+                  </div>
+
+                  <div className="order-detail-side">
+                    <section className="order-detail-card">
+                      <h3>Notes</h3>
+                      <p className="note-card-text">{order.customerNote || order.orderNotes || 'No notes from customer.'}</p>
+                    </section>
+
+                    <section className="order-detail-card">
+                      <h3>Customer</h3>
+                      <div className="stack-list">
+                        <div className="mini-row"><strong>Name</strong><span>{order.customer || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
+                      </div>
+                    </section>
+
+                    <section className="order-detail-card">
+                      <h3>Shipping</h3>
+                      <div className="stack-list">
+                        <div className="mini-row"><strong>Address</strong><span>{order.address || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Pincode</strong><span>{order.pincode || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Method</strong><span>{order.shippingMethod || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>AWB</strong><span>{order.awbNumber || 'N/A'}</span></div>
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              </section>
+
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Order Updates</h3>
+                </div>
+                <div className="form-grid">
             <label>
               Customer
               <input value={order.customer || ''} disabled />
@@ -552,23 +656,17 @@ export default function OrderDetailsPage() {
               Order Note
               <textarea value={orderDraft.orderNotes} onChange={(event) => setOrderDraft((prev) => ({ ...prev, orderNotes: event.target.value }))} rows={2} />
             </label>
-          </div>
+                </div>
+                <div className="action-row" style={{ marginTop: 10, marginBottom: 10 }}>
+                  <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
+                </div>
+              </section>
 
-          <div className="action-row" style={{ marginTop: 10, marginBottom: 10 }}>
-            <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
-          </div>
-
-          <section className="panel" style={{ marginBottom: 12 }}>
-            <h3 style={{ marginTop: 0 }}>Order Summary</h3>
-            <div className="history-grid">
-              <div className="mini-row"><strong>Subtotal</strong><span>Rs {subtotal.toLocaleString('en-IN')}</span></div>
-              <div className="mini-row"><strong>Total</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
-              <div className="mini-row"><strong>Payment</strong><span>{order.financialStatus || order.paymentType.toUpperCase()}</span></div>
-              <div className="mini-row"><strong>Fulfillment</strong><span>{formatFulfillmentLabel(order.fulfillmentStatus)}</span></div>
-            </div>
-          </section>
-
-          <div className="shopify-table-wrap">
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Manufacturing Controls</h3>
+                </div>
+                <div className="shopify-table-wrap">
             <table className="shopify-table">
               <thead>
                 <tr>
@@ -698,9 +796,12 @@ export default function OrderDetailsPage() {
                 ))}
               </tbody>
             </table>
-          </div>
-        </section>
-      )}
+                </div>
+              </section>
+            </>
+          )}
+        </div>
+      </section>
     </main>
   );
 }

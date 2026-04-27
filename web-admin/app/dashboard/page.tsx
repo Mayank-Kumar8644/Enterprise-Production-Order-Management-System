@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
@@ -2058,6 +2059,7 @@ export default function DashboardPage() {
   };
 
   const openOrderDetails = useCallback((orderId: string) => {
+    void router.prefetch(`/dashboard/orders/${encodeURIComponent(orderId)}`);
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
   }, [router]);
 
@@ -2530,24 +2532,34 @@ export default function DashboardPage() {
                         <th>Fulfillment</th>
                         <th>Date</th>
                         <th>Status</th>
-                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
                       {pagedOrders.map((order) => {
                         const canConfirm = ordersTab !== 'all' && order.status === 'pendingConfirmation';
                         return (
-                          <tr key={order.id}>
+                          <tr
+                            key={order.id}
+                            className="clickable-row"
+                            onClick={() => openOrderDetails(order.id)}
+                          >
                             <td>
                               <input
                                 type="checkbox"
                                 checked={!!selectedOrderRows[order.id]}
+                                onClick={(event) => event.stopPropagation()}
                                 onChange={(event) => setSelectedOrderRows((prev) => ({ ...prev, [order.id]: event.target.checked }))}
                                 disabled={!canConfirm}
                               />
                             </td>
                             <td>
-                              <button className="link-btn" onClick={() => openOrderDetails(order.id)}>{order.orderNumber}</button>
+                              <Link
+                                className="link-btn"
+                                href={`/dashboard/orders/${encodeURIComponent(order.id)}`}
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                {order.orderNumber}
+                              </Link>
                             </td>
                             <td>{order.customer}</td>
                             <td>{order.items.length}</td>
@@ -2556,13 +2568,6 @@ export default function DashboardPage() {
                             <td><span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span></td>
                             <td>{formatShopifyDateTime(order.createdAt)}</td>
                             <td><span className={`status-pill status-${order.status}`}>{order.status}</span></td>
-                            <td>
-                              {canConfirm ? (
-                                <button className="solid-btn" onClick={() => void runOrderAction(order.id, 'confirm')} disabled={saving}>Confirm Order</button>
-                              ) : (
-                                <button className="ghost-btn" onClick={() => openOrderDetails(order.id)}>View</button>
-                              )}
-                            </td>
                           </tr>
                         );
                       })}

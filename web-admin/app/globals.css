@@ -1443,6 +1443,71 @@ textarea {
   gap: 12px;
 }
 
+.order-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(320px, 0.9fr);
+  gap: 14px;
+}
+
+.order-detail-main,
+.order-detail-side {
+  display: grid;
+  gap: 12px;
+}
+
+.order-detail-card {
+  border: 1px solid #ead1d7;
+  border-radius: 12px;
+  background: #fff;
+  padding: 14px;
+}
+
+.order-detail-card h3 {
+  margin: 0 0 10px;
+}
+
+.order-line-list {
+  display: grid;
+}
+
+.order-line-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid #f0dce0;
+}
+
+.order-line-row:last-child {
+  border-bottom: none;
+}
+
+.order-line-copy {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.order-line-copy p {
+  margin: 4px 0 0;
+  color: #6f3e47;
+  font-size: 13px;
+}
+
+.order-line-image {
+  border-radius: 10px;
+  border: 1px solid #ead1d7;
+  object-fit: cover;
+}
+
+.order-line-price {
+  display: grid;
+  gap: 4px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .shopify-section-stack {
   display: grid;
   gap: 12px;
@@ -1500,6 +1565,10 @@ textarea {
   background: #fff8f9;
 }
 
+.clickable-row {
+  cursor: pointer;
+}
+
 .link-btn {
   border: none;
   background: transparent;
@@ -1555,6 +1624,10 @@ textarea {
 
 @media (max-width: 1100px) {
   .shopify-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .order-detail-grid {
     grid-template-columns: 1fr;
   }
 
