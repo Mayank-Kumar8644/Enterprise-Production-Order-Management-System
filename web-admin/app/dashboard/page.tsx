@@ -89,6 +89,8 @@ type OrderRow = {
   address?: string;
   pincode?: string;
   paymentType: string;
+  financialStatus?: string;
+  fulfillmentStatus?: string;
   orderValue: number;
   status: string;
   orderNotes?: string;
@@ -197,6 +199,29 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'rework',
   'inPackaging',
 ]);
+
+const formatShopifyDateTime = (value?: string) => {
+  if (!value) return 'N/A';
+  const stamp = new Date(value);
+  if (Number.isNaN(stamp.getTime())) return 'N/A';
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(stamp);
+};
+
+const formatFulfillmentLabel = (value?: string) => {
+  const token = String(value || '').trim();
+  if (!token) return 'Unfulfilled';
+  return token
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (match) => match.toUpperCase());
+};
 
 const WORKER_REQUIRED_STAGES = new Set([
   'inCutting',
@@ -2483,7 +2508,7 @@ export default function DashboardPage() {
                 <div className="control-row">
                   <input
                     className="search-input"
-                    placeholder="Search order, customer, phone, SKU"
+                    placeholder="Search order, customer, SKU"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                   />
@@ -2499,10 +2524,11 @@ export default function DashboardPage() {
                         <th />
                         <th>Order</th>
                         <th>Customer</th>
-                        <th>Phone</th>
                         <th>Items</th>
                         <th>Total</th>
                         <th>Payment</th>
+                        <th>Fulfillment</th>
+                        <th>Date</th>
                         <th>Status</th>
                         <th>Action</th>
                       </tr>
@@ -2524,29 +2550,11 @@ export default function DashboardPage() {
                               <button className="link-btn" onClick={() => openOrderDetails(order.id)}>{order.orderNumber}</button>
                             </td>
                             <td>{order.customer}</td>
-                            <td>
-                              <div className="phone-cell">
-                                <span>{order.phone || 'N/A'}</span>
-                                {order.phone ? (
-                                  <button
-                                    className="ghost-btn inline-call-btn"
-                                    onClick={async () => {
-                                      try {
-                                        await navigator.clipboard.writeText(String(order.phone || ''));
-                                        showNotice('success', 'Phone number copied.');
-                                      } catch {
-                                        showNotice('error', 'Could not copy phone number.', { durationMs: 3500 });
-                                      }
-                                    }}
-                                  >
-                                    Copy
-                                  </button>
-                                ) : null}
-                              </div>
-                            </td>
                             <td>{order.items.length}</td>
                             <td><strong>Rs {order.orderValue.toLocaleString('en-IN')}</strong></td>
                             <td><span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span></td>
+                            <td><span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span></td>
+                            <td>{formatShopifyDateTime(order.createdAt)}</td>
                             <td><span className={`status-pill status-${order.status}`}>{order.status}</span></td>
                             <td>
                               {canConfirm ? (

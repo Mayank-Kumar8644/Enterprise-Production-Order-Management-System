@@ -6,13 +6,6 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
 
-type MetaFieldEntry = {
-  namespace?: string;
-  key: string;
-  value: string;
-  type?: string;
-};
-
 type StageTimelineEntry = {
   stage: string;
   startedAt?: string;
@@ -58,11 +51,12 @@ type OrderRow = {
   address?: string;
   pincode?: string;
   paymentType: string;
+  financialStatus?: string;
+  fulfillmentStatus?: string;
   orderValue: number;
   status: string;
   orderNotes?: string;
   adminNote?: string;
-  metafields?: MetaFieldEntry[];
   dueDate: string;
   createdAt?: string;
   shippingMethod?: string;
@@ -107,6 +101,29 @@ const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUppe
 const stageLabel = (stage: string) => String(stage || '')
   .replace(/([a-z])([A-Z])/g, '$1 $2')
   .replace(/^./, (ch) => ch.toUpperCase());
+
+const formatShopifyDateTime = (value?: string) => {
+  if (!value) return 'N/A';
+  const stamp = new Date(value);
+  if (Number.isNaN(stamp.getTime())) return 'N/A';
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(stamp);
+};
+
+const formatFulfillmentLabel = (value?: string) => {
+  const token = String(value || '').trim();
+  if (!token) return 'Unfulfilled';
+  return token
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (match) => match.toUpperCase());
+};
 
 export default function OrderDetailsPage() {
   const router = useRouter();
@@ -174,6 +191,15 @@ export default function OrderDetailsPage() {
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
   const totalItemQty = useMemo(
     () => Math.max(1, (order?.items || []).reduce((sum, item) => sum + Math.max(1, Number(item.quantity || 1)), 0)),
+    [order?.items]
+  );
+  const subtotal = useMemo(
+    () => (order?.items || []).reduce((sum, item) => {
+      const line = Number(item.linePrice || 0);
+      if (line > 0) return sum + line;
+      const unit = Number(item.unitPrice || 0);
+      return sum + (unit * Math.max(1, Number(item.quantity || 1)));
+    }, 0),
     [order?.items]
   );
 
@@ -457,17 +483,38 @@ export default function OrderDetailsPage() {
           <div className="shopify-section-head">
             <div>
               <h2>{order.orderNumber}</h2>
-              <p className="field-hint">Created: {order.createdAt ? new Date(order.createdAt).toLocaleString() : 'N/A'} • Due: {order.dueDate || 'N/A'}</p>
+              <p className="field-hint">{formatShopifyDateTime(order.createdAt)} • {order.customerEmail || 'No email'} • {order.phone || 'No phone'}</p>
             </div>
             <div className="action-row">
               <span className={`status-pill status-${order.status}`}>{order.status}</span>
               <span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span>
+              <span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span>
               <button className="ghost-btn" onClick={() => void copyPhone()} disabled={saving}>Copy Phone</button>
               {canConfirm ? (
                 <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving}>Confirm Order</button>
               ) : null}
             </div>
           </div>
+
+          <section className="history-grid" style={{ marginBottom: 12 }}>
+            <div className="mini-row"><strong>Customer</strong><span>{order.customer || 'N/A'}</span></div>
+            <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
+            <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
+            <div className="mini-row"><strong>Payment Status</strong><span>{order.financialStatus || order.paymentType.toUpperCase()}</span></div>
+            <div className="mini-row"><strong>Fulfillment Status</strong><span>{formatFulfillmentLabel(order.fulfillmentStatus)}</span></div>
+            <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
+            <div className="mini-row"><strong>Total Items</strong><span>{order.items.length}</span></div>
+            <div className="mini-row"><strong>Total</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
+            <div className="mini-row"><strong>Shipping</strong><span>{order.shippingMethod || 'N/A'}</span></div>
+            <div className="mini-row"><strong>AWB</strong><span>{order.awbNumber || 'N/A'}</span></div>
+          </section>
+
+          <section className="notes-grid" style={{ marginBottom: 12 }}>
+            <article className="note-card note-card-customer">
+              <div className="note-card-title">Notes</div>
+              <p className="note-card-text">{order.customerNote || order.orderNotes || 'No notes from customer.'}</p>
+            </article>
+          </section>
 
           <div className="form-grid">
             <label>
@@ -513,19 +560,13 @@ export default function OrderDetailsPage() {
           </div>
 
           <section className="panel" style={{ marginBottom: 12 }}>
-            <h3 style={{ marginTop: 0 }}>Metafields</h3>
-            {order.metafields?.length ? (
-              <div className="history-grid">
-                {order.metafields.map((field, index) => (
-                  <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
-                    <strong>{field.namespace ? `${field.namespace}.${field.key}` : field.key}</strong>
-                    <span>{field.value}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="field-hint">No order metafields available for this order.</p>
-            )}
+            <h3 style={{ marginTop: 0 }}>Order Summary</h3>
+            <div className="history-grid">
+              <div className="mini-row"><strong>Subtotal</strong><span>Rs {subtotal.toLocaleString('en-IN')}</span></div>
+              <div className="mini-row"><strong>Total</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
+              <div className="mini-row"><strong>Payment</strong><span>{order.financialStatus || order.paymentType.toUpperCase()}</span></div>
+              <div className="mini-row"><strong>Fulfillment</strong><span>{formatFulfillmentLabel(order.fulfillmentStatus)}</span></div>
+            </div>
           </section>
 
           <div className="shopify-table-wrap">
@@ -630,15 +671,6 @@ export default function OrderDetailsPage() {
                         rows={2}
                         onChange={(event) => setItemNoteDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
                       />
-                      {item.metafields?.length ? (
-                        <div style={{ marginTop: 6 }}>
-                          {item.metafields.map((field, index) => (
-                            <div className="field-hint" key={`${item.id}-meta-${index}`}>
-                              {field.namespace ? `${field.namespace}.` : ''}{field.key}: {field.value}
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
                     </td>
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>

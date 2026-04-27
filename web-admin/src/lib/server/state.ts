@@ -1018,6 +1018,8 @@ export const buildShopifyPreviewState = (
       address,
       pincode,
       paymentType,
+      financialStatus: String(order?.financialStatus || order?.displayFinancialStatus || '').trim() || undefined,
+      fulfillmentStatus: String(order?.fulfillmentStatus || order?.displayFulfillmentStatus || '').trim() || undefined,
       orderValue: orderAmount,
       status,
       orderNotes: previousOrder?.orderNotes || String(order?.note || '').trim() || undefined,

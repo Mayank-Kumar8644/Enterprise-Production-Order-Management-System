@@ -168,6 +168,8 @@ export type Order = {
   address?: string;
   pincode?: string;
   paymentType: PaymentType;
+  financialStatus?: string;
+  fulfillmentStatus?: string;
   orderValue: number;
   status: OrderStatus;
   orderNotes?: string;
