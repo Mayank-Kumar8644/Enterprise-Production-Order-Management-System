@@ -415,6 +415,26 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
         item.workflowStatus = 'delivered';
       }
     });
+  } else if (action === 'comment') {
+    const message = String(payload.comment || payload.message || '').trim();
+    if (!message) {
+      throw new Error('Comment text is required.');
+    }
+
+    const authorName = String(payload.commentAuthorName || payload.authorName || 'User').trim() || 'User';
+    const authorRole = String(payload.commentAuthorRole || payload.authorRole || '').trim() || undefined;
+    const authorId = String(payload.commentAuthorId || payload.authorId || '').trim() || undefined;
+    if (!Array.isArray(order.timelineComments)) {
+      order.timelineComments = [];
+    }
+    order.timelineComments.push({
+      id: `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      authorId,
+      authorName,
+      authorRole,
+      message,
+      createdAt: now,
+    });
   }
 
   if (payload.orderNotes !== undefined) {

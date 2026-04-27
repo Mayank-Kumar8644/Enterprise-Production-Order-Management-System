@@ -50,6 +50,15 @@ export type StageTimelineEntry = {
   workerName?: string;
 };
 
+export type OrderTimelineComment = {
+  id: string;
+  authorId?: string;
+  authorName: string;
+  authorRole?: string;
+  message: string;
+  createdAt: string;
+};
+
 export type MetaFieldEntry = {
   namespace?: string;
   key: string;
@@ -174,6 +183,7 @@ export type Order = {
   status: OrderStatus;
   orderNotes?: string;
   adminNote?: string;
+  timelineComments?: OrderTimelineComment[];
   metafields?: MetaFieldEntry[];
   totalItems?: number;
   createdAt: string;

@@ -1588,6 +1588,44 @@ textarea {
   white-space: nowrap;
 }
 
+.timeline-composer {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.timeline-feed {
+  display: grid;
+  gap: 10px;
+}
+
+.timeline-entry {
+  border: 1px solid #ead1d7;
+  border-radius: 12px;
+  background: #fff;
+  padding: 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.timeline-entry-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+
+.timeline-entry p {
+  margin: 0;
+  color: #6f3e47;
+  white-space: pre-wrap;
+}
+
+.expanded-note-input {
+  min-height: 120px;
+  resize: vertical;
+}
+
 .shopify-section-stack {
   display: grid;
   gap: 12px;

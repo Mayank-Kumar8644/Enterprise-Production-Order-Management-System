@@ -263,6 +263,16 @@ const normalizeOrders = (raw: any[]): Order[] => {
     status: normalizeOrderStatus(entry?.status || entry?.orderStatus),
     orderNotes: String(entry?.orderNotes || '').trim() || undefined,
     adminNote: String(entry?.adminNote || entry?.orderNotes || '').trim() || undefined,
+    timelineComments: Array.isArray(entry?.timelineComments)
+      ? entry.timelineComments.map((comment: any) => ({
+        id: String(comment?.id || `COMMENT-${index + 1}-${Date.now()}`),
+        authorId: String(comment?.authorId || '').trim() || undefined,
+        authorName: String(comment?.authorName || comment?.name || 'User').trim() || 'User',
+        authorRole: String(comment?.authorRole || '').trim() || undefined,
+        message: String(comment?.message || '').trim() || '',
+        createdAt: String(comment?.createdAt || now),
+      })).filter((comment) => comment.message)
+      : [],
     metafields: normalizeMetafields(entry?.metafields),
     totalItems: Number(entry?.totalItems || 0),
     createdAt: String(entry?.createdAt || now),

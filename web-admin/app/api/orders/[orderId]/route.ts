@@ -2,6 +2,7 @@ import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { updateOrder } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
+import { getSessionFromRequest } from '@/lib/server/session';
 
 export async function GET(
   request: Request,
@@ -47,6 +48,13 @@ export async function PATCH(
   try {
     const payload = await request.json().catch(() => ({}));
     const action = String((payload as Record<string, unknown>).action || '').trim();
+    const sessionActor = getSessionFromRequest(request);
+    const commentPayload = {
+      ...payload,
+      commentAuthorName: sessionActor?.name || auth.actor.email || auth.actor.role,
+      commentAuthorId: sessionActor?.userId || auth.actor.userId,
+      commentAuthorRole: auth.actor.role,
+    };
 
     const orderId = String(context.params.orderId || '').trim();
     if (!orderId) {
@@ -56,7 +64,7 @@ export async function PATCH(
     const stateId = getStateIdFromRequest(request);
 
     const nextState = await mutateState(async (state) => {
-      updateOrder(state, orderId, payload as Record<string, any>);
+      updateOrder(state, orderId, action === 'comment' ? commentPayload as Record<string, any> : payload as Record<string, any>);
     }, { stateId, skipSync: true });
 
     const updated = nextState.orders.find((entry) => entry.id === orderId);

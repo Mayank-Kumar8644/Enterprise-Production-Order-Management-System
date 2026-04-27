@@ -57,6 +57,14 @@ type OrderRow = {
   status: string;
   orderNotes?: string;
   adminNote?: string;
+  timelineComments?: Array<{
+    id: string;
+    authorId?: string;
+    authorName: string;
+    authorRole?: string;
+    message: string;
+    createdAt: string;
+  }>;
   dueDate: string;
   createdAt?: string;
   shippingMethod?: string;
@@ -114,30 +122,7 @@ type CustomerHistoryPayload = {
   orders: CustomerHistoryOrder[];
 };
 
-const stageOptions = [
-  'pendingConfirmation',
-  'confirmed',
-  'readyForCutting',
-  'inCutting',
-  'readyForStitching',
-  'inStitching',
-  'readyForRework',
-  'inRework',
-  'readyForHandwork',
-  'inHandwork',
-  'readyForQc',
-  'readyForPackaging',
-  'inPackaging',
-  'readyForShipping',
-  'shipped',
-  'delivered',
-  'cancelled',
-] as const;
-
 const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
-const stageLabel = (stage: string) => String(stage || '')
-  .replace(/([a-z])([A-Z])/g, '$1 $2')
-  .replace(/^./, (ch) => ch.toUpperCase());
 
 const formatShopifyDateTime = (value?: string) => {
   if (!value) return 'N/A';
@@ -214,17 +199,9 @@ export default function OrderDetailsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [order, setOrder] = useState<OrderRow | null>(cachedOrder?.order || null);
   const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>(cachedOrder?.readyInventory || []);
-  const [orderDraft, setOrderDraft] = useState({
-    address: cachedOrder?.order?.address || '',
-    phone: cachedOrder?.order?.phone || '',
-    pincode: cachedOrder?.order?.pincode || '',
-    shippingMethod: cachedOrder?.order?.shippingMethod || '',
-    awbNumber: cachedOrder?.order?.awbNumber || '',
-    orderNotes: cachedOrder?.order?.orderNotes || cachedOrder?.order?.adminNote || '',
-  });
-  const [itemStageDraft, setItemStageDraft] = useState<Record<string, string>>({});
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
+  const [timelineDraft, setTimelineDraft] = useState('');
   const [customerHistory, setCustomerHistory] = useState<CustomerHistoryPayload | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -256,15 +233,6 @@ export default function OrderDetailsPage() {
         readyInventory: payload.readyInventory || [],
         savedAt: new Date().toISOString(),
       });
-      setOrderDraft({
-        address: found.address || '',
-        phone: found.phone || '',
-        pincode: found.pincode || '',
-        shippingMethod: found.shippingMethod || '',
-        awbNumber: found.awbNumber || '',
-        orderNotes: found.orderNotes || found.adminNote || '',
-      });
-      setItemStageDraft(Object.fromEntries(found.items.map((item) => [item.id, item.currentStage || item.workflowStatus || 'confirmed'])));
       setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
       setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
     } catch (err) {
@@ -360,10 +328,6 @@ export default function OrderDetailsPage() {
   }, [router]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
-  const totalItemQty = useMemo(
-    () => Math.max(1, (order?.items || []).reduce((sum, item) => sum + Math.max(1, Number(item.quantity || 1)), 0)),
-    [order?.items]
-  );
   const subtotal = useMemo(
     () => (order?.items || []).reduce((sum, item) => {
       const line = Number(item.linePrice || 0);
@@ -373,6 +337,10 @@ export default function OrderDetailsPage() {
     }, 0),
     [order?.items]
   );
+  const timelineComments = useMemo(() => {
+    const rows = [...(order?.timelineComments || [])];
+    return rows.sort((a, b) => Date.parse(String(b.createdAt || '')) - Date.parse(String(a.createdAt || '')));
+  }, [order?.timelineComments]);
   const groupedItems = useMemo(() => {
     const source = order?.items || [];
     const groups = new Map<string, {
@@ -430,47 +398,6 @@ export default function OrderDetailsPage() {
     window.open(target, '_blank', 'noopener,noreferrer');
   }, [orderId]);
 
-  const getItemPricing = useCallback((item: ItemRow) => {
-    const unit = Number(item.unitPrice || 0);
-    const line = Number(item.linePrice || 0);
-    if (unit > 0 || line > 0) {
-      const normalizedUnit = unit > 0 ? unit : (line > 0 ? line / Math.max(1, Number(item.quantity || 1)) : 0);
-      const normalizedLine = line > 0 ? line : normalizedUnit * Math.max(1, Number(item.quantity || 1));
-      return {
-        unitPrice: normalizedUnit,
-        linePrice: normalizedLine,
-        fallback: false,
-      };
-    }
-
-    const orderValue = Number(order?.orderValue || 0);
-    const fallbackUnit = orderValue > 0 ? orderValue / totalItemQty : 0;
-    return {
-      unitPrice: fallbackUnit,
-      linePrice: fallbackUnit * Math.max(1, Number(item.quantity || 1)),
-      fallback: fallbackUnit > 0,
-    };
-  }, [order?.orderValue, totalItemQty]);
-
-  const getTimelineRows = useCallback((item: ItemRow) => {
-    const rows: Array<{ label: string; at?: string; worker?: string }> = [];
-    rows.push({ label: 'Order Placed', at: order?.createdAt });
-
-    (item.stageTimeline || []).forEach((entry) => {
-      rows.push({
-        label: stageLabel(String(entry.stage || '')),
-        at: String(entry.completedAt || entry.startedAt || ''),
-        worker: String(entry.workerName || ''),
-      });
-    });
-
-    if (!item.stageTimeline?.length && item.currentStage) {
-      rows.push({ label: stageLabel(item.currentStage), at: item.createdAt });
-    }
-
-    return rows;
-  }, [order?.createdAt]);
-
   const confirmOrder = useCallback(async () => {
     if (!order) return;
     setSaving(true);
@@ -485,41 +412,39 @@ export default function OrderDetailsPage() {
     }
   }, [order, stateId, loadOrder]);
 
-  const saveOrderDetails = useCallback(async () => {
+  const saveTimelineComment = useCallback(async () => {
     if (!order) return;
+    const message = String(timelineDraft || '').trim();
+    if (!message) {
+      setError('Comment text is required.');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
       await apiPatch(`/api/orders/${order.id}`, {
-        action: 'update',
-        address: orderDraft.address,
-        phone: orderDraft.phone,
-        pincode: orderDraft.pincode,
-        shippingMethod: orderDraft.shippingMethod,
-        awbNumber: orderDraft.awbNumber,
-        orderNotes: orderDraft.orderNotes,
+        action: 'comment',
+        comment: message,
       }, stateId);
+      setTimelineDraft('');
       await loadOrder();
-      setInfo('Order details saved.');
+      setInfo('Comment added to timeline.');
     } catch (err) {
-      setError((err as Error).message || 'Unable to save order details.');
+      setError((err as Error).message || 'Unable to add comment.');
     } finally {
       setSaving(false);
     }
-  }, [order, orderDraft, stateId, loadOrder, setInfo]);
+  }, [order, timelineDraft, stateId, loadOrder, setInfo]);
 
   const saveItemChanges = useCallback(async (item: ItemRow) => {
     setSaving(true);
     setError(null);
     try {
       const batch: Record<string, unknown> = {};
-      const nextStage = String(itemStageDraft[item.id] || '').trim();
       const nextSize = String(itemSizeDraft[item.id] || '').trim();
       const nextNotes = String(itemNoteDraft[item.id] || '').trim();
 
-      if (nextStage && nextStage !== String(item.currentStage || item.workflowStatus || '')) {
-        batch.nextStage = nextStage;
-      }
       if (nextSize && nextSize !== String(item.size || '')) {
         batch.size = nextSize;
       }
@@ -540,23 +465,7 @@ export default function OrderDetailsPage() {
     } finally {
       setSaving(false);
     }
-  }, [itemStageDraft, itemSizeDraft, itemNoteDraft, stateId, loadOrder, setInfo]);
-
-  const generateQr = useCallback(async (item: ItemRow) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await apiPatch(`/api/items/${item.id}`, {
-        action: 'generate-qr',
-      }, stateId);
-      await loadOrder();
-      setInfo('QR generated for item.');
-    } catch (err) {
-      setError((err as Error).message || 'Unable to generate QR.');
-    } finally {
-      setSaving(false);
-    }
-  }, [stateId, loadOrder, setInfo]);
+  }, [itemSizeDraft, itemNoteDraft, stateId, loadOrder, setInfo]);
 
   const decideInventory = useCallback(async (item: ItemRow, useInventory: boolean) => {
     setSaving(true);
@@ -847,48 +756,34 @@ export default function OrderDetailsPage() {
 
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
-                  <h3>Order Updates</h3>
+                  <h3>Timeline</h3>
+                  <span className="field-hint">Comments are saved with the logged-in user's name and timestamp.</span>
                 </div>
-                <div className="form-grid">
-            <label>
-              Customer
-              <input value={order.customer || ''} disabled />
-            </label>
-            <label>
-              Phone
-              <input value={orderDraft.phone} onChange={(event) => setOrderDraft((prev) => ({ ...prev, phone: event.target.value }))} />
-            </label>
-            <label>
-              Email
-              <input value={order.customerEmail || ''} disabled />
-            </label>
-            <label>
-              Order Value
-              <input value={`Rs ${order.orderValue.toLocaleString('en-IN')}`} disabled />
-            </label>
-            <label>
-              Address
-              <textarea value={orderDraft.address} onChange={(event) => setOrderDraft((prev) => ({ ...prev, address: event.target.value }))} rows={2} />
-            </label>
-            <label>
-              Pincode
-              <input value={orderDraft.pincode} onChange={(event) => setOrderDraft((prev) => ({ ...prev, pincode: event.target.value }))} />
-            </label>
-            <label>
-              Shipping Method
-              <input value={orderDraft.shippingMethod} onChange={(event) => setOrderDraft((prev) => ({ ...prev, shippingMethod: event.target.value }))} />
-            </label>
-            <label>
-              AWB Number
-              <input value={orderDraft.awbNumber} onChange={(event) => setOrderDraft((prev) => ({ ...prev, awbNumber: event.target.value }))} />
-            </label>
-            <label>
-              Order Note
-              <textarea value={orderDraft.orderNotes} onChange={(event) => setOrderDraft((prev) => ({ ...prev, orderNotes: event.target.value }))} rows={2} />
-            </label>
+                <div className="timeline-composer">
+                  <textarea
+                    value={timelineDraft}
+                    onChange={(event) => setTimelineDraft(event.target.value)}
+                    placeholder="Write a comment for this order"
+                    rows={4}
+                  />
+                  <div className="action-row">
+                    <button className="solid-btn" onClick={() => void saveTimelineComment()} disabled={saving || !timelineDraft.trim()}>
+                      Add Comment
+                    </button>
+                  </div>
                 </div>
-                <div className="action-row" style={{ marginTop: 10, marginBottom: 10 }}>
-                  <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving}>Save Order Details</button>
+                <div className="timeline-feed">
+                  {timelineComments.length ? timelineComments.map((comment) => (
+                    <article key={comment.id} className="timeline-entry">
+                      <div className="timeline-entry-head">
+                        <strong>{comment.authorName}</strong>
+                        <span className="field-hint">{formatShopifyDateTime(comment.createdAt)}</span>
+                      </div>
+                      <p>{comment.message}</p>
+                    </article>
+                  )) : (
+                    <p className="field-hint">No timeline comments yet.</p>
+                  )}
                 </div>
               </section>
 
@@ -903,12 +798,6 @@ export default function OrderDetailsPage() {
                   <th>Product</th>
                   <th>SKU / Size</th>
                   <th>Qty</th>
-                  <th>Price</th>
-                  <th>Barcode</th>
-                  <th>QR</th>
-                  <th>Inventory</th>
-                  <th>Stage</th>
-                  <th>Timeline</th>
                   <th>Notes</th>
                   <th>Actions</th>
                 </tr>
@@ -954,58 +843,17 @@ export default function OrderDetailsPage() {
                     </td>
                     <td>{item.quantity}</td>
                     <td>
-                      {(() => {
-                        const pricing = getItemPricing(item);
-                        const hasPricing = Number(pricing.unitPrice || 0) > 0 || Number(pricing.linePrice || 0) > 0;
-                        return (
-                          <>
-                            <div>{hasPricing ? `Unit: Rs ${Number(pricing.unitPrice || 0).toLocaleString('en-IN')}` : 'Unit: N/A'}</div>
-                            <div className="field-hint">{hasPricing ? `Line: Rs ${Number(pricing.linePrice || 0).toLocaleString('en-IN')}` : 'Line: N/A'}</div>
-                            {!hasPricing ? <div className="field-hint">Waiting for Shopify refresh</div> : pricing.fallback ? <div className="field-hint">Estimated from order total</div> : null}
-                          </>
-                        );
-                      })()}
-                    </td>
-                    <td>{item.barcode}</td>
-                    <td>{item.qrGeneratedAt ? new Date(item.qrGeneratedAt).toLocaleString() : 'Not generated'}</td>
-                    <td><span className={`status-pill status-${item.inventoryStatus || 'pending'}`}>{item.inventoryStatus || 'pending'}</span></td>
-                    <td>
-                      <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
-                      <select
-                        value={itemStageDraft[item.id] || item.currentStage}
-                        onChange={(event) => setItemStageDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
-                        style={{ marginTop: 6 }}
-                      >
-                        {stageOptions.map((stage) => (
-                          <option key={stage} value={stage}>{stage}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <ul style={{ margin: 0, paddingLeft: 16 }}>
-                        {getTimelineRows(item).map((row, index) => (
-                          <li key={`${item.id}-timeline-${index}`} className="field-hint" style={{ marginBottom: 4 }}>
-                            <strong>{row.label}</strong>
-                            {row.at ? ` • ${new Date(row.at).toLocaleString()}` : ''}
-                            {row.worker ? ` • ${row.worker}` : ''}
-                          </li>
-                        ))}
-                      </ul>
-                    </td>
-                    <td>
                       <textarea
                         value={itemNoteDraft[item.id] || ''}
-                        rows={2}
+                        rows={4}
+                        className="expanded-note-input"
                         onChange={(event) => setItemNoteDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
                       />
                     </td>
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>
                         <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={saving}>Save Item</button>
-                        {!item.qrGeneratedAt ? (
-                          <button className="ghost-btn" onClick={() => void generateQr(item)} disabled={saving}>Generate QR</button>
-                        ) : null}
-                        {item.qrGeneratedAt && (item.inventoryStatus || 'pending') === 'pending' ? (
+                        {(item.inventoryStatus || 'pending') === 'pending' ? (
                           <>
                             <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving}>In Inventory</button>
                             <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving}>Not In Inventory</button>
