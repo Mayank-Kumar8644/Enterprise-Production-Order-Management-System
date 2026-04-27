@@ -82,6 +82,7 @@ type ItemRow = {
 
 type OrderRow = {
   id: string;
+  shopifyOrderId?: string;
   orderNumber: string;
   customer: string;
   customerNote?: string;

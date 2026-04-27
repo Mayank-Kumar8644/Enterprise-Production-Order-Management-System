@@ -1612,7 +1612,7 @@ const normalizePreviewPayloadShape = (payload: any): any | null => {
   return null;
 };
 
-export const fetchShopifyPreviewPayload = async (options?: { search?: string; timeoutMs?: number; allowSlowFallback?: boolean }): Promise<any | null> => {
+export const fetchShopifyPreviewPayload = async (options?: { search?: string; timeoutMs?: number; allowSlowFallback?: boolean; history?: boolean }): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
   if (!SHOPIFY_PREVIEW_URL) return null;
@@ -1653,9 +1653,15 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
       if (forceRefreshToken) {
         url.searchParams.set('forceRefreshToken', '1');
       }
-      const searchToken = String(options?.search || '').trim();
+      const searchToken = String(options?.history ? '' : options?.search || '').trim();
       if (searchToken && !url.searchParams.get('search')) {
         url.searchParams.set('search', searchToken);
+      }
+      if (options?.history) {
+        url.searchParams.set('activeOnly', '0');
+        url.searchParams.set('includeCustomerDetails', '1');
+        url.searchParams.set('lookbackDays', '3650');
+        url.searchParams.delete('search');
       }
       url.searchParams.set('_ts', String(Date.now()));
 

@@ -42,6 +42,7 @@ type ItemRow = {
 
 type OrderRow = {
   id: string;
+  shopifyOrderId?: string;
   orderNumber: string;
   customer: string;
   customerNote?: string;
@@ -78,6 +79,7 @@ type OrderDetailsPayload = {
 
 type CustomerHistoryOrder = {
   id: string;
+  shopifyOrderId?: string;
   orderNumber: string;
   createdAt?: string;
   status: string;
@@ -169,6 +171,13 @@ const formatFulfillmentLabel = (value?: string) => {
     .replace(/\b\w/g, (match) => match.toUpperCase());
 };
 
+const getShopifyOrderUrl = (shopifyOrderId?: string) => {
+  const token = String(shopifyOrderId || '').trim();
+  if (!token) return null;
+  const numeric = token.replace(/^gid:\/\/shopify\/Order\//, '').trim();
+  return numeric ? `https://admin.shopify.com/store/indubindu/orders/${numeric}` : null;
+};
+
 const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
 const CUSTOMER_HISTORY_CACHE_PREFIX = 'indubindu:web-admin:customer-history:';
 
@@ -220,6 +229,7 @@ export default function OrderDetailsPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(Boolean(cachedOrder?.order));
+  const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
 
   const setInfo = useCallback((message: string) => {
     setNotice(message);
@@ -315,6 +325,7 @@ export default function OrderDetailsPage() {
     const cached: { order: OrderRow; readyInventory: ReadyInventoryRow[]; savedAt: string } = {
       order: {
         id: historyOrder.id,
+        shopifyOrderId: historyOrder.shopifyOrderId,
         orderNumber: historyOrder.orderNumber,
         customer: historyOrder.customer,
         phone: historyOrder.phone,
@@ -459,20 +470,6 @@ export default function OrderDetailsPage() {
 
     return rows;
   }, [order?.createdAt]);
-
-  const copyPhone = useCallback(async () => {
-    const phone = String(orderDraft.phone || order?.phone || '').trim();
-    if (!phone) {
-      setInfo('Phone number not available.');
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(phone);
-      setInfo('Phone number copied.');
-    } catch {
-      setError('Could not copy phone number.');
-    }
-  }, [orderDraft.phone, order?.phone, setInfo]);
 
   const confirmOrder = useCallback(async () => {
     if (!order) return;
@@ -699,7 +696,11 @@ export default function OrderDetailsPage() {
                     <span className={`status-pill status-${order.status}`}>{order.status}</span>
                     <span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span>
                     <span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span>
-                    <button className="ghost-btn" onClick={() => void copyPhone()} disabled={saving}>Copy Phone</button>
+                    {shopifyOrderUrl ? (
+                      <a className="ghost-btn" href={shopifyOrderUrl} target="_blank" rel="noreferrer">
+                        View in Shopify
+                      </a>
+                    ) : null}
                     {canConfirm ? (
                       <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving}>Confirm Order</button>
                     ) : null}

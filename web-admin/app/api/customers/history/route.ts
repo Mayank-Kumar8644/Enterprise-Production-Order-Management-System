@@ -4,6 +4,7 @@ import { fetchShopifyPreviewPayload } from '@/lib/server/state';
 
 type CustomerHistoryOrder = {
   id: string;
+  shopifyOrderId?: string;
   orderNumber: string;
   createdAt?: string;
   status: string;
@@ -58,6 +59,7 @@ const buildHistoryOrder = (order: any, orderIndex: number): CustomerHistoryOrder
 
   return {
     id: String(order?.id || `shopify-history-${orderIndex + 1}`).replace(/^gid:\/\/shopify\/Order\//, ''),
+    shopifyOrderId: String(order?.id || '').trim() || undefined,
     orderNumber: formatOrderNumber(order?.name, `#${orderIndex + 1}`),
     createdAt: String(order?.createdAt || '').trim() || undefined,
     status: normalizedStatus,
@@ -100,9 +102,9 @@ export async function GET(request: Request) {
     }
 
     const preview = await fetchShopifyPreviewPayload({
-      search: customerKey,
       timeoutMs: 12_000,
       allowSlowFallback: true,
+      history: true,
     });
     if (!preview) {
       return fail('Unable to load customer history from Shopify.', 503);

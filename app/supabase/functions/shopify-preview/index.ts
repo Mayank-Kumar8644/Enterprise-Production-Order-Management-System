@@ -876,13 +876,18 @@ Deno.serve(async (req: Request) => {
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
   const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
   const forceRefreshToken = parseBoolean(url.searchParams.get('forceRefreshToken'), false);
+  const historyMode = parseBoolean(url.searchParams.get('history'), false);
   const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40, 100);
   const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5000, 10000);
-  const lookbackDays = Math.max(3650, parsePreviewLookbackDays(url.searchParams.get('lookbackDays'), 3650));
+  const lookbackDays = historyMode
+    ? 3650
+    : Math.max(3650, parsePreviewLookbackDays(url.searchParams.get('lookbackDays'), 3650));
   const excludeTerminal = parseBoolean(url.searchParams.get('excludeTerminal'), false);
-  const activeOnly = parseBoolean(url.searchParams.get('activeOnly'), true);
-  const includeCustomerDetails = parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
-  const searchToken = normalizeSearchToken(url.searchParams.get('search'));
+  const activeOnly = historyMode ? false : parseBoolean(url.searchParams.get('activeOnly'), true);
+  const includeCustomerDetails = historyMode
+    ? true
+    : parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
+  const searchToken = historyMode ? '' : normalizeSearchToken(url.searchParams.get('search'));
 
   const lookbackDate = new Date();
   lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
