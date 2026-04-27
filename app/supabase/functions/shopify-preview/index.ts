@@ -189,8 +189,6 @@ async function persistRefreshedCredential(candidate: ResolvedShopifyCredentials)
   const nowIso = new Date().toISOString();
   const payload = {
     shop_domain: candidate.shopDomain,
-    client_id: candidate.clientId || null,
-    client_secret: candidate.clientSecret || null,
     admin_access_token: candidate.accessToken,
     api_version: candidate.apiVersion || envShopifyApiVersion,
     token_created_at: nowIso,
@@ -877,6 +875,7 @@ Deno.serve(async (req: Request) => {
   const url = new URL(req.url);
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
   const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
+  const forceRefreshToken = parseBoolean(url.searchParams.get('forceRefreshToken'), false);
   const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40, 100);
   const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5000, 10000);
   const lookbackDays = Math.max(3650, parsePreviewLookbackDays(url.searchParams.get('lookbackDays'), 3650));
@@ -894,7 +893,7 @@ Deno.serve(async (req: Request) => {
 
   let credentialCandidates = await resolveShopifyCredentialCandidates();
   if (ensureFreshToken) {
-    credentialCandidates = await maybeRefreshExpiredPrimaryCandidate(credentialCandidates, false);
+    credentialCandidates = await maybeRefreshExpiredPrimaryCandidate(credentialCandidates, forceRefreshToken);
   }
   const credentials = credentialCandidates[0] || null;
 
@@ -909,19 +908,46 @@ Deno.serve(async (req: Request) => {
       }, 400);
     }
 
+    let refreshError: unknown = null;
+    let tokenRefreshed = false;
+    if (forceRefreshToken && credentials && shopifyTokenAutoRefresh) {
+      const refreshedCandidate = await refreshCredential(credentials).catch((error) => {
+        refreshError = error;
+        return null;
+      });
+      if (refreshedCandidate) {
+        credentialCandidates = [
+          refreshedCandidate,
+          ...credentialCandidates.slice(1).filter((candidate) => !(
+            candidate.shopDomain === refreshedCandidate.shopDomain
+            && candidate.accessToken === refreshedCandidate.accessToken
+          )),
+        ];
+        tokenRefreshed = true;
+      }
+    }
+
+    const checkedCredentials = credentialCandidates[0] || credentials;
+
     return jsonResponse({
       ok: true,
       configured: true,
-      credentialSource: credentials.source,
+      credentialSource: checkedCredentials.source,
       credentialSources: credentialCandidates.map((candidate) => candidate.source),
-      shopDomain: credentials.shopDomain,
-      apiVersion: credentials.apiVersion,
-      tokenCreatedAt: credentials.tokenCreatedAt,
-      tokenAgeHours: calculateTokenAgeHours(credentials.tokenCreatedAt),
+      shopDomain: checkedCredentials.shopDomain,
+      apiVersion: checkedCredentials.apiVersion,
+      tokenCreatedAt: checkedCredentials.tokenCreatedAt,
+      tokenAgeHours: calculateTokenAgeHours(checkedCredentials.tokenCreatedAt),
       tokenMaxAgeHours,
-      tokenNeedsRefresh: tokenNeedsRefresh(credentials),
+      tokenNeedsRefresh: tokenNeedsRefresh(checkedCredentials),
+      tokenRefreshed,
       tokenAutoRefreshEnabled: shopifyTokenAutoRefresh,
-      tokenAutoRefreshConfigured: canAutoRefreshCredential(credentials),
+      tokenAutoRefreshConfigured: canAutoRefreshCredential(checkedCredentials),
+      refreshError: refreshError ? {
+        message: (refreshError as Error).message,
+        status: Number((refreshError as any)?.status || 0) || null,
+        details: (refreshError as any)?.details || null,
+      } : null,
       checkedAt: new Date().toISOString(),
     });
   }

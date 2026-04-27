@@ -1263,12 +1263,15 @@ const resolveDirectShopifyCredentials = async (): Promise<{
   accessToken: string;
   apiVersion: string;
 } | null> => {
-  const refreshPreviewToken = async () => {
+  const refreshPreviewToken = async (forceRefresh = false) => {
     if (!SHOPIFY_PREVIEW_URL) return;
     try {
       const endpoint = new URL(SHOPIFY_PREVIEW_URL);
       endpoint.searchParams.set('check', '1');
       endpoint.searchParams.set('ensureFreshToken', '1');
+      if (forceRefresh) {
+        endpoint.searchParams.set('forceRefreshToken', '1');
+      }
       await fetch(endpoint.toString(), { cache: 'no-store' });
     } catch {
       // Best-effort refresh check; direct flow continues with currently stored token.
@@ -1337,6 +1340,52 @@ const resolveDirectShopifyCredentials = async (): Promise<{
   };
 };
 
+const isShopifyAuthFailurePayload = (payload: any) => {
+  const message = String(payload?.message || '').toLowerCase();
+  const details = typeof payload?.details === 'string'
+    ? payload.details.toLowerCase()
+    : JSON.stringify(payload?.details || '').toLowerCase();
+
+  return [message, details].some((text) => (
+    text.includes('invalid api key')
+    || text.includes('access token')
+    || text.includes('unrecognized login')
+    || text.includes('wrong password')
+    || text.includes('access denied')
+    || text.includes('unauthorized')
+    || text.includes('shopify request failed (401)')
+    || text.includes('shopify request failed (403)')
+  ));
+};
+
+const forceRefreshPreviewToken = async () => {
+  if (!SHOPIFY_PREVIEW_URL) return false;
+  try {
+    const endpoint = new URL(SHOPIFY_PREVIEW_URL);
+    endpoint.searchParams.set('check', '1');
+    endpoint.searchParams.set('ensureFreshToken', '1');
+    endpoint.searchParams.set('forceRefreshToken', '1');
+
+    const response = await fetch(endpoint.toString(), {
+      method: 'GET',
+      headers: SUPABASE_ANON_KEY ? {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        Accept: 'application/json',
+      } : {
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+    });
+
+    if (!response.ok) return false;
+    const payload = await response.json().catch(() => null);
+    return !!payload?.ok;
+  } catch {
+    return false;
+  }
+};
+
 const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): Promise<any | null> => {
   const credentials = await resolveDirectShopifyCredentials();
   if (!credentials) return null;
@@ -1361,6 +1410,7 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
       if ((response.status === 401 || response.status === 403) && allowCredentialRefresh) {
+        await forceRefreshPreviewToken();
         const refreshedCredentials = await resolveDirectShopifyCredentials();
         if (
           refreshedCredentials
@@ -1564,65 +1614,88 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
   if (!SHOPIFY_PREVIEW_URL) return null;
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const fetchPreview = async (forceRefreshToken = false) => {
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const url = new URL(SHOPIFY_PREVIEW_URL);
+      if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
+      const requestedOrdersFirst = Number.parseInt(
+        String(url.searchParams.get('ordersFirst') || SHOPIFY_PREVIEW_ORDERS_FIRST || SHOPIFY_SYNC_MAX_ORDERS_FIRST),
+        10
+      );
+      const normalizedOrdersFirst = Number.isFinite(requestedOrdersFirst)
+        ? Math.max(10, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, requestedOrdersFirst))
+        : SHOPIFY_SYNC_MAX_ORDERS_FIRST;
+      url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
+      const requestedLookbackDays = Number.parseInt(
+        String(url.searchParams.get('lookbackDays') || SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
+        10
+      );
+      const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
+        ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
+        : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
+      url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
+      if (!url.searchParams.get('excludeTerminal')) {
+        url.searchParams.set('excludeTerminal', '1');
+      }
+      if (!url.searchParams.get('activeOnly')) {
+        // Created-at bounded sync queries avoid edge timeout spikes on large stores.
+        url.searchParams.set('activeOnly', '0');
+      }
+      if (!url.searchParams.get('includeCustomerDetails')) {
+        url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
+      }
+      if (!url.searchParams.get('ensureFreshToken')) {
+        url.searchParams.set('ensureFreshToken', '1');
+      }
+      if (forceRefreshToken) {
+        url.searchParams.set('forceRefreshToken', '1');
+      }
+      const searchToken = String(options?.search || '').trim();
+      if (searchToken && !url.searchParams.get('search')) {
+        url.searchParams.set('search', searchToken);
+      }
+      url.searchParams.set('_ts', String(Date.now()));
+
+      const previewHeaders: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      if (SUPABASE_ANON_KEY) {
+        previewHeaders.apikey = SUPABASE_ANON_KEY;
+        previewHeaders.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+      }
+
+      const controller = new AbortController();
+      const timeoutMs = Math.max(3_000, Number(options?.timeoutMs || 12_000));
+      timeoutId = setTimeout(() => {
+        controller.abort();
+      }, timeoutMs);
+
+      const response = await fetch(url.toString(), {
+        method: 'GET',
+        headers: previewHeaders,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+
+      const payload = await response.json().catch(() => null);
+      return { response, payload };
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  };
+
   try {
-    const url = new URL(SHOPIFY_PREVIEW_URL);
-    if (!url.searchParams.get('productsFirst')) url.searchParams.set('productsFirst', String(SHOPIFY_PREVIEW_PRODUCTS_FIRST));
-    const requestedOrdersFirst = Number.parseInt(
-      String(url.searchParams.get('ordersFirst') || SHOPIFY_PREVIEW_ORDERS_FIRST || SHOPIFY_SYNC_MAX_ORDERS_FIRST),
-      10
-    );
-    const normalizedOrdersFirst = Number.isFinite(requestedOrdersFirst)
-      ? Math.max(10, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, requestedOrdersFirst))
-      : SHOPIFY_SYNC_MAX_ORDERS_FIRST;
-    url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
-    const requestedLookbackDays = Number.parseInt(
-      String(url.searchParams.get('lookbackDays') || SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
-      10
-    );
-    const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
-      ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
-      : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
-    url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
-    if (!url.searchParams.get('excludeTerminal')) {
-      url.searchParams.set('excludeTerminal', '1');
-    }
-    if (!url.searchParams.get('activeOnly')) {
-      // Created-at bounded sync queries avoid edge timeout spikes on large stores.
-      url.searchParams.set('activeOnly', '0');
-    }
-    if (!url.searchParams.get('includeCustomerDetails')) {
-      url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
-    }
-    if (!url.searchParams.get('ensureFreshToken')) {
-      url.searchParams.set('ensureFreshToken', '1');
-    }
-    const searchToken = String(options?.search || '').trim();
-    if (searchToken && !url.searchParams.get('search')) {
-      url.searchParams.set('search', searchToken);
-    }
-    url.searchParams.set('_ts', String(Date.now()));
+    let { response, payload } = await fetchPreview(false);
 
-    const previewHeaders: Record<string, string> = {
-      Accept: 'application/json',
-    };
-    if (SUPABASE_ANON_KEY) {
-      previewHeaders.apikey = SUPABASE_ANON_KEY;
-      previewHeaders.Authorization = `Bearer ${SUPABASE_ANON_KEY}`;
+    if (!response.ok && isShopifyAuthFailurePayload(payload)) {
+      const refreshed = await forceRefreshPreviewToken();
+      if (refreshed) {
+        const retried = await fetchPreview(true);
+        response = retried.response;
+        payload = retried.payload;
+      }
     }
-
-    const controller = new AbortController();
-    const timeoutMs = Math.max(3_000, Number(options?.timeoutMs || 12_000));
-    timeoutId = setTimeout(() => {
-      controller.abort();
-    }, timeoutMs);
-
-    const response = await fetch(url.toString(), {
-      method: 'GET',
-      headers: previewHeaders,
-      cache: 'no-store',
-      signal: controller.signal,
-    });
 
     if (!response.ok) {
       if (options?.allowSlowFallback) {
@@ -1631,7 +1704,6 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
       return null;
     }
 
-    const payload = await response.json().catch(() => null);
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
     if (options?.allowSlowFallback) {
@@ -1643,8 +1715,6 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
       return await fetchDirectShopifyPreviewPayload({ search: options?.search });
     }
     return null;
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
   }
 };
 
