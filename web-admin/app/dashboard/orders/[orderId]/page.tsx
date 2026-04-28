@@ -398,6 +398,7 @@ export default function OrderDetailsPage() {
       readyInventory,
       savedAt: new Date().toISOString(),
     });
+    void router.prefetch(`/dashboard/items/${encodeURIComponent(item.id)}`);
     router.push(`/dashboard/items/${encodeURIComponent(item.id)}`);
   }, [readyInventory, router]);
 

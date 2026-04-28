@@ -2,7 +2,6 @@
 
 import { useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { BrandMotion } from '@/components/BrandMotion';
 
 export default function OrderItemRedirectPage() {
   const params = useParams<{ itemId: string }>();
@@ -14,10 +13,5 @@ export default function OrderItemRedirectPage() {
     router.replace(`/dashboard/items/${encodeURIComponent(itemId)}`);
   }, [itemId, router]);
 
-  return (
-    <main className="page-shell loading-shell">
-      <BrandMotion />
-      <p className="loading-text">Loading item details...</p>
-    </main>
-  );
+  return null;
 }

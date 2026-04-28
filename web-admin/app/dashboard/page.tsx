@@ -7,6 +7,7 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
+import { sortSizes } from '@/lib/client/catalog';
 import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
 
@@ -1554,9 +1555,8 @@ export default function DashboardPage() {
         productName: productNameBySku.get(sku),
         quantity: row.quantity,
         image: imageBySku.get(sku),
-        sizes: Array.from(row.sizes.entries())
-          .map(([size, quantity]) => ({ size, quantity }))
-          .sort((a, b) => a.size.localeCompare(b.size)),
+        sizes: sortSizes(Array.from(row.sizes.entries())
+          .map(([size, quantity]) => ({ size, quantity }))),
         sources: Array.from(row.sources.values()).sort((a, b) => a.localeCompare(b)),
       }))
       .sort((a, b) => a.sku.localeCompare(b.sku));
@@ -2176,6 +2176,10 @@ export default function DashboardPage() {
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
   }, [router, payload]);
 
+  useEffect(() => {
+    router.prefetch('/dashboard/products');
+  }, [router]);
+
   const newestOrders = useMemo(() => {
     if (!payload) return [] as OrderRow[];
     return [...payload.allOrders].sort((a, b) => {
@@ -2532,6 +2536,7 @@ export default function DashboardPage() {
           <aside className="shopify-sidebar">
             <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
+            <button className="shopify-nav-btn" onClick={() => router.push('/dashboard/products')}>Products</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
             {canManageTeamUsers ? (
@@ -2587,6 +2592,7 @@ export default function DashboardPage() {
           <aside className="shopify-sidebar">
             <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
+            <button className="shopify-nav-btn" onClick={() => router.push('/dashboard/products')}>Products</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
             {canManageTeamUsers ? (
@@ -2822,7 +2828,7 @@ export default function DashboardPage() {
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
                   <h3>Inventory</h3>
-                  <p className="field-hint">Catalog is fetched from Shopify products. Inventory quantity is managed manually here and persisted in Supabase.</p>
+                  <p className="field-hint">Catalog and stock are managed from InduBindu inventory. Product pages stay separate from Shopify order sync.</p>
                 </div>
                 <div className="control-row" style={{ marginBottom: 10 }}>
                   <input
@@ -2851,7 +2857,7 @@ export default function DashboardPage() {
                             <td>
                               <button
                                 className="link-btn"
-                                onClick={() => router.push(`/dashboard/products/${encodeURIComponent(row.productId || row.id)}`)}
+                                onClick={() => router.push(`/dashboard/products/${encodeURIComponent(row.sku || row.productId || row.id)}`)}
                               >
                                 {row.productTitle || row.variantTitle || row.sku}
                               </button>
@@ -3546,7 +3552,7 @@ export default function DashboardPage() {
             <h3>Ready Product Inventory</h3>
             <div className="inventory-product-grid">
               {pagedGroupedInventoryRows.map((inv) => (
-                <article key={inv.sku} className="inventory-product-card clickable" onClick={() => { setViewTab('workbench'); setFilterSku(inv.sku); }}>
+                <article key={inv.sku} className="inventory-product-card clickable" onClick={() => router.push(`/dashboard/products/${encodeURIComponent(inv.sku)}`)}>
                   {inv.image ? <Image src={inv.image} alt={inv.sku} className="inventory-product-thumb" width={96} height={96} sizes="96px" unoptimized /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
                   <div className="inventory-product-copy">
                     <strong>{inv.sku}</strong>

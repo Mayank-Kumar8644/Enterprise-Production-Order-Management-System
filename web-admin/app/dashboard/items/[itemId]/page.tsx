@@ -5,13 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
-
-type MetaFieldEntry = {
-  namespace?: string;
-  key: string;
-  value: string;
-  type?: string;
-};
+import { displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
 
 type StageTimelineEntry = {
   stage: string;
@@ -42,31 +36,14 @@ type ItemRow = {
   unitPrice?: number;
   linePrice?: number;
   currencyCode?: string;
-  metafields?: MetaFieldEntry[];
   stageTimeline?: StageTimelineEntry[];
   createdAt?: string;
   productImage?: string;
 };
 
-type InventoryRow = {
-  id: string;
-  sku: string;
-  size: string;
-  quantity: number;
-  source: string;
-  isManualQuantity?: boolean;
-  productId?: string;
-  productHandle?: string;
-  productTitle?: string;
-  productVendor?: string;
-  productType?: string;
-  productTags?: string[];
-  variantTitle?: string;
-  variantPrice?: number;
-  variantBarcode?: string;
-  imageUrl?: string;
-  descriptionHtml?: string;
-  onlineStoreUrl?: string;
+type OrderPayload = {
+  order: { id: string; items: ItemRow[] };
+  item: ItemRow;
 };
 
 type SessionUser = {
@@ -75,46 +52,22 @@ type SessionUser = {
   role: string;
 };
 
-type ItemDetailsPayload = {
-  order: { id: string; items: ItemRow[] };
+type ItemCache = {
   item: ItemRow;
-};
-
-type DashboardPayload = {
-  readyInventory: InventoryRow[];
-};
-
-type CachedItemPayload = {
-  item: ItemRow;
-  variants: InventoryRow[];
-  selectedSize: string;
+  inventory: CatalogInventoryRow[];
+  selectedSize?: string;
   savedAt: string;
 };
 
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
-const SIZE_ORDER = ['XXS', 'XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '6XL', '7XL'];
-
-const normalizeText = (value: unknown) => String(value || '').trim().toLowerCase();
-
-const sizeRank = (value: unknown) => {
-  const token = String(value || '').trim().toUpperCase();
-  const index = SIZE_ORDER.indexOf(token);
-  return index >= 0 ? index : SIZE_ORDER.length + token.localeCompare('');
-};
-
-const formatDateTime = (value?: string) => {
-  if (!value) return 'N/A';
-  const stamp = new Date(value);
-  if (Number.isNaN(stamp.getTime())) return 'N/A';
-  return new Intl.DateTimeFormat('en-IN', {
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  }).format(stamp);
-};
+const NAV_LINKS = [
+  { label: 'Home', path: '/dashboard' },
+  { label: 'Orders', path: '/dashboard?tab=orders' },
+  { label: 'Products', path: '/dashboard/products' },
+  { label: 'Manufacturing', path: '/dashboard?tab=manufacturing' },
+  { label: 'Inventory', path: '/dashboard?tab=inventory' },
+  { label: 'Team', path: '/dashboard?tab=team' },
+] as const;
 
 const readCachedJson = <T,>(key: string): T | null => {
   if (typeof window === 'undefined') return null;
@@ -136,54 +89,24 @@ const writeCachedJson = (key: string, value: unknown) => {
   }
 };
 
-const makeSyntheticVariant = (item: ItemRow): InventoryRow => ({
-  id: item.id,
-  sku: item.sku,
-  size: item.size,
-  quantity: item.quantity,
-  source: 'shopify',
-  productTitle: item.productName,
-  variantTitle: item.size,
-  variantPrice: item.unitPrice,
-  variantBarcode: item.barcode,
-  imageUrl: item.productImage,
-});
-
-const selectVariants = (item: ItemRow, inventory: InventoryRow[]) => {
-  const itemTitle = normalizeText(item.productName);
-  const itemSku = normalizeText(item.sku);
-  const itemSize = normalizeText(item.size);
-
-  const matched = inventory.filter((row) => {
-    const rowTitle = normalizeText(row.productTitle || row.variantTitle || '');
-    const rowSku = normalizeText(row.sku);
-    const rowSize = normalizeText(row.size || row.variantTitle);
-    return (
-      rowTitle === itemTitle
-      || rowTitle.includes(itemTitle)
-      || itemTitle.includes(rowTitle)
-      || rowSku === itemSku
-      || rowSize === itemSize
-    );
-  });
-
-  const rows = matched.length ? matched : [makeSyntheticVariant(item)];
-  return rows
-    .slice()
-    .sort((a, b) => sizeRank(a.size || a.variantTitle) - sizeRank(b.size || b.variantTitle) || String(a.sku || '').localeCompare(String(b.sku || '')));
+const formatDateTime = (value?: string) => {
+  if (!value) return 'N/A';
+  const stamp = new Date(value);
+  if (Number.isNaN(stamp.getTime())) return 'N/A';
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(stamp);
 };
 
-const stageLabel = (stage: string) => String(stage || '')
-  .replace(/([a-z])([A-Z])/g, '$1 $2')
-  .replace(/^./, (ch) => ch.toUpperCase());
-
-const NAV_TABS = [
-  { label: 'Home', path: '/dashboard' },
-  { label: 'Orders', path: '/dashboard?tab=orders' },
-  { label: 'Manufacturing', path: '/dashboard?tab=manufacturing' },
-  { label: 'Inventory', path: '/dashboard?tab=inventory' },
-  { label: 'Team', path: '/dashboard?tab=team' },
-] as const;
+const formatPrice = (value?: number) => {
+  const amount = Number(value || 0);
+  return amount > 0 ? `Rs ${amount.toLocaleString('en-IN')}.00` : 'N/A';
+};
 
 export default function GenericItemDetailsPage() {
   const params = useParams<{ itemId: string }>();
@@ -191,17 +114,20 @@ export default function GenericItemDetailsPage() {
   const stateId = getWebStateId();
   const itemId = String(params?.itemId || '').trim();
 
-  const [cachedItem] = useState(() => readCachedJson<CachedItemPayload>(`${ITEM_CACHE_PREFIX}${itemId}`));
-  const [, setLoading] = useState(!cachedItem?.item);
+  const [cachedItem] = useState(() => readCachedJson<ItemCache>(`${ITEM_CACHE_PREFIX}${itemId}`));
+  const [loading, setLoading] = useState(!cachedItem?.item);
   const [error, setError] = useState<string | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [item, setItem] = useState<ItemRow | null>(cachedItem?.item || null);
-  const [variants, setVariants] = useState<InventoryRow[]>(cachedItem?.variants || []);
-  const [selectedSize, setSelectedSize] = useState(cachedItem?.selectedSize || cachedItem?.item?.size || '');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [inventory, setInventory] = useState<CatalogInventoryRow[]>(cachedItem?.inventory || []);
+  const [selectedSize, setSelectedSize] = useState(String(cachedItem?.selectedSize || cachedItem?.item?.size || cachedItem?.inventory?.[0]?.size || ''));
 
   const goBack = useCallback(() => {
-    router.push('/dashboard?tab=inventory');
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      router.back();
+      return;
+    }
+    router.push('/dashboard/products');
   }, [router]);
 
   const navigateTab = useCallback((path: string) => {
@@ -213,33 +139,49 @@ export default function GenericItemDetailsPage() {
     if (!options?.background) setLoading(true);
     setError(null);
     try {
-      const [auth, itemPayload, dashboard] = await Promise.all([
+      const [auth, itemPayload] = await Promise.all([
         apiGet<{ user: SessionUser }>('/api/auth/me', stateId),
-        apiGet<ItemDetailsPayload>(`/api/items/${encodeURIComponent(itemId)}`, stateId),
-        apiGet<DashboardPayload>('/api/dashboard', stateId),
+        apiGet<OrderPayload>(`/api/items/${encodeURIComponent(itemId)}`, stateId),
       ]);
 
       setUser(auth.user);
       setItem(itemPayload.item);
+      setSelectedSize(String(itemPayload.item.size || ''));
 
-      const nextVariants = selectVariants(itemPayload.item, dashboard.readyInventory || []);
-      setVariants(nextVariants);
-      const nextSelectedSize = nextVariants.find((row) => row.size === itemPayload.item.size)?.size
-        || nextVariants[0]?.size
-        || itemPayload.item.size
-        || '';
-      setSelectedSize(nextSelectedSize);
+      const skuToken = String(itemPayload.item.sku || '').trim();
+      let inventoryRows = await apiGet<CatalogInventoryRow[]>(
+        `/api/inventory?sku=${encodeURIComponent(skuToken)}`,
+        stateId
+      );
+
+      if (!inventoryRows.length) {
+        const allInventory = await apiGet<CatalogInventoryRow[]>('/api/inventory', stateId);
+        const itemName = String(itemPayload.item.productName || '').trim().toLowerCase();
+        inventoryRows = allInventory.filter((row) => {
+          const rowSku = String(row.sku || '').trim().toLowerCase();
+          const rowTitle = String(row.productTitle || row.variantTitle || '').trim().toLowerCase();
+          const rowProductId = String(row.productId || '').trim().toLowerCase();
+          return rowSku === skuToken.toLowerCase()
+            || rowProductId === skuToken.toLowerCase()
+            || rowTitle === itemName
+            || rowTitle.includes(itemName)
+            || itemName.includes(rowTitle);
+        });
+      }
+
+      const nextInventory = sortSizes(inventoryRows);
+      setInventory(nextInventory);
       writeCachedJson(`${ITEM_CACHE_PREFIX}${itemId}`, {
         item: itemPayload.item,
-        variants: nextVariants,
-        selectedSize: nextSelectedSize,
+        inventory: nextInventory,
+        selectedSize: String(itemPayload.item.size || nextInventory[0]?.size || ''),
         savedAt: new Date().toISOString(),
       });
     } catch (err) {
       if (!options?.background) {
         setError((err as Error).message || 'Unable to load item details.');
         setItem(null);
-        setVariants([]);
+        setInventory([]);
       }
     } finally {
       if (!options?.background) setLoading(false);
@@ -250,30 +192,16 @@ export default function GenericItemDetailsPage() {
     void load({ background: Boolean(cachedItem?.item) });
   }, [load, cachedItem?.item]);
 
-  const filteredVariants = useMemo(() => {
-    const token = normalizeText(searchQuery);
-    if (!token) return variants;
-    return variants.filter((row) => {
-      const haystack = [
-        row.productTitle,
-        row.variantTitle,
-        row.size,
-        row.sku,
-        row.variantBarcode,
-        row.productType,
-      ].map(normalizeText).join(' ');
-      return haystack.includes(token);
-    });
-  }, [searchQuery, variants]);
-
   const selectedVariant = useMemo(() => {
-    const exact = filteredVariants.find((row) => row.size === selectedSize || row.variantTitle === selectedSize);
-    return exact || filteredVariants[0] || variants[0] || null;
-  }, [filteredVariants, selectedSize, variants]);
+    if (!inventory.length) return null;
+    const preferred = inventory.find((row) => displaySizeLabel(row.size) === displaySizeLabel(selectedSize || item?.size || ''));
+    return preferred || inventory[0] || null;
+  }, [inventory, item?.size, selectedSize]);
 
-  const selectedPrice = Number(selectedVariant?.variantPrice || item?.unitPrice || 0);
+  const totalQty = useMemo(() => inventory.reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0)), 0), [inventory]);
+  const selectedPrice = Number(item?.unitPrice || selectedVariant?.variantPrice || 0);
   const linePrice = Number(item?.linePrice || selectedPrice * Math.max(1, Number(item?.quantity || selectedVariant?.quantity || 1)));
-  const totalQty = variants.reduce((sum, row) => sum + Math.max(0, Number(row.quantity || 0)), 0) || Number(item?.quantity || 0);
+
   const timelineRows = useMemo(() => {
     if (!item) return [] as Array<{ label: string; at?: string; worker?: string }>;
 
@@ -281,10 +209,9 @@ export default function GenericItemDetailsPage() {
       { label: 'Created At', at: item.createdAt },
     ];
 
-    const stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
-    stageTimeline.forEach((entry) => {
+    (Array.isArray(item.stageTimeline) ? item.stageTimeline : []).forEach((entry) => {
       rows.push({
-        label: stageLabel(String(entry.stage || '')),
+        label: String(entry.stage || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (ch) => ch.toUpperCase()),
         at: String(entry.completedAt || entry.startedAt || ''),
         worker: String(entry.workerName || ''),
       });
@@ -292,6 +219,12 @@ export default function GenericItemDetailsPage() {
 
     return rows;
   }, [item]);
+
+  const productTitle = selectedVariant?.productTitle || item?.productName || 'Item details';
+  const productVendor = selectedVariant?.productVendor || 'N/A';
+  const productType = selectedVariant?.productType || 'N/A';
+  const productHandle = selectedVariant?.productHandle || 'N/A';
+  const productImage = selectedVariant?.imageUrl || item?.productImage || '';
 
   return (
     <main className="page-shell">
@@ -310,181 +243,183 @@ export default function GenericItemDetailsPage() {
 
       <section className="shopify-shell">
         <aside className="shopify-sidebar">
-          {NAV_TABS.map((tab) => (
-            <button key={tab.path} type="button" className="shopify-nav-btn" onClick={() => navigateTab(tab.path)}>
+          {NAV_LINKS.map((tab) => (
+            <button
+              key={tab.path}
+              type="button"
+              className={tab.label === 'Products' ? 'shopify-nav-btn active' : 'shopify-nav-btn'}
+              onClick={() => navigateTab(tab.path)}
+            >
               {tab.label}
             </button>
           ))}
-          <button type="button" className="shopify-nav-btn active">Products</button>
         </aside>
 
         <div className="shopify-main">
-          {!item ? (
-            <section className="panel shopify-orders-panel">
-              <p className="field-hint">Item details will appear here once the cache or Shopify snapshot is available.</p>
-            </section>
-          ) : (
-            <section className="panel shopify-orders-panel">
-              <div className="shopify-section-head">
-                <div>
-                  <h2>{selectedVariant?.productTitle || item.productName}</h2>
-                  <p className="field-hint">{selectedVariant?.variantTitle || selectedVariant?.size || item.size || 'Variant'} • {totalQty} total units</p>
-                </div>
-                <div className="action-row">
-                  <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
-                </div>
+          <section className="panel shopify-orders-panel">
+            <div className="shopify-section-head">
+              <div>
+                <h2>{productTitle}</h2>
+                <p className="field-hint">
+                  {selectedVariant?.variantTitle || displaySizeLabel(item?.size || selectedVariant?.size || 'N/A')} • {totalQty} total units
+                </p>
               </div>
-
-              <div className="item-shopify-layout">
-            <aside className="item-sidebar-card">
-              <div className="item-sidebar-product">
-                {selectedVariant?.imageUrl || item.productImage ? (
-                  <Image
-                    src={selectedVariant?.imageUrl || item.productImage || ''}
-                    alt={selectedVariant?.productTitle || item.productName}
-                    width={120}
-                    height={120}
-                    unoptimized
-                    className="item-sidebar-thumb"
-                  />
-                ) : (
-                  <div className="item-sidebar-thumb item-sidebar-thumb-fallback">No Image</div>
-                )}
-                <div>
-                  <h3>{selectedVariant?.productTitle || item.productName}</h3>
-                  <p className="field-hint">{variants.length} variants</p>
-                  <span className="status-pill status-confirmed">Active</span>
-                </div>
+              <div className="action-row">
+                <span className="status-pill status-confirmed">Active</span>
+                {selectedVariant?.onlineStoreUrl ? (
+                  <a className="solid-btn" href={selectedVariant.onlineStoreUrl} target="_blank" rel="noreferrer">Open in Shopify</a>
+                ) : null}
               </div>
+            </div>
 
-              <input
-                className="search-input"
-                placeholder="Search variants"
-                value={searchQuery}
-                onChange={(event) => setSearchQuery(event.target.value)}
-              />
-
-              <div className="variant-list">
-                {filteredVariants.length ? filteredVariants.map((row) => (
-                  <button
-                    key={row.id}
-                    type="button"
-                    className={row.size === selectedSize ? 'variant-row active' : 'variant-row'}
-                    onClick={() => setSelectedSize(row.size)}
-                  >
-                    <span>{row.size || row.variantTitle || 'Default'}</span>
-                    <small>{row.sku}</small>
-                  </button>
-                )) : (
-                  <p className="field-hint">No matching variants found.</p>
-                )}
-              </div>
-            </aside>
-
-            <div className="item-detail-stack">
-              <section className="item-detail-card">
-                <div className="item-detail-hero">
-                  {selectedVariant?.imageUrl || item.productImage ? (
+            <div className="item-shopify-layout">
+              <aside className="item-sidebar-card">
+                <div className="item-sidebar-product">
+                  {productImage ? (
                     <Image
-                      src={selectedVariant?.imageUrl || item.productImage || ''}
-                      alt={selectedVariant?.productTitle || item.productName}
-                      width={260}
-                      height={260}
+                      src={productImage}
+                      alt={productTitle}
+                      width={120}
+                      height={120}
                       unoptimized
-                      className="item-detail-image"
+                      className="item-sidebar-thumb"
                     />
                   ) : (
-                    <div className="item-detail-image item-detail-image-fallback">No Image</div>
+                    <div className="item-sidebar-thumb item-sidebar-thumb-fallback">No Image</div>
                   )}
-                  <div className="item-detail-copy">
-                    <h3>{selectedVariant?.variantTitle || selectedVariant?.size || item.size || 'Variant'}</h3>
-                    <div className="item-badge-row">
-                      <span className="status-pill status-confirmed">Size {selectedVariant?.size || item.size || 'N/A'}</span>
-                      <span className="status-pill status-cod">{selectedVariant?.sku || item.sku}</span>
-                    </div>
-                    <p className="field-hint">Variant details for this product are shown here independent of any order.</p>
+                  <div>
+                    <h3>{productTitle}</h3>
+                    <p className="field-hint">{inventory.length} variants</p>
+                    <span className="status-pill status-confirmed">Products</span>
                   </div>
                 </div>
-              </section>
 
-              <section className="item-detail-card">
-                <h3>Size</h3>
-                <div className="history-grid">
-                  <div className="mini-row"><strong>Size</strong><span>{selectedVariant?.size || item.size || 'N/A'}</span></div>
-                  <div className="mini-row"><strong>SKU</strong><span>{selectedVariant?.sku || item.sku}</span></div>
-                  <div className="mini-row"><strong>Quantity</strong><span>{selectedVariant?.quantity ?? item.quantity}</span></div>
-                  <div className="mini-row"><strong>Variant</strong><span>{selectedVariant?.variantTitle || item.size || 'N/A'}</span></div>
+                <div className="variant-list">
+                  {inventory.length ? sortSizes(inventory).map((row) => (
+                    <button
+                      key={row.id}
+                      type="button"
+                      className={displaySizeLabel(row.size) === displaySizeLabel(selectedSize || item?.size || '') ? 'variant-row active' : 'variant-row'}
+                      onClick={() => {
+                        if (!row.id) return;
+                        setSelectedSize(row.size);
+                        const cacheKey = `${ITEM_CACHE_PREFIX}${itemId}`;
+                        writeCachedJson(cacheKey, {
+                          item: item || cachedItem?.item,
+                          inventory,
+                          selectedSize: row.size,
+                          savedAt: new Date().toISOString(),
+                        });
+                      }}
+                    >
+                      <span>{displaySizeLabel(row.size || row.variantTitle || 'N/A')}</span>
+                      <small>{row.sku}</small>
+                    </button>
+                  )) : (
+                    <p className="field-hint">No internal inventory rows matched this SKU.</p>
+                  )}
                 </div>
-              </section>
+              </aside>
 
-              <section className="item-detail-card">
-                <h3>Price</h3>
-                <div className="history-grid">
-                  <div className="mini-row"><strong>Price</strong><span>{selectedPrice > 0 ? `Rs ${selectedPrice.toLocaleString('en-IN')}.00` : 'N/A'}</span></div>
-                  <div className="mini-row"><strong>Line Total</strong><span>{linePrice > 0 ? `Rs ${linePrice.toLocaleString('en-IN')}.00` : 'N/A'}</span></div>
-                  <div className="mini-row"><strong>Charge tax</strong><span>{selectedVariant?.source ? 'Yes' : 'N/A'}</span></div>
-                  <div className="mini-row"><strong>Sell when out of stock</strong><span>Off</span></div>
-                </div>
-              </section>
-
-              <section className="item-detail-card">
-                <h3>Shipping</h3>
-                <div className="history-grid">
-                  <div className="mini-row"><strong>Product type</strong><span>{selectedVariant?.productType || 'N/A'}</span></div>
-                  <div className="mini-row"><strong>Vendor</strong><span>{selectedVariant?.productVendor || 'N/A'}</span></div>
-                  <div className="mini-row"><strong>Handle</strong><span>{selectedVariant?.productHandle || 'N/A'}</span></div>
-                  <div className="mini-row"><strong>Online store</strong><span>{selectedVariant?.onlineStoreUrl ? 'Available' : 'N/A'}</span></div>
-                </div>
-                {selectedVariant?.onlineStoreUrl ? (
-                  <div className="action-row" style={{ marginTop: 12 }}>
-                    <a className="ghost-btn" href={selectedVariant.onlineStoreUrl} target="_blank" rel="noreferrer">Open in Shopify</a>
-                  </div>
-                ) : null}
-              </section>
-
-              <section className="item-detail-card">
-                <h3>Metafields</h3>
-                {item.metafields?.length ? (
-                  <div className="history-grid">
-                    {item.metafields.map((field, index) => (
-                      <div key={`${field.namespace || 'global'}-${field.key}-${index}`} className="mini-row" style={{ alignItems: 'flex-start' }}>
-                        <strong>{field.namespace ? `${field.namespace}.` : ''}{field.key}</strong>
-                        <span>{field.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="field-hint">No item metafields available.</p>
-                )}
-              </section>
-
-              <section className="item-detail-card">
-                <h3>Timeline</h3>
-                <ol className="item-timeline-list">
-                  {timelineRows.map((row, index) => (
-                    <li key={`${item.id}-timeline-${index}`}>
-                      <div>
-                        <strong>{row.label}</strong>
-                        {row.at ? <span className="field-hint">{formatDateTime(row.at)}</span> : null}
-                        {row.worker ? <span className="field-hint">{row.worker}</span> : null}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </section>
-
-              {item.itemNotes || item.adminNote || item.customerNote ? (
+              <div className="item-detail-stack">
                 <section className="item-detail-card">
-                  <h3>Notes</h3>
-                  <p className="note-card-text">{item.itemNotes || item.adminNote || item.customerNote}</p>
+                  <div className="item-detail-hero">
+                    {productImage ? (
+                      <Image
+                        src={productImage}
+                        alt={productTitle}
+                        width={260}
+                        height={260}
+                        unoptimized
+                        className="item-detail-image"
+                      />
+                    ) : (
+                      <div className="item-detail-image item-detail-image-fallback">No Image</div>
+                    )}
+                    <div className="item-detail-copy">
+                      <h3>{displaySizeLabel(selectedVariant?.size || item?.size || 'N/A')}</h3>
+                      <div className="item-badge-row">
+                        <span className="status-pill status-confirmed">SKU {selectedVariant?.sku || item?.sku || 'N/A'}</span>
+                        <span className="status-pill status-cod">{selectedVariant?.source || 'internal'}</span>
+                      </div>
+                      <p className="field-hint">Internal InduBindu inventory is shown here. Shopify catalog inventory is not used on this page.</p>
+                    </div>
+                  </div>
                 </section>
-              ) : null}
-            </div>
+
+                <section className="item-detail-card">
+                  <h3>Size</h3>
+                  <div className="history-grid">
+                    <div className="mini-row"><strong>Size</strong><span>{displaySizeLabel(selectedVariant?.size || item?.size || 'N/A')}</span></div>
+                    <div className="mini-row"><strong>SKU</strong><span>{selectedVariant?.sku || item?.sku || 'N/A'}</span></div>
+                    <div className="mini-row"><strong>Quantity</strong><span>{selectedVariant?.quantity ?? item?.quantity ?? 0}</span></div>
+                    <div className="mini-row"><strong>Total Stock</strong><span>{totalQty}</span></div>
+                  </div>
+                </section>
+
+                <section className="item-detail-card">
+                  <h3>Price</h3>
+                  <div className="history-grid">
+                    <div className="mini-row"><strong>Price</strong><span>{formatPrice(selectedPrice)}</span></div>
+                    <div className="mini-row"><strong>Line Total</strong><span>{formatPrice(linePrice)}</span></div>
+                    <div className="mini-row"><strong>Charge tax</strong><span>{selectedPrice > 0 ? 'Yes' : 'N/A'}</span></div>
+                    <div className="mini-row"><strong>Sell when out of stock</strong><span>Off</span></div>
+                  </div>
+                </section>
+
+                <section className="item-detail-card">
+                  <h3>Inventory</h3>
+                  <div className="history-grid">
+                    <div className="mini-row"><strong>Source</strong><span>InduBindu inventory</span></div>
+                    <div className="mini-row"><strong>On hand</strong><span>{totalQty}</span></div>
+                    <div className="mini-row"><strong>Matched sizes</strong><span>{inventory.length}</span></div>
+                    <div className="mini-row"><strong>Vendor</strong><span>{productVendor}</span></div>
+                  </div>
+                </section>
+
+                <section className="item-detail-card">
+                  <h3>Product</h3>
+                  <div className="history-grid">
+                    <div className="mini-row"><strong>Product type</strong><span>{productType}</span></div>
+                    <div className="mini-row"><strong>Handle</strong><span>{productHandle}</span></div>
+                    <div className="mini-row"><strong>Current Stage</strong><span>{item?.currentStage || 'N/A'}</span></div>
+                    <div className="mini-row"><strong>Created</strong><span>{formatDateTime(item?.createdAt)}</span></div>
+                  </div>
+                </section>
+
+                <section className="item-detail-card">
+                  <h3>Timeline</h3>
+                  <ol className="item-timeline-list">
+                    {timelineRows.map((row, index) => (
+                      <li key={`${item?.id || itemId}-timeline-${index}`}>
+                        <div>
+                          <strong>{row.label}</strong>
+                          {row.at ? <span className="field-hint">{formatDateTime(row.at)}</span> : null}
+                          {row.worker ? <span className="field-hint">{row.worker}</span> : null}
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </section>
+
+                {item?.itemNotes || item?.adminNote || item?.customerNote ? (
+                  <section className="item-detail-card">
+                    <h3>Notes</h3>
+                    <p className="note-card-text">{item.itemNotes || item.adminNote || item.customerNote}</p>
+                  </section>
+                ) : null}
               </div>
-            </section>
-          )}
+            </div>
+          </section>
         </div>
       </section>
+
+      {loading && !item ? (
+        <div className="floating-notice notice-info" style={{ bottom: 16, right: 16 }}>
+          <span className="notice-spinner" aria-hidden="true" />
+          <span>Loading item details...</span>
+        </div>
+      ) : null}
     </main>
   );
 }
