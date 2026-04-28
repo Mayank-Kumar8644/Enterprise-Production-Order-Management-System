@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
-import { displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
+import { displayCatalogCode, displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
 
 type StageTimelineEntry = {
   stage: string;
@@ -159,9 +159,11 @@ export default function GenericItemDetailsPage() {
         const itemName = String(itemPayload.item.productName || '').trim().toLowerCase();
         inventoryRows = allInventory.filter((row) => {
           const rowSku = String(row.sku || '').trim().toLowerCase();
+          const catalogCode = displayCatalogCode(row).toLowerCase();
           const rowTitle = String(row.productTitle || row.variantTitle || '').trim().toLowerCase();
           const rowProductId = String(row.productId || '').trim().toLowerCase();
           return rowSku === skuToken.toLowerCase()
+            || catalogCode === skuToken.toLowerCase()
             || rowProductId === skuToken.toLowerCase()
             || rowTitle === itemName
             || rowTitle.includes(itemName)
@@ -313,7 +315,7 @@ export default function GenericItemDetailsPage() {
                       }}
                     >
                       <span>{displaySizeLabel(row.size || row.variantTitle || 'N/A')}</span>
-                      <small>{row.sku}</small>
+                      <small>{Math.max(0, Number(row.quantity || 0))} units</small>
                     </button>
                   )) : (
                     <p className="field-hint">No internal inventory rows matched this SKU.</p>
@@ -339,10 +341,8 @@ export default function GenericItemDetailsPage() {
                     <div className="item-detail-copy">
                       <h3>{displaySizeLabel(selectedVariant?.size || item?.size || 'N/A')}</h3>
                       <div className="item-badge-row">
-                        <span className="status-pill status-confirmed">SKU {selectedVariant?.sku || item?.sku || 'N/A'}</span>
-                        <span className="status-pill status-cod">{selectedVariant?.source || 'internal'}</span>
+                        <span className="status-pill status-confirmed">Code {displayCatalogCode(selectedVariant || {}) || item?.sku || 'N/A'}</span>
                       </div>
-                      <p className="field-hint">Internal InduBindu inventory is shown here. Shopify catalog inventory is not used on this page.</p>
                     </div>
                   </div>
                 </section>
@@ -351,7 +351,7 @@ export default function GenericItemDetailsPage() {
                   <h3>Size</h3>
                   <div className="history-grid">
                     <div className="mini-row"><strong>Size</strong><span>{displaySizeLabel(selectedVariant?.size || item?.size || 'N/A')}</span></div>
-                    <div className="mini-row"><strong>SKU</strong><span>{selectedVariant?.sku || item?.sku || 'N/A'}</span></div>
+                    <div className="mini-row"><strong>Code</strong><span>{displayCatalogCode(selectedVariant || {}) || item?.sku || 'N/A'}</span></div>
                     <div className="mini-row"><strong>Quantity</strong><span>{selectedVariant?.quantity ?? item?.quantity ?? 0}</span></div>
                     <div className="mini-row"><strong>Total Stock</strong><span>{totalQty}</span></div>
                   </div>
@@ -370,7 +370,6 @@ export default function GenericItemDetailsPage() {
                 <section className="item-detail-card">
                   <h3>Inventory</h3>
                   <div className="history-grid">
-                    <div className="mini-row"><strong>Source</strong><span>InduBindu inventory</span></div>
                     <div className="mini-row"><strong>On hand</strong><span>{totalQty}</span></div>
                     <div className="mini-row"><strong>Matched sizes</strong><span>{inventory.length}</span></div>
                     <div className="mini-row"><strong>Vendor</strong><span>{productVendor}</span></div>

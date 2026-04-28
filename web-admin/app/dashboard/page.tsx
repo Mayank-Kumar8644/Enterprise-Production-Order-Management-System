@@ -7,7 +7,7 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
-import { sortSizes } from '@/lib/client/catalog';
+import { displayCatalogCode, sortSizes } from '@/lib/client/catalog';
 import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
 
@@ -1486,7 +1486,7 @@ export default function DashboardPage() {
         row.orderNumber,
         row.label,
         row.value,
-        row.sku,
+        displayCatalogCode(row),
         row.size,
         row.orderStatus,
       ].join(' ').toLowerCase();
@@ -1526,7 +1526,7 @@ export default function DashboardPage() {
     const grouped = new Map<string, { quantity: number; sizes: Map<string, number>; sources: Set<string> }>();
 
     payload.readyInventory.forEach((inv) => {
-      const sku = String(inv.sku || '').trim();
+      const sku = displayCatalogCode(inv);
       if (!sku) return;
       const size = String(inv.size || 'N/A').trim() || 'N/A';
       const qty = Math.max(0, Math.floor(Number(inv.quantity || 0)));
@@ -1894,8 +1894,11 @@ export default function DashboardPage() {
     const cleanPhone = String(userForm.phone || '').replace(/\D/g, '').slice(-10);
     const cleanEmail = String(userForm.email || '').trim().toLowerCase();
 
-    if (!cleanName || cleanPhone.length !== 10) {
-      const message = 'Please enter a valid name and 10-digit phone number.';
+    const hasValidPhone = cleanPhone.length === 10;
+    const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+
+    if (!cleanName || (!hasValidPhone && !hasValidEmail)) {
+      const message = 'Please enter a valid name and either a 10-digit phone number or email.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
       return;
@@ -1923,8 +1926,8 @@ export default function DashboardPage() {
     try {
       const payload = {
         name: cleanName,
-        phone: cleanPhone,
-        email: cleanEmail,
+        phone: hasValidPhone ? cleanPhone : '',
+        email: hasValidEmail ? cleanEmail : '',
         role: userForm.role,
         employeeId: String(userForm.employeeId || '').trim() || undefined,
         isActive: userForm.isActive,
@@ -1935,6 +1938,7 @@ export default function DashboardPage() {
         : await apiPost<TeamUser[]>('/api/users', payload, stateId);
 
       setTeamUsers(nextUsers);
+      void loadTeamUsers(stateId);
       setShowUserModal(false);
       resetUserForm();
       showNotice('success', editingUserId ? 'Team member updated.' : 'Team member added.');
@@ -2828,7 +2832,6 @@ export default function DashboardPage() {
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
                   <h3>Inventory</h3>
-                  <p className="field-hint">Catalog and stock are managed from InduBindu inventory. Product pages stay separate from Shopify order sync.</p>
                 </div>
                 <div className="control-row" style={{ marginBottom: 10 }}>
                   <input
@@ -2857,12 +2860,12 @@ export default function DashboardPage() {
                             <td>
                               <button
                                 className="link-btn"
-                                onClick={() => router.push(`/dashboard/products/${encodeURIComponent(row.sku || row.productId || row.id)}`)}
+                                onClick={() => router.push(`/dashboard/products/${encodeURIComponent(displayCatalogCode(row) || row.productId || row.id)}`)}
                               >
-                                {row.productTitle || row.variantTitle || row.sku}
+                                {row.productTitle || row.variantTitle || displayCatalogCode(row)}
                               </button>
                             </td>
-                            <td>{row.sku}</td>
+                            <td>{displayCatalogCode(row)}</td>
                             <td>{row.size}</td>
                             <td>{row.quantity}</td>
                             <td>
@@ -3559,7 +3562,6 @@ export default function DashboardPage() {
                     <span>{inv.productName || 'Product name unavailable'}</span>
                     <span>Total qty {inv.quantity}</span>
                     <span>Sizes: {inv.sizes.map((sizeRow) => `${sizeRow.size} (${sizeRow.quantity})`).join(', ')}</span>
-                    <span>Sources: {inv.sources.join(', ')}</span>
                   </div>
                 </article>
               ))}
@@ -3837,8 +3839,8 @@ export default function DashboardPage() {
           <div className="modal-card" onClick={(event) => event.stopPropagation()}>
             <h3>{editingUserId ? 'Edit Team User' : 'Add Team User'}</h3>
             <label>Name<input value={userForm.name} onChange={(e) => setUserForm((prev) => ({ ...prev, name: e.target.value }))} /></label>
-            <label>Phone (10 digits)<input value={userForm.phone} onChange={(e) => setUserForm((prev) => ({ ...prev, phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} /></label>
-            <label>Email<input value={userForm.email} onChange={(e) => setUserForm((prev) => ({ ...prev, email: e.target.value }))} /></label>
+            <label>Phone (optional, 10 digits)<input value={userForm.phone} onChange={(e) => setUserForm((prev) => ({ ...prev, phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} /></label>
+            <label>Email (required if no phone)<input value={userForm.email} onChange={(e) => setUserForm((prev) => ({ ...prev, email: e.target.value }))} /></label>
             <label>Role
               <select value={userForm.role} onChange={(e) => setUserForm((prev) => ({ ...prev, role: e.target.value }))}>
                 {manageableRoles.map((role) => (

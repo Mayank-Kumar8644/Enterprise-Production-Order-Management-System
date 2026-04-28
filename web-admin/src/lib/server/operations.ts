@@ -1009,7 +1009,8 @@ export function createTeamUser(state: AppState, payload: Record<string, any>) {
   const email = normalizeEmail(payload.email);
 
   if (!name) throw new Error('Name is required.');
-  if (!phone || phone.length !== 10) throw new Error('A valid 10-digit phone number is required.');
+  if (phone && phone.length !== 10) throw new Error('Phone must be a valid 10-digit number.');
+  if (!phone && !email) throw new Error('Phone or email is required.');
   if (role === 'admin') throw new Error('Admin users cannot be created from this panel.');
 
   ensureUniqueUserIdentifiers(state, { phone, email: email || undefined });
@@ -1019,7 +1020,7 @@ export function createTeamUser(state: AppState, payload: Record<string, any>) {
     id: nextId,
     name,
     role,
-    phone,
+    phone: phone || undefined,
     email: email || undefined,
     employeeId: String(payload.employeeId || '').trim().toUpperCase() || generateEmployeeId(state, role),
     isActive: payload.isActive === undefined ? true : !!payload.isActive,
@@ -1042,7 +1043,8 @@ export function updateTeamUser(state: AppState, userId: number, payload: Record<
   const nextRole = payload.role !== undefined ? (normalizeRole(payload.role) as User['role']) : user.role;
 
   if (!nextName) throw new Error('Name is required.');
-  if (!nextPhone || nextPhone.length !== 10) throw new Error('A valid 10-digit phone number is required.');
+  if (nextPhone && nextPhone.length !== 10) throw new Error('Phone must be a valid 10-digit number.');
+  if (!nextPhone && !nextEmail) throw new Error('Phone or email is required.');
   if (nextRole === 'admin') throw new Error('Admin role is not supported in this panel.');
 
   ensureUniqueUserIdentifiers(state, {
@@ -1052,7 +1054,7 @@ export function updateTeamUser(state: AppState, userId: number, payload: Record<
   });
 
   user.name = nextName;
-  user.phone = nextPhone;
+  user.phone = nextPhone || undefined;
   user.email = nextEmail || undefined;
   const roleChanged = nextRole !== user.role;
   user.role = nextRole;

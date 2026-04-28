@@ -177,8 +177,15 @@ export default function ProductsPage() {
                   <div className="inventory-product-copy">
                     <strong>{product.title}</strong>
                     <p>{product.sku}</p>
-                    <small>{product.quantity} total units</small>
-                    <small>{sortSizes(product.sizes.map((entry) => ({ size: entry.label, variantTitle: entry.label }))).map((entry) => displaySizeLabel(entry.size || entry.variantTitle)).join(', ') || 'No sizes'}</small>
+                    <small>Total stock: {product.quantity} units</small>
+                    <small>
+                      {sortSizes(product.sizes.map((entry) => ({ size: entry.label, variantTitle: entry.label, quantity: entry.quantity })))
+                        .map((entry) => {
+                          const size = product.sizes.find((candidate) => candidate.label === displaySizeLabel(entry.size || entry.variantTitle));
+                          return `${displaySizeLabel(entry.size || entry.variantTitle)} ${size?.quantity ?? 0}`;
+                        })
+                        .join(' • ') || 'No sizes'}
+                    </small>
                   </div>
                 </article>
               ))}

@@ -121,6 +121,31 @@ const normalizeMetafields = (raw: unknown): MetaFieldEntry[] => {
     .filter((entry): entry is MetaFieldEntry => !!entry);
 };
 
+const extractCatalogCode = (value: unknown) => {
+  const token = String(value || '').trim();
+  if (!token) return '';
+  const matches = token.match(/\b[A-Z]{1,4}\d{1,3}[A-Z]\d{2,5}[A-Z]?\b/gi);
+  return matches?.length ? String(matches[matches.length - 1]).toUpperCase() : '';
+};
+
+const isGenericVariantSku = (value: unknown) => {
+  const token = String(value || '').trim();
+  if (!token) return true;
+  if (/^\d+$/.test(token)) return true;
+  return ['default', 'default title', 'na', 'n/a'].includes(token.toLowerCase());
+};
+
+const productCatalogCode = (product: any, variant?: any, fallback?: string) => {
+  const variantSku = String(variant?.sku || '').trim();
+  if (variantSku && !isGenericVariantSku(variantSku)) return variantSku;
+  return extractCatalogCode(product?.title)
+    || extractCatalogCode(product?.handle)
+    || extractCatalogCode(product?.productType)
+    || variantSku
+    || fallback
+    || '';
+};
+
 const attributesToMetafields = (attributes: unknown): MetaFieldEntry[] => {
   if (!Array.isArray(attributes)) return [];
   return attributes
@@ -842,29 +867,32 @@ export const buildShopifyPreviewState = (
 
   const inventory: ReadyInventory[] = products.flatMap((product: any, productIndex: number) => {
     const variants = Array.isArray(product?.variants) ? product.variants : [];
-    return variants.map((variant: any, variantIndex: number) => ({
-      id: String(variant?.id || `${product?.id || 'shopify-product'}-${variantIndex + 1}`),
-      sku: String(variant?.sku || `${product?.handle || 'shopify'}-${variantIndex + 1}`),
-      size: String(variant?.title || product?.productType || 'N/A'),
-      quantity: 0,
-      source: 'shopify' as InventorySource,
-      warehouseLocation: 'shopify-sync',
-      isManualQuantity: false,
-      productId: String(product?.id || '').trim() || undefined,
-      productHandle: String(product?.handle || '').trim() || undefined,
-      productTitle: String(product?.title || '').trim() || undefined,
-      productVendor: String(product?.vendor || '').trim() || undefined,
-      productType: String(product?.productType || '').trim() || undefined,
-      productTags: Array.isArray(product?.tags)
-        ? product.tags.map((tag: unknown) => String(tag || '').trim()).filter(Boolean)
-        : [],
-      variantTitle: String(variant?.title || '').trim() || undefined,
-      variantPrice: parseMoneyNumber(variant?.price),
-      variantBarcode: String(variant?.barcode || '').trim() || undefined,
-      imageUrl: String(variant?.imageUrl || product?.imageUrl || '').trim() || undefined,
-      descriptionHtml: String(product?.descriptionHtml || product?.description || '').trim() || undefined,
-      onlineStoreUrl: String(product?.onlineStoreUrl || '').trim() || undefined,
-    }));
+    return variants.map((variant: any, variantIndex: number) => {
+      const fallbackSku = `${product?.handle || 'shopify'}-${variantIndex + 1}`;
+      return {
+        id: String(variant?.id || `${product?.id || 'shopify-product'}-${variantIndex + 1}`),
+        sku: productCatalogCode(product, variant, fallbackSku),
+        size: String(variant?.title || product?.productType || 'N/A'),
+        quantity: 0,
+        source: 'shopify' as InventorySource,
+        warehouseLocation: 'shopify-sync',
+        isManualQuantity: false,
+        productId: String(product?.id || '').trim() || undefined,
+        productHandle: String(product?.handle || '').trim() || undefined,
+        productTitle: String(product?.title || '').trim() || undefined,
+        productVendor: String(product?.vendor || '').trim() || undefined,
+        productType: String(product?.productType || '').trim() || undefined,
+        productTags: Array.isArray(product?.tags)
+          ? product.tags.map((tag: unknown) => String(tag || '').trim()).filter(Boolean)
+          : [],
+        variantTitle: String(variant?.title || '').trim() || undefined,
+        variantPrice: parseMoneyNumber(variant?.price),
+        variantBarcode: String(variant?.barcode || '').trim() || undefined,
+        imageUrl: String(variant?.imageUrl || product?.imageUrl || '').trim() || undefined,
+        descriptionHtml: String(product?.descriptionHtml || product?.description || '').trim() || undefined,
+        onlineStoreUrl: String(product?.onlineStoreUrl || '').trim() || undefined,
+      };
+    });
   });
 
   const shopifyOrders: Order[] = [];
@@ -1669,8 +1697,10 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
         url.searchParams.set('search', searchToken);
       }
       if (options?.history) {
+        url.searchParams.set('history', '1');
         url.searchParams.set('activeOnly', '0');
         url.searchParams.set('includeCustomerDetails', '1');
+        url.searchParams.set('ordersFirst', '10000');
         url.searchParams.set('lookbackDays', '3650');
         url.searchParams.delete('search');
       }

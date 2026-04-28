@@ -33,6 +33,7 @@ type CustomerHistoryOrder = {
 const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
 
 const normalizeToken = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizeDigits = (value: unknown) => String(value || '').replace(/\D/g, '');
 
 const formatOrderNumber = (value: unknown, fallback: string) => {
   const token = String(value || '').trim();
@@ -114,9 +115,11 @@ export async function GET(request: Request) {
       .split(/[\s|,]+/)
       .map((entry) => normalizeToken(entry))
       .filter((entry) => entry.length >= 3);
+    const digitToken = normalizeDigits(customerKey);
+    const emailToken = customerKey.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
     const orders = (Array.isArray(preview.orders) ? preview.orders : [])
       .filter((order: any) => {
-        const haystack = [
+        const haystackParts = [
           order?.customer?.displayName,
           order?.customer?.name,
           order?.customer?.email,
@@ -125,8 +128,12 @@ export async function GET(request: Request) {
           order?.shippingAddress?.phone,
           order?.shippingAddress?.name,
           order?.phone,
-        ].join(' ').toLowerCase();
-        return tokens.length ? tokens.some((token) => haystack.includes(token)) : false;
+        ];
+        const haystack = haystackParts.join(' ').toLowerCase();
+        const haystackDigits = normalizeDigits(haystackParts.join(' '));
+        if (emailToken && haystack.includes(emailToken)) return true;
+        if (digitToken.length >= 8 && haystackDigits.includes(digitToken.slice(-10))) return true;
+        return tokens.length ? tokens.every((token) => haystack.includes(token)) || tokens.some((token) => token.length >= 6 && haystack.includes(token)) : false;
       })
       .sort((a: any, b: any) => Date.parse(String(b?.createdAt || '')) - Date.parse(String(a?.createdAt || '')));
 

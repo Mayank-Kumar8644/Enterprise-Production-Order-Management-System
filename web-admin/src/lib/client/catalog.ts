@@ -56,6 +56,30 @@ const normalizeSizeToken = (value: unknown) => {
 
 const compactSizeToken = (value: unknown) => normalizeSizeToken(value).replace(/[^A-Z0-9]/g, '');
 
+export const extractCatalogCode = (value: unknown) => {
+  const token = String(value || '').trim();
+  if (!token) return '';
+  const matches = token.match(/\b[A-Z]{1,4}\d{1,3}[A-Z]\d{2,5}[A-Z]?\b/gi);
+  return matches?.length ? String(matches[matches.length - 1]).toUpperCase() : '';
+};
+
+export const isGenericSku = (value: unknown) => {
+  const token = String(value || '').trim();
+  if (!token) return true;
+  if (/^\d+$/.test(token)) return true;
+  return ['default', 'default title', 'na', 'n/a'].includes(token.toLowerCase());
+};
+
+export const displayCatalogCode = (row: Partial<CatalogInventoryRow>) => {
+  const sku = String(row.sku || '').trim();
+  if (sku && !isGenericSku(sku)) return sku;
+  return extractCatalogCode(row.productTitle)
+    || extractCatalogCode(row.productHandle)
+    || extractCatalogCode(row.productType)
+    || sku
+    || String(row.productId || row.id || '').trim();
+};
+
 export const displaySizeLabel = (value: unknown) => {
   const token = normalizeSizeToken(value);
   const compact = token.replace(/[^A-Z0-9]/g, '');
@@ -98,7 +122,7 @@ export const groupInventoryBySku = (rows: CatalogInventoryRow[]): CatalogProduct
   const grouped = new Map<string, CatalogProductGroup>();
 
   rows.forEach((row) => {
-    const sku = String(row.sku || '').trim();
+    const sku = displayCatalogCode(row);
     if (!sku) return;
     const key = sku.toLowerCase();
     const quantity = Math.max(0, Math.floor(Number(row.quantity || 0)));

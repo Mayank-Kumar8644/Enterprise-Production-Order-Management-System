@@ -5,7 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
-import { displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
+import { displayCatalogCode, displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
 
 type SessionUser = {
   id: number;
@@ -89,17 +89,18 @@ export default function ProductDetailsPage() {
 
       const direct = inventoryRows.filter((row) => {
         const rowKey = String(row.sku || row.id || '').trim();
+        const catalogCode = displayCatalogCode(row);
         const rowProductId = String(row.productId || '').trim();
-        return rowKey === productId || rowProductId === productId || String(row.id || '').trim() === productId;
+        return rowKey === productId || catalogCode === productId || rowProductId === productId || String(row.id || '').trim() === productId;
       });
 
       let matched = direct;
       if (!matched.length) {
-        const seed = inventoryRows.find((row) => String(row.productId || row.sku || row.id || '').trim() === productId);
+        const seed = inventoryRows.find((row) => String(row.productId || row.sku || row.id || '').trim() === productId || displayCatalogCode(row) === productId);
         if (seed?.productId) {
           matched = inventoryRows.filter((row) => String(row.productId || '').trim() === String(seed.productId || '').trim());
         } else if (seed?.sku) {
-          matched = inventoryRows.filter((row) => String(row.sku || '').trim() === String(seed.sku || '').trim());
+          matched = inventoryRows.filter((row) => String(row.sku || '').trim() === String(seed.sku || '').trim() || displayCatalogCode(row) === displayCatalogCode(seed));
         }
       }
 
@@ -187,10 +188,10 @@ export default function ProductDetailsPage() {
             <div className="shopify-section-head">
               <div>
                 <h2>{product?.title || 'Product details'}</h2>
-                <p className="field-hint">Internal product inventory grouped by SKU and size.</p>
+                <p className="product-total-hero">{product?.totalQty || 0} total units across all sizes</p>
               </div>
               <div className="action-row">
-                <span className="status-pill status-confirmed">Total Qty {product?.totalQty || 0}</span>
+                <span className="status-pill status-confirmed">Total Stock {product?.totalQty || 0}</span>
                 {product?.onlineStoreUrl ? (
                   <a className="solid-btn" href={product.onlineStoreUrl} target="_blank" rel="noreferrer">Open in Shopify</a>
                 ) : null}
@@ -235,7 +236,7 @@ export default function ProductDetailsPage() {
                       }}
                     >
                       <span>{displaySizeLabel(row.size || row.variantTitle || 'N/A')}</span>
-                      <small>{row.sku}</small>
+                      <small>{Math.max(0, Number(row.quantity || 0))} units</small>
                     </button>
                   )) : (
                     <p className="field-hint">No internal inventory found for this product.</p>
@@ -261,10 +262,8 @@ export default function ProductDetailsPage() {
                     <div className="item-detail-copy">
                       <h3>{displaySizeLabel(selectedVariant?.size || 'N/A')}</h3>
                       <div className="item-badge-row">
-                        <span className="status-pill status-confirmed">SKU {selectedVariant?.sku || 'N/A'}</span>
-                        <span className="status-pill status-cod">{selectedVariant?.source || 'internal'}</span>
+                        <span className="status-pill status-confirmed">Code {displayCatalogCode(selectedVariant || {}) || 'N/A'}</span>
                       </div>
-                      <p className="field-hint">This page is driven by InduBindu inventory, not the Shopify product snapshot.</p>
                     </div>
                   </div>
                 </section>
@@ -273,7 +272,7 @@ export default function ProductDetailsPage() {
                   <h3>Size</h3>
                   <div className="history-grid">
                     <div className="mini-row"><strong>Size</strong><span>{displaySizeLabel(selectedVariant?.size || product?.variants?.[0]?.size || 'N/A')}</span></div>
-                    <div className="mini-row"><strong>SKU</strong><span>{selectedVariant?.sku || 'N/A'}</span></div>
+                    <div className="mini-row"><strong>Code</strong><span>{displayCatalogCode(selectedVariant || {}) || 'N/A'}</span></div>
                     <div className="mini-row"><strong>Quantity</strong><span>{selectedVariant?.quantity ?? 0}</span></div>
                     <div className="mini-row"><strong>Total Stock</strong><span>{product?.totalQty || 0}</span></div>
                   </div>
@@ -292,7 +291,6 @@ export default function ProductDetailsPage() {
                 <section className="item-detail-card">
                   <h3>Inventory</h3>
                   <div className="history-grid">
-                    <div className="mini-row"><strong>Source</strong><span>InduBindu inventory</span></div>
                     <div className="mini-row"><strong>On hand</strong><span>{selectedVariant?.quantity ?? 0}</span></div>
                     <div className="mini-row"><strong>Vendor</strong><span>{product?.vendor || 'N/A'}</span></div>
                     <div className="mini-row"><strong>Type</strong><span>{product?.productType || 'N/A'}</span></div>
