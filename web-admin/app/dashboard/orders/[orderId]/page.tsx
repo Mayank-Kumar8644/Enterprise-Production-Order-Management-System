@@ -122,8 +122,6 @@ type CustomerHistoryPayload = {
   orders: CustomerHistoryOrder[];
 };
 
-const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
-
 const formatShopifyDateTime = (value?: string) => {
   if (!value) return 'N/A';
   const stamp = new Date(value);
@@ -191,7 +189,7 @@ export default function OrderDetailsPage() {
   const params = useParams<{ orderId: string }>();
   const orderId = String(params?.orderId || '').trim();
   const stateId = getWebStateId();
-  const cachedOrder = readCachedJson<{ order: OrderRow; readyInventory: ReadyInventoryRow[] }>(`${ORDER_CACHE_PREFIX}${orderId}`);
+  const [cachedOrder] = useState(() => readCachedJson<{ order: OrderRow; readyInventory: ReadyInventoryRow[] }>(`${ORDER_CACHE_PREFIX}${orderId}`));
 
   const [loading, setLoading] = useState(!cachedOrder?.order);
   const [saving, setSaving] = useState(false);
@@ -249,7 +247,7 @@ export default function OrderDetailsPage() {
 
   useEffect(() => {
     void loadOrder({ background: Boolean(cachedOrder?.order) });
-  }, [loadOrder, cachedOrder?.order]);
+  }, [loadOrder, cachedOrder]);
 
   const customerHistoryKey = useMemo(() => {
     if (!order) return '';
@@ -467,55 +465,6 @@ export default function OrderDetailsPage() {
     }
   }, [itemSizeDraft, itemNoteDraft, stateId, loadOrder, setInfo]);
 
-  const decideInventory = useCallback(async (item: ItemRow, useInventory: boolean) => {
-    setSaving(true);
-    setError(null);
-    try {
-      let inventoryId: string | undefined;
-      let inventoryQuantityUsed: number | undefined;
-
-      if (useInventory) {
-        const candidate = readyInventory.find((entry) => {
-          return entry.sku === item.sku
-            && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size)
-            && Number(entry.quantity || 0) > 0;
-        });
-
-        if (!candidate) {
-          throw new Error('No matching ready inventory found for this SKU/size.');
-        }
-
-        const maxQty = Math.min(Math.max(1, Number(item.quantity || 1)), Math.max(0, Number(candidate.quantity || 0)));
-        if (maxQty <= 0) {
-          throw new Error('Selected inventory row has no available quantity.');
-        }
-
-        const raw = window.prompt(`Enter inventory quantity (max ${maxQty})`, String(maxQty));
-        if (raw === null) return;
-        const parsed = Math.floor(Number(raw));
-        if (!Number.isFinite(parsed) || parsed <= 0) {
-          throw new Error('Please enter a valid quantity.');
-        }
-
-        inventoryId = candidate.id;
-        inventoryQuantityUsed = Math.min(parsed, maxQty);
-      }
-
-      await apiPatch(`/api/items/${item.id}`, {
-        action: 'inventory-decision',
-        useInventory,
-        inventoryId,
-        inventoryQuantityUsed,
-      }, stateId);
-      await loadOrder();
-      setInfo('Inventory decision saved.');
-    } catch (err) {
-      setError((err as Error).message || 'Unable to apply inventory decision.');
-    } finally {
-      setSaving(false);
-    }
-  }, [readyInventory, stateId, loadOrder, setInfo]);
-
   const runQc = useCallback(async (item: ItemRow, approved: boolean) => {
     setSaving(true);
     setError(null);
@@ -599,7 +548,7 @@ export default function OrderDetailsPage() {
                 <div className="shopify-section-head">
                   <div>
                     <h2>{order.orderNumber}</h2>
-                    <p className="field-hint">{formatShopifyDateTime(order.createdAt)} • {order.customerEmail || 'No email'} • {order.phone || 'No phone'}</p>
+                    <p className="field-hint">{formatShopifyDateTime(order.createdAt)}</p>
                   </div>
                   <div className="action-row">
                     <span className={`status-pill status-${order.status}`}>{order.status}</span>
@@ -672,7 +621,6 @@ export default function OrderDetailsPage() {
                         <div>
                           <h3>Customer</h3>
                           <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
-                          <p className="customer-meta-large">{order.phone || 'N/A'} • {order.customerEmail || 'N/A'}</p>
                         </div>
                         <div className="action-row">
                           <button className="ghost-btn" onClick={() => setHistoryOpen((prev) => !prev)} disabled={historyLoading && !customerHistory}>
@@ -853,12 +801,6 @@ export default function OrderDetailsPage() {
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>
                         <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={saving}>Save Item</button>
-                        {(item.inventoryStatus || 'pending') === 'pending' ? (
-                          <>
-                            <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving}>In Inventory</button>
-                            <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving}>Not In Inventory</button>
-                          </>
-                        ) : null}
                         {item.currentStage === 'readyForQc' ? (
                           <>
                             <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving}>QC Approve</button>

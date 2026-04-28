@@ -1486,13 +1486,6 @@ textarea {
   font-weight: 900;
 }
 
-.customer-meta-large {
-  margin: 6px 0 0;
-  color: #6f3e47;
-  font-size: 16px;
-  font-weight: 800;
-}
-
 .customer-detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1506,6 +1499,12 @@ textarea {
 .customer-detail-grid .mini-row span {
   font-size: 15px;
   font-weight: 700;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.customer-detail-grid .mini-row {
+  min-width: 0;
 }
 
 .customer-history-metrics {
