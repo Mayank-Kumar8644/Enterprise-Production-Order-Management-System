@@ -1,9 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
-import JsBarcode from 'jsbarcode';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 
@@ -178,6 +177,14 @@ const stageLabel = (stage: string) => String(stage || '')
   .replace(/([a-z])([A-Z])/g, '$1 $2')
   .replace(/^./, (ch) => ch.toUpperCase());
 
+const NAV_TABS = [
+  { label: 'Home', path: '/dashboard' },
+  { label: 'Orders', path: '/dashboard?tab=orders' },
+  { label: 'Manufacturing', path: '/dashboard?tab=manufacturing' },
+  { label: 'Inventory', path: '/dashboard?tab=inventory' },
+  { label: 'Team', path: '/dashboard?tab=team' },
+] as const;
+
 export default function GenericItemDetailsPage() {
   const params = useParams<{ itemId: string }>();
   const router = useRouter();
@@ -185,21 +192,20 @@ export default function GenericItemDetailsPage() {
   const itemId = String(params?.itemId || '').trim();
 
   const [cachedItem] = useState(() => readCachedJson<CachedItemPayload>(`${ITEM_CACHE_PREFIX}${itemId}`));
-  const [loading, setLoading] = useState(!cachedItem?.item);
+  const [, setLoading] = useState(!cachedItem?.item);
   const [error, setError] = useState<string | null>(null);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [item, setItem] = useState<ItemRow | null>(cachedItem?.item || null);
   const [variants, setVariants] = useState<InventoryRow[]>(cachedItem?.variants || []);
   const [selectedSize, setSelectedSize] = useState(cachedItem?.selectedSize || cachedItem?.item?.size || '');
   const [searchQuery, setSearchQuery] = useState('');
-  const barcodeSvgRef = useRef<SVGSVGElement | null>(null);
 
   const goBack = useCallback(() => {
-    if (typeof window !== 'undefined' && window.history.length > 1) {
-      router.back();
-      return;
-    }
     router.push('/dashboard?tab=inventory');
+  }, [router]);
+
+  const navigateTab = useCallback((path: string) => {
+    router.push(path);
   }, [router]);
 
   const load = useCallback(async (options?: { background?: boolean }) => {
@@ -244,23 +250,6 @@ export default function GenericItemDetailsPage() {
     void load({ background: Boolean(cachedItem?.item) });
   }, [load, cachedItem?.item]);
 
-  useEffect(() => {
-    if (!barcodeSvgRef.current || !item?.barcode) return;
-    try {
-      JsBarcode(barcodeSvgRef.current, item.barcode, {
-        format: 'CODE128',
-        displayValue: true,
-        margin: 0,
-        height: 72,
-        fontSize: 12,
-        lineColor: '#5f1f2a',
-        background: 'transparent',
-      });
-    } catch {
-      // Ignore barcode render failures and keep the text fallback visible.
-    }
-  }, [item?.barcode]);
-
   const filteredVariants = useMemo(() => {
     const token = normalizeText(searchQuery);
     if (!token) return variants;
@@ -304,15 +293,6 @@ export default function GenericItemDetailsPage() {
     return rows;
   }, [item]);
 
-  if (loading) {
-    return (
-      <main className="page-shell loading-shell">
-        <BrandMotion />
-        <p className="loading-text">Loading item details...</p>
-      </main>
-    );
-  }
-
   return (
     <main className="page-shell">
       <header className="page-header">
@@ -328,20 +308,34 @@ export default function GenericItemDetailsPage() {
 
       {error ? <p className="error-banner">{error}</p> : null}
 
-      {!item ? null : (
-        <section className="panel shopify-orders-panel">
-          <div className="shopify-section-head">
-            <div>
-              <h2>{selectedVariant?.productTitle || item.productName}</h2>
-              <p className="field-hint">{selectedVariant?.variantTitle || selectedVariant?.size || item.size || 'Variant'} • {totalQty} total units</p>
-            </div>
-            <div className="action-row">
-              <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
-              <span className={`status-pill status-${selectedVariant?.source || 'shopify'}`}>{selectedVariant?.source || 'shopify'}</span>
-            </div>
-          </div>
+      <section className="shopify-shell">
+        <aside className="shopify-sidebar">
+          {NAV_TABS.map((tab) => (
+            <button key={tab.path} type="button" className="shopify-nav-btn" onClick={() => navigateTab(tab.path)}>
+              {tab.label}
+            </button>
+          ))}
+          <button type="button" className="shopify-nav-btn active">Products</button>
+        </aside>
 
-          <div className="item-shopify-layout">
+        <div className="shopify-main">
+          {!item ? (
+            <section className="panel shopify-orders-panel">
+              <p className="field-hint">Item details will appear here once the cache or Shopify snapshot is available.</p>
+            </section>
+          ) : (
+            <section className="panel shopify-orders-panel">
+              <div className="shopify-section-head">
+                <div>
+                  <h2>{selectedVariant?.productTitle || item.productName}</h2>
+                  <p className="field-hint">{selectedVariant?.variantTitle || selectedVariant?.size || item.size || 'Variant'} • {totalQty} total units</p>
+                </div>
+                <div className="action-row">
+                  <span className={`status-pill status-${item.currentStage}`}>{item.currentStage}</span>
+                </div>
+              </div>
+
+              <div className="item-shopify-layout">
             <aside className="item-sidebar-card">
               <div className="item-sidebar-product">
                 {selectedVariant?.imageUrl || item.productImage ? (
@@ -408,7 +402,7 @@ export default function GenericItemDetailsPage() {
                       <span className="status-pill status-confirmed">Size {selectedVariant?.size || item.size || 'N/A'}</span>
                       <span className="status-pill status-cod">{selectedVariant?.sku || item.sku}</span>
                     </div>
-                    <p className="field-hint">Variant and inventory details for this product are shown here independent of any order.</p>
+                    <p className="field-hint">Variant details for this product are shown here independent of any order.</p>
                   </div>
                 </div>
               </section>
@@ -418,8 +412,8 @@ export default function GenericItemDetailsPage() {
                 <div className="history-grid">
                   <div className="mini-row"><strong>Size</strong><span>{selectedVariant?.size || item.size || 'N/A'}</span></div>
                   <div className="mini-row"><strong>SKU</strong><span>{selectedVariant?.sku || item.sku}</span></div>
-                  <div className="mini-row"><strong>Barcode</strong><span>{selectedVariant?.variantBarcode || item.barcode || 'N/A'}</span></div>
                   <div className="mini-row"><strong>Quantity</strong><span>{selectedVariant?.quantity ?? item.quantity}</span></div>
+                  <div className="mini-row"><strong>Variant</strong><span>{selectedVariant?.variantTitle || item.size || 'N/A'}</span></div>
                 </div>
               </section>
 
@@ -430,27 +424,6 @@ export default function GenericItemDetailsPage() {
                   <div className="mini-row"><strong>Line Total</strong><span>{linePrice > 0 ? `Rs ${linePrice.toLocaleString('en-IN')}.00` : 'N/A'}</span></div>
                   <div className="mini-row"><strong>Charge tax</strong><span>{selectedVariant?.source ? 'Yes' : 'N/A'}</span></div>
                   <div className="mini-row"><strong>Sell when out of stock</strong><span>Off</span></div>
-                </div>
-              </section>
-
-              <section className="item-detail-card">
-                <div className="shopify-section-head">
-                  <h3>Inventory</h3>
-                  <span className="field-hint">Live stock from Shopify snapshot</span>
-                </div>
-                <div className="history-grid">
-                  <div className="mini-row"><strong>Source</strong><span>{selectedVariant?.source || 'shopify'}</span></div>
-                  <div className="mini-row"><strong>On hand</strong><span>{selectedVariant?.quantity ?? 0}</span></div>
-                  <div className="mini-row"><strong>Committed</strong><span>0</span></div>
-                  <div className="mini-row"><strong>Available</strong><span>{Math.max(0, Number(selectedVariant?.quantity || 0))}</span></div>
-                </div>
-              </section>
-
-              <section className="item-detail-card">
-                <h3>Barcode</h3>
-                <div className="barcode-row">
-                  <svg ref={barcodeSvgRef} aria-label={`Barcode for ${item.barcode}`} className="item-barcode-svg" />
-                  <div className="field-hint" style={{ wordBreak: 'break-all', textAlign: 'center' }}>{item.barcode}</div>
                 </div>
               </section>
 
@@ -507,9 +480,11 @@ export default function GenericItemDetailsPage() {
                 </section>
               ) : null}
             </div>
-          </div>
-        </section>
-      )}
+              </div>
+            </section>
+          )}
+        </div>
+      </section>
     </main>
   );
 }

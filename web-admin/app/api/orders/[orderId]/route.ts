@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { updateOrder } from '@/lib/server/operations';
-import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
+import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { getSessionFromRequest } from '@/lib/server/session';
 
 export async function GET(
@@ -22,7 +22,35 @@ export async function GET(
 
     const order = state.orders.find((entry) => entry.id === orderId);
     if (!order) {
-      return fail('Order not found.', 404);
+      const rawOrderId = orderId.replace(/^O-/, '');
+      const preview = await fetchShopifyPreviewPayload({
+        search: rawOrderId,
+        timeoutMs: 12_000,
+        allowSlowFallback: true,
+      });
+      if (!preview) {
+        return fail('Order not found.', 404);
+      }
+
+      const previewState = buildShopifyPreviewState(preview, state, state);
+      const resolvedOrder = previewState.orders.find((entry) => {
+        const candidateId = String(entry.id || '').trim();
+        const shopifyId = String(entry.shopifyOrderId || '').trim();
+        const numberToken = String(entry.orderNumber || '').replace(/^#/, '').trim();
+        return candidateId === orderId || shopifyId === rawOrderId || shopifyId === orderId || numberToken === rawOrderId;
+      });
+
+      if (!resolvedOrder) {
+        return fail('Order not found.', 404);
+      }
+
+      return ok({
+        order: {
+          ...resolvedOrder,
+          items: previewState.items.filter((entry) => entry.orderId === resolvedOrder.id),
+        },
+        readyInventory: previewState.inventory,
+      });
     }
 
     const items = state.items.filter((entry) => entry.orderId === orderId);
