@@ -2089,8 +2089,6 @@ export default function DashboardPage() {
       .slice(0, 12);
   }, [payload, workerProfile]);
 
-  const canOpenUserModal = manageableRoles.length > 0 && !isShopifyReadOnly;
-
   const fabricHealth = (fabric: FabricRow) => {
     if (fabric.amountLeft <= 5) return 'red';
     if (fabric.amountLeft <= 10) return 'yellow';
@@ -2916,7 +2914,7 @@ export default function DashboardPage() {
                   <h3>Team Management</h3>
                   <div className="action-row">
                     <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
-                    <button type="button" className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
+                    <button type="button" className="solid-btn" onClick={openCreateUser} disabled={!manageableRoles.length || isShopifyReadOnly}>Add User</button>
                   </div>
                 </div>
                 <div className="control-row two-col">
@@ -3612,7 +3610,7 @@ export default function DashboardPage() {
             <h3>Team Management</h3>
             <div className="action-row">
               <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
-              <button type="button" className="solid-btn" onClick={openCreateUser} disabled={saving || isShopifyReadOnly}>Add User</button>
+              <button type="button" className="solid-btn" onClick={openCreateUser} disabled={!manageableRoles.length || isShopifyReadOnly}>Add User</button>
             </div>
           </div>
             <div className="control-row two-col">

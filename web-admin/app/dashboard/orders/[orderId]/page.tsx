@@ -163,6 +163,7 @@ const getShopifyOrderUrl = (shopifyOrderId?: string) => {
 
 const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
 const CUSTOMER_HISTORY_CACHE_PREFIX = 'indubindu:web-admin:customer-history:';
+const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
 
 const readCachedJson = <T,>(key: string): T | null => {
   if (typeof window === 'undefined') return null;
@@ -392,9 +393,13 @@ export default function OrderDetailsPage() {
   }, [router]);
 
   const openItemDetails = useCallback((item: ItemRow) => {
-    const target = `/dashboard/orders/${encodeURIComponent(orderId)}/items/${encodeURIComponent(item.id)}`;
-    window.open(target, '_blank', 'noopener,noreferrer');
-  }, [orderId]);
+    writeCachedJson(`${ITEM_CACHE_PREFIX}${item.id}`, {
+      item,
+      readyInventory,
+      savedAt: new Date().toISOString(),
+    });
+    router.push(`/dashboard/items/${encodeURIComponent(item.id)}`);
+  }, [readyInventory, router]);
 
   const confirmOrder = useCallback(async () => {
     if (!order) return;
