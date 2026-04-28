@@ -161,6 +161,16 @@ const getShopifyOrderUrl = (shopifyOrderId?: string) => {
   return numeric ? `https://admin.shopify.com/store/indubindu/orders/${numeric}` : null;
 };
 
+const getPublicProductUrl = (productName?: string) => {
+  const token = String(productName || '').trim().toLowerCase();
+  if (!token) return null;
+  const slug = token
+    .replace(/['"]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug ? `https://www.indubindu.com/products/${slug}` : null;
+};
+
 const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
 const CUSTOMER_HISTORY_CACHE_PREFIX = 'indubindu:web-admin:customer-history:';
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
@@ -592,7 +602,13 @@ export default function OrderDetailsPage() {
                                 />
                               ) : null}
                               <div>
-                                <strong>{item.title}</strong>
+                                {getPublicProductUrl(item.title) ? (
+                                  <a href={getPublicProductUrl(item.title) || '#'} target="_blank" rel="noreferrer">
+                                    <strong>{item.title}</strong>
+                                  </a>
+                                ) : (
+                                  <strong>{item.title}</strong>
+                                )}
                                 <p>{item.sku} • {item.size}</p>
                               </div>
                             </div>
@@ -771,16 +787,28 @@ export default function OrderDetailsPage() {
                             style={{ borderRadius: 8, border: '1px solid #eed2d8', objectFit: 'cover' }}
                           />
                           <div>
-                            <button className="link-btn" onClick={() => openItemDetails(item)}>
-                              <strong>{item.productName}</strong>
-                            </button>
+                            {getPublicProductUrl(item.productName) ? (
+                              <a href={getPublicProductUrl(item.productName) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
+                                <strong>{item.productName}</strong>
+                              </a>
+                            ) : (
+                              <button className="link-btn" onClick={() => openItemDetails(item)}>
+                                <strong>{item.productName}</strong>
+                              </button>
+                            )}
                           </div>
                         </div>
                       ) : (
                         <div>
-                          <button className="link-btn" onClick={() => openItemDetails(item)}>
-                            <strong>{item.productName}</strong>
-                          </button>
+                          {getPublicProductUrl(item.productName) ? (
+                            <a href={getPublicProductUrl(item.productName) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
+                              <strong>{item.productName}</strong>
+                            </a>
+                          ) : (
+                            <button className="link-btn" onClick={() => openItemDetails(item)}>
+                              <strong>{item.productName}</strong>
+                            </button>
+                          )}
                         </div>
                       )}
                       {item.customerNote || item.adminNote || item.itemNotes ? (
