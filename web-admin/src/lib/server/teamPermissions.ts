@@ -1,6 +1,6 @@
 import type { UserRole } from './domain';
 
-const MANAGER_TARGET_ROLES: UserRole[] = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
+const MANAGER_TARGET_ROLES: UserRole[] = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const MANUFACTURING_MANAGER_TARGET_ROLES: UserRole[] = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const ALL_ROLES: UserRole[] = [
   'admin',

@@ -364,7 +364,7 @@ const renderCodeDataUrl = async (
   return canvas.toDataURL('image/png');
 };
 
-const MANAGER_TEAM_ROLES = ['customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
+const MANAGER_TEAM_ROLES = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const TEAM_PAGE_SIZE = 8;
 const REVIEW_PAGE_SIZE = 8;
@@ -492,7 +492,7 @@ export default function DashboardPage() {
     || currentUser?.role === 'manufacturing_manager';
 
   const manageableRoles = useMemo(() => {
-    if (currentUser?.role === 'admin') return ['manager', 'manufacturing_manager', ...MANAGER_TEAM_ROLES];
+    if (currentUser?.role === 'admin') return [...MANAGER_TEAM_ROLES];
     if (currentUser?.role === 'manager') return [...MANAGER_TEAM_ROLES];
     if (currentUser?.role === 'manufacturing_manager') return [...MANUFACTURING_TEAM_ROLES];
     return [] as string[];
