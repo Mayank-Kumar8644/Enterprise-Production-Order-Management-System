@@ -151,6 +151,7 @@ type CustomerHistory = {
     orderValue: number;
     fulfillmentStatus?: string;
     status: string;
+    productNames: string[];
   }>;
 };
 
@@ -1931,6 +1932,7 @@ export default function DashboardPage() {
       showNotice('error', message, { durationMs: 5000 });
       return;
     }
+    setError(null);
     resetUserForm();
     if (manageableRoles.length) {
       setUserForm((prev) => ({ ...prev, role: manageableRoles[0] }));
@@ -1943,6 +1945,7 @@ export default function DashboardPage() {
       setError('You can only edit users mapped to your role permissions.');
       return;
     }
+    setError(null);
     setEditingUserId(user.id);
     setUserForm({
       name: user.name || '',
@@ -2038,6 +2041,7 @@ export default function DashboardPage() {
     try {
       const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
       setTeamUsers(nextUsers);
+      void loadTeamUsers(stateId);
       showNotice('success', 'Team member removed.');
     } catch (err) {
       const message = (err as Error).message || 'Could not remove user.';
@@ -3280,8 +3284,13 @@ export default function DashboardPage() {
                         <span>{entry.totalItems} items</span>
                         <span>Rs {entry.orderValue.toLocaleString('en-IN')}</span>
                       </div>
+                      {entry.productNames.length ? (
+                        <div className="customer-history-row-sub">
+                          <span>{entry.productNames.join(', ')}</span>
+                        </div>
+                      ) : null}
                     </button>
-                  )) : <p className="empty-text">No customer history rows found.</p>}
+                  )) : <p className="empty-text">No recent Shopify orders found for this customer.</p>}
                 </section>
               ) : null}
 

@@ -87,30 +87,13 @@ type OrderDetailsPayload = {
 
 type CustomerHistoryOrder = {
   id: string;
-  shopifyOrderId?: string;
   orderNumber: string;
   createdAt?: string;
   status: string;
-  paymentType: string;
   fulfillmentStatus?: string;
   orderValue: number;
   totalItems: number;
-  customer: string;
-  phone?: string;
-  customerEmail?: string;
-  shippingMethod?: string;
-  dueDate?: string;
-  items: Array<{
-    id: string;
-    productName: string;
-    sku: string;
-    size: string;
-    quantity: number;
-    barcode: string;
-    currentStage: string;
-    unitPrice?: number;
-    linePrice?: number;
-  }>;
+  productNames: string[];
 };
 
 type CustomerHistoryPayload = {
@@ -293,45 +276,12 @@ export default function OrderDetailsPage() {
     const cachedHistory = readCachedJson<CustomerHistoryPayload>(`${CUSTOMER_HISTORY_CACHE_PREFIX}${customerHistoryKey}`);
     if (cachedHistory) {
       setCustomerHistory(cachedHistory);
-      setHistoryOpen(true);
+      setHistoryOpen(false);
     }
     void loadCustomerHistory({ background: Boolean(cachedHistory) });
   }, [customerHistoryKey, loadCustomerHistory]);
 
   const openHistoryOrder = useCallback((historyOrder: CustomerHistoryOrder) => {
-    const cached: { order: OrderRow; readyInventory: ReadyInventoryRow[]; savedAt: string } = {
-      order: {
-        id: historyOrder.id,
-        shopifyOrderId: historyOrder.shopifyOrderId,
-        orderNumber: historyOrder.orderNumber,
-        customer: historyOrder.customer,
-        phone: historyOrder.phone,
-        customerEmail: historyOrder.customerEmail,
-        paymentType: historyOrder.paymentType,
-        financialStatus: historyOrder.paymentType,
-        fulfillmentStatus: historyOrder.fulfillmentStatus,
-        orderValue: historyOrder.orderValue,
-        status: historyOrder.status,
-        dueDate: historyOrder.dueDate || historyOrder.createdAt || new Date().toISOString(),
-        createdAt: historyOrder.createdAt,
-        shippingMethod: historyOrder.shippingMethod,
-        items: historyOrder.items.map((item) => ({
-          id: item.id,
-          orderId: historyOrder.id,
-          productName: item.productName,
-          sku: item.sku,
-          size: item.size,
-          quantity: item.quantity,
-          barcode: item.barcode,
-          currentStage: item.currentStage,
-          unitPrice: item.unitPrice,
-          linePrice: item.linePrice,
-        })),
-      },
-      readyInventory: [],
-      savedAt: new Date().toISOString(),
-    };
-    writeCachedJson(`${ORDER_CACHE_PREFIX}${historyOrder.id}`, cached);
     void router.prefetch(`/dashboard/orders/${encodeURIComponent(historyOrder.id)}`);
     router.push(`/dashboard/orders/${encodeURIComponent(historyOrder.id)}`);
   }, [router]);
@@ -664,7 +614,7 @@ export default function OrderDetailsPage() {
                     <section className="order-detail-card">
                       <div className="shopify-section-head">
                         <h3>Customer History</h3>
-                        <span className="field-hint">{customerHistory ? `${customerHistory.totalOrders} past orders` : 'Fetched live from Shopify'}</span>
+                        <span className="field-hint">{customerHistory ? `${customerHistory.totalOrders} total orders • showing latest 5` : 'Fetched live from Shopify'}</span>
                       </div>
                       {historyLoading && !customerHistory ? (
                         <p className="field-hint">Loading customer history from Shopify...</p>
@@ -691,15 +641,15 @@ export default function OrderDetailsPage() {
                                     <strong>{historyOrder.orderNumber}</strong>
                                     <span className="status-pill status-confirmed">{formatFulfillmentLabel(historyOrder.fulfillmentStatus || historyOrder.status)}</span>
                                   </div>
-                                  <div className="customer-history-row-sub">
-                                    <span>{formatShopifyDateTime(historyOrder.createdAt)}</span>
-                                    <span>{historyOrder.totalItems} items</span>
-                                    <span>Rs {historyOrder.orderValue.toLocaleString('en-IN')}</span>
-                                  </div>
-                                  <p>{historyOrder.items.map((item) => item.productName).join(', ')}</p>
+                              <div className="customer-history-row-sub">
+                                <span>{formatShopifyDateTime(historyOrder.createdAt)}</span>
+                                <span>{historyOrder.totalItems} items</span>
+                                <span>Rs {historyOrder.orderValue.toLocaleString('en-IN')}</span>
+                              </div>
+                                  <p>{historyOrder.productNames.join(', ')}</p>
                                 </button>
                               )) : (
-                                <p className="field-hint">No matching Shopify orders found for this customer.</p>
+                                <p className="field-hint">No recent Shopify orders found for this customer.</p>
                               )}
                             </div>
                           ) : (

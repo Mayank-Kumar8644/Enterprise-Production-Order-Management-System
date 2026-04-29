@@ -4,30 +4,13 @@ import { fetchDirectShopifyPreviewPayload, fetchShopifyPreviewPayload } from '@/
 
 type CustomerHistoryOrder = {
   id: string;
-  shopifyOrderId?: string;
   orderNumber: string;
   createdAt?: string;
   status: string;
-  paymentType: string;
   fulfillmentStatus?: string;
   orderValue: number;
   totalItems: number;
-  customer: string;
-  phone?: string;
-  customerEmail?: string;
-  shippingMethod?: string;
-  dueDate?: string;
-  items: Array<{
-    id: string;
-    productName: string;
-    sku: string;
-    size: string;
-    quantity: number;
-    barcode: string;
-    currentStage: string;
-    unitPrice?: number;
-    linePrice?: number;
-  }>;
+  productNames: string[];
 };
 
 const toNumber = (value: unknown) => Number.isFinite(Number(value)) ? Number(value) : 0;
@@ -60,34 +43,17 @@ const buildHistoryOrder = (order: any, orderIndex: number): CustomerHistoryOrder
 
   return {
     id: String(order?.id || `shopify-history-${orderIndex + 1}`).replace(/^gid:\/\/shopify\/Order\//, ''),
-    shopifyOrderId: String(order?.id || '').trim() || undefined,
     orderNumber: formatOrderNumber(order?.name, `#${orderIndex + 1}`),
     createdAt: String(order?.createdAt || '').trim() || undefined,
     status: normalizedStatus,
-    paymentType: String(order?.displayFinancialStatus || order?.financialStatus || 'unknown').trim() || 'unknown',
     fulfillmentStatus: String(order?.fulfillmentStatus || order?.displayFulfillmentStatus || '').trim() || undefined,
     orderValue,
     totalItems,
-    customer: String(order?.customer?.displayName || order?.customer?.name || order?.shippingAddress?.name || '').trim() || 'Customer',
-    phone: String(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone || '').trim() || undefined,
-    customerEmail: String(order?.customer?.email || order?.email || '').trim().toLowerCase() || undefined,
-    shippingMethod: String(order?.shippingLine?.title || order?.shippingMethod?.title || '').trim() || undefined,
-    dueDate: String(order?.createdAt || '').slice(0, 10) || undefined,
-    items: items.map((lineItem: any, lineIndex: number) => {
-      const quantity = Math.max(1, Number(lineItem?.quantity || 1));
-      const linePrice = toNumber(lineItem?.currentTotalPrice || lineItem?.priceSet?.shopMoney?.amount || lineItem?.price || 0);
-      return {
-        id: String(lineItem?.id || `${orderIndex + 1}-${lineIndex + 1}`),
-        productName: String(lineItem?.title || 'Shopify Item'),
-        sku: String(lineItem?.sku || '').trim() || 'N/A',
-        size: String(lineItem?.variantTitle || 'N/A'),
-        quantity,
-        barcode: String(lineItem?.barcode || '').trim() || 'N/A',
-        currentStage: normalizedStatus,
-        unitPrice: quantity > 0 ? linePrice / quantity : linePrice,
-        linePrice,
-      };
-    }),
+    productNames: Array.from(new Set<string>(
+      items
+        .map((lineItem: any) => String(lineItem?.title || '').trim())
+        .filter((title: string): title is string => Boolean(title))
+    )),
   };
 };
 
@@ -167,14 +133,31 @@ export async function GET(request: Request) {
       }
     }
 
-    const historyOrders: CustomerHistoryOrder[] = orders.map((order: any, index: number) => buildHistoryOrder(order, index));
+    const recentOrders: CustomerHistoryOrder[] = orders
+      .slice(0, 5)
+      .map((order: any, index: number) => buildHistoryOrder(order, index));
+
+    const previousProducts = Array.from(new Set<string>(
+      orders.flatMap((order: any) =>
+        (Array.isArray(order?.lineItems) ? order.lineItems : [])
+          .map((lineItem: any) => String(lineItem?.title || '').trim())
+          .filter((title: string): title is string => Boolean(title))
+      )
+    )).slice(0, 8);
+
+    const deliveredOrders = orders.filter((order: any) => {
+      const rawFulfillment = String(order?.displayFulfillmentStatus || order?.fulfillmentStatus || '').trim().toLowerCase();
+      return !order?.cancelledAt && rawFulfillment === 'fulfilled';
+    }).length;
+    const cancelledOrders = orders.filter((order: any) => !!order?.cancelledAt).length;
+
     return ok({
-      totalOrders: historyOrders.length,
-      deliveredOrders: historyOrders.filter((entry: CustomerHistoryOrder) => entry.status === 'delivered').length,
-      rtoOrders: historyOrders.filter((entry: CustomerHistoryOrder) => entry.status === 'cancelled').length,
-      cancelledOrders: historyOrders.filter((entry: CustomerHistoryOrder) => entry.status === 'cancelled').length,
-      previousProducts: [...new Set(historyOrders.flatMap((entry: CustomerHistoryOrder) => entry.items.map((item) => item.productName)))],
-      orders: historyOrders,
+      totalOrders: orders.length,
+      deliveredOrders,
+      rtoOrders: cancelledOrders,
+      cancelledOrders,
+      previousProducts,
+      orders: recentOrders,
     });
   } catch (error) {
     return fail('Unable to load customer history.', 500, (error as Error).message);

@@ -1,9 +1,8 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { createTeamUser, listTeamUsers } from '@/lib/server/operations';
-import { loadState, mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { assertCanCreateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
-import { SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 
 const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
 
@@ -12,7 +11,7 @@ export async function GET(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
-    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
+    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
     return ok(listTeamUsers(state));
   } catch (error) {
     return fail('Unable to load team users.', 500, (error as Error).message);
@@ -24,6 +23,7 @@ export async function POST(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
+    const stateId = getStateIdFromRequest(request);
     const payload = await request.json().catch(() => ({}));
     const requestedRole = payload?.role !== undefined
       ? toUserRole(payload.role)
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
 
     const nextState = await mutateState((state) => {
       createTeamUser(state, payload as Record<string, any>);
-    }, { stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
+    }, { stateId, skipSync: true });
 
     return ok(listTeamUsers(nextState));
   } catch (error) {

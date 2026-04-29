@@ -1,9 +1,8 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { listTeamUsers, removeTeamUser, updateTeamUser } from '@/lib/server/operations';
-import { mutateState } from '@/lib/server/state';
+import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
 import { assertCanMutateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
-import { SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 
 const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
 
@@ -26,6 +25,7 @@ export async function PATCH(
   }
 
   try {
+    const stateId = getStateIdFromRequest(request);
     const payload = await request.json().catch(() => ({}));
 
     const nextState = await mutateState((state) => {
@@ -37,7 +37,7 @@ export async function PATCH(
 
       assertCanMutateTeamUser(auth.actor.role, target.role, nextRole);
       updateTeamUser(state, userId, payload as Record<string, any>);
-    }, { stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
+    }, { stateId, skipSync: true });
 
     return ok(listTeamUsers(nextState));
   } catch (error) {
@@ -60,13 +60,14 @@ export async function DELETE(
   }
 
   try {
+    const stateId = getStateIdFromRequest(request);
     const nextState = await mutateState((state) => {
       const target = state.users.find((entry) => Number(entry.id) === userId);
       if (!target) throw new Error('User not found.');
 
       assertCanMutateTeamUser(auth.actor.role, target.role);
       removeTeamUser(state, userId);
-    }, { stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
+    }, { stateId, skipSync: true });
 
     return ok(listTeamUsers(nextState));
   } catch (error) {
