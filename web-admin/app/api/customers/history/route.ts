@@ -124,7 +124,7 @@ const fetchCustomerHistoryPreview = async (orderQuery: string, options?: { broad
   url.searchParams.set('includeCustomerDetails', '1');
   url.searchParams.set('activeOnly', '0');
   url.searchParams.set('ensureFreshToken', '1');
-  url.searchParams.set('ordersFirst', options?.broad ? '500' : '250');
+  url.searchParams.set('ordersFirst', options?.broad ? '10000' : '10000');
   url.searchParams.set('ordersPageSize', '25');
   url.searchParams.set('lineItemsFirst', '10');
   if (orderQuery) {
@@ -186,9 +186,7 @@ export async function GET(request: Request) {
       }
     }
 
-    const recentOrders: CustomerHistoryOrder[] = orders
-      .slice(0, 5)
-      .map((order: any, index: number) => buildHistoryOrder(order, index));
+    const recentOrders: CustomerHistoryOrder[] = orders.slice(0, 5).map((order: any, index: number) => buildHistoryOrder(order, index));
 
     const previousProducts = Array.from(new Set<string>(
       orders.flatMap((order: any) =>

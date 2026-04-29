@@ -451,7 +451,6 @@ export default function DashboardPage() {
   const [itemWorkerDraft, setItemWorkerDraft] = useState<Record<string, string>>({});
   const [customerHistory, setCustomerHistory] = useState<CustomerHistory | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [barcodeSearch, setBarcodeSearch] = useState('');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
@@ -597,14 +596,16 @@ export default function DashboardPage() {
     try {
       const users = await apiGet<TeamUser[]>('/api/users', selectedStateId);
       setTeamUsers(users);
+      return users;
     } catch (err) {
       const message = (err as Error).message || 'Unable to load team users.';
       if (/forbidden|unauthorized/i.test(message)) {
         setTeamUsers([]);
-        return;
+        return [];
       }
 
       setError(message);
+      return [];
     } finally {
       setTeamLoaded(true);
       setTeamLoading(false);
@@ -1231,7 +1232,6 @@ export default function DashboardPage() {
       const encoded = encodeURIComponent(key);
       const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}`, stateId);
       setCustomerHistory(response);
-      setHistoryOpen(false);
     } catch (err) {
       setError((err as Error).message || 'Unable to load customer history');
     } finally {
@@ -2009,7 +2009,8 @@ export default function DashboardPage() {
         : await apiPost<TeamUser[]>('/api/users', payload, stateId);
 
       setTeamUsers(nextUsers);
-      void loadTeamUsers(stateId);
+      await loadTeamUsers(stateId);
+      await loadDashboard(stateId, false, true);
       setShowUserModal(false);
       resetUserForm();
       showNotice('success', editingUserId ? 'Team member updated.' : 'Team member added.');
@@ -2041,7 +2042,8 @@ export default function DashboardPage() {
     try {
       const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
       setTeamUsers(nextUsers);
-      void loadTeamUsers(stateId);
+      await loadTeamUsers(stateId);
+      await loadDashboard(stateId, false, true);
       showNotice('success', 'Team member removed.');
     } catch (err) {
       const message = (err as Error).message || 'Could not remove user.';
@@ -2974,7 +2976,7 @@ export default function DashboardPage() {
                 <div className="team-header">
                   <h3>Team Management</h3>
                   <div className="action-row">
-                    <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
+                    <button type="button" className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
                     <button type="button" className="solid-btn" onClick={openCreateUser} disabled={!manageableRoles.length || isShopifyReadOnly}>Add User</button>
                   </div>
                 </div>
@@ -3025,9 +3027,9 @@ export default function DashboardPage() {
                       </p>
                       {renderWorkerTrend(member.dailySeries)}
                       <div className="action-row">
-                        <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
-                        <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
-                        <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
+                        <button type="button" className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
+                        <button type="button" className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
+                        <button type="button" className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
                       </div>
                     </article>
                   )) : <p className="empty-text">No team users found.</p>}
@@ -3231,11 +3233,6 @@ export default function DashboardPage() {
               <div className="action-row">
                 <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving || isShopifyReadOnly}>Save Order Details</button>
                 <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'Refresh History'}</button>
-                {customerHistory ? (
-                  <button className="ghost-btn" onClick={() => setHistoryOpen((prev) => !prev)} disabled={historyLoading}>
-                    {historyOpen ? 'Hide History' : 'View History'}
-                  </button>
-                ) : null}
               </div>
 
               <div className="barcode-row">
@@ -3263,10 +3260,14 @@ export default function DashboardPage() {
                     <strong>Previous Products</strong>
                     <span>{customerHistory.previousProducts.join(', ') || 'None'}</span>
                   </div>
+                  <div className="mini-row history-products">
+                    <strong>Recent Orders</strong>
+                    <span>{customerHistory.orders.length ? `${customerHistory.orders.length} shown latest orders` : 'None'}</span>
+                  </div>
                 </section>
               ) : null}
 
-              {customerHistory && historyOpen ? (
+              {customerHistory ? (
                 <section className="history-grid">
                   {customerHistory.orders.length ? customerHistory.orders.map((entry) => (
                     <button
@@ -3702,7 +3703,7 @@ export default function DashboardPage() {
           <div className="team-header">
             <h3>Team Management</h3>
             <div className="action-row">
-              <button className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
+              <button type="button" className="ghost-btn" onClick={downloadWorkerTrendCsv} disabled={saving}>Download Worker Trends</button>
               <button type="button" className="solid-btn" onClick={openCreateUser} disabled={!manageableRoles.length || isShopifyReadOnly}>Add User</button>
             </div>
           </div>
@@ -3753,9 +3754,9 @@ export default function DashboardPage() {
                 </p>
                 {renderWorkerTrend(member.dailySeries)}
                 <div className="action-row">
-                  <button className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
-                    <button className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
-                    <button className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
+                  <button type="button" className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
+                    <button type="button" className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
+                    <button type="button" className="danger-btn" onClick={() => void removeUser(member.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
                 </div>
               </article>
               )) : <p className="empty-text">No team users found.</p>}

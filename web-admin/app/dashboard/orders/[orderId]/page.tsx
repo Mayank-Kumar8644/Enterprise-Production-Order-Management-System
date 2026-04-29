@@ -197,7 +197,6 @@ export default function OrderDetailsPage() {
   const [customerHistory, setCustomerHistory] = useState<CustomerHistoryPayload | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(Boolean(cachedOrder?.order));
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
 
   const setInfo = useCallback((message: string) => {
@@ -276,7 +275,6 @@ export default function OrderDetailsPage() {
     const cachedHistory = readCachedJson<CustomerHistoryPayload>(`${CUSTOMER_HISTORY_CACHE_PREFIX}${customerHistoryKey}`);
     if (cachedHistory) {
       setCustomerHistory(cachedHistory);
-      setHistoryOpen(false);
     }
     void loadCustomerHistory({ background: Boolean(cachedHistory) });
   }, [customerHistoryKey, loadCustomerHistory]);
@@ -595,9 +593,6 @@ export default function OrderDetailsPage() {
                           <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
                         </div>
                         <div className="action-row">
-                          <button className="ghost-btn" onClick={() => setHistoryOpen((prev) => !prev)} disabled={historyLoading && !customerHistory}>
-                            {historyOpen ? 'Hide History' : 'Show History'}
-                          </button>
                           <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>
                             {historyLoading ? 'Loading...' : 'Refresh History'}
                           </button>
@@ -628,33 +623,29 @@ export default function OrderDetailsPage() {
                             <div className="mini-row"><strong>RTO</strong><span>{customerHistory.rtoOrders}</span></div>
                             <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory.cancelledOrders}</span></div>
                           </div>
-                          {historyOpen ? (
-                            <div className="customer-history-list">
-                              {customerHistory.orders.length ? customerHistory.orders.map((historyOrder) => (
-                                <button
-                                  key={historyOrder.id}
-                                  type="button"
-                                  className="customer-history-row"
-                                  onClick={() => openHistoryOrder(historyOrder)}
-                                >
-                                  <div className="customer-history-row-top">
-                                    <strong>{historyOrder.orderNumber}</strong>
-                                    <span className="status-pill status-confirmed">{formatFulfillmentLabel(historyOrder.fulfillmentStatus || historyOrder.status)}</span>
-                                  </div>
-                              <div className="customer-history-row-sub">
-                                <span>{formatShopifyDateTime(historyOrder.createdAt)}</span>
-                                <span>{historyOrder.totalItems} items</span>
-                                <span>Rs {historyOrder.orderValue.toLocaleString('en-IN')}</span>
-                              </div>
-                                  <p>{historyOrder.productNames.join(', ')}</p>
-                                </button>
-                              )) : (
-                                <p className="field-hint">No recent Shopify orders found for this customer.</p>
-                              )}
-                            </div>
-                          ) : (
-                            <p className="field-hint">Click Show History to browse past Shopify orders.</p>
-                          )}
+                          <div className="customer-history-list">
+                            {customerHistory.orders.length ? customerHistory.orders.map((historyOrder) => (
+                              <button
+                                key={historyOrder.id}
+                                type="button"
+                                className="customer-history-row"
+                                onClick={() => openHistoryOrder(historyOrder)}
+                              >
+                                <div className="customer-history-row-top">
+                                  <strong>{historyOrder.orderNumber}</strong>
+                                  <span className="status-pill status-confirmed">{formatFulfillmentLabel(historyOrder.fulfillmentStatus || historyOrder.status)}</span>
+                                </div>
+                                <div className="customer-history-row-sub">
+                                  <span>{formatShopifyDateTime(historyOrder.createdAt)}</span>
+                                  <span>{historyOrder.totalItems} items</span>
+                                  <span>Rs {historyOrder.orderValue.toLocaleString('en-IN')}</span>
+                                </div>
+                                <p>{historyOrder.productNames.join(', ')}</p>
+                              </button>
+                            )) : (
+                              <p className="field-hint">No recent Shopify orders found for this customer.</p>
+                            )}
+                          </div>
                         </>
                       ) : (
                         <p className="field-hint">Customer history has not been loaded yet.</p>
