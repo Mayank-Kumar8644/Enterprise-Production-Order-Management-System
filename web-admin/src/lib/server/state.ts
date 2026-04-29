@@ -146,6 +146,15 @@ const productCatalogCode = (product: any, variant?: any, fallback?: string) => {
     || '';
 };
 
+const STANDARD_PRODUCT_SIZES = ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '6XL', '7XL'];
+
+const normalizeProductSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+
+const isSizedVariant = (value: unknown) => {
+  const token = normalizeProductSizeToken(value);
+  return STANDARD_PRODUCT_SIZES.includes(token);
+};
+
 const attributesToMetafields = (attributes: unknown): MetaFieldEntry[] => {
   if (!Array.isArray(attributes)) return [];
   return attributes
@@ -867,7 +876,7 @@ export const buildShopifyPreviewState = (
 
   const inventory: ReadyInventory[] = products.flatMap((product: any, productIndex: number) => {
     const variants = Array.isArray(product?.variants) ? product.variants : [];
-    return variants.map((variant: any, variantIndex: number) => {
+    const variantRows: ReadyInventory[] = variants.map((variant: any, variantIndex: number) => {
       const fallbackSku = `${product?.handle || 'shopify'}-${variantIndex + 1}`;
       return {
         id: String(variant?.id || `${product?.id || 'shopify-product'}-${variantIndex + 1}`),
@@ -893,6 +902,23 @@ export const buildShopifyPreviewState = (
         onlineStoreUrl: String(product?.onlineStoreUrl || '').trim() || undefined,
       };
     });
+
+    const hasStructuredSizes = variantRows.some((entry) => isSizedVariant(entry.size));
+    if (!hasStructuredSizes) return variantRows;
+
+    const seenSizes = new Set(variantRows.map((entry) => normalizeProductSizeToken(entry.size)));
+    const baseRow = variantRows.find((entry) => isSizedVariant(entry.size)) || variantRows[0];
+    const missingRows = STANDARD_PRODUCT_SIZES
+      .filter((size) => !seenSizes.has(size))
+      .map((size) => ({
+        ...baseRow,
+        id: `${baseRow.id}-SIZE-${size}`,
+        size,
+        variantTitle: size,
+        quantity: 0,
+      }));
+
+    return [...variantRows, ...missingRows];
   });
 
   const shopifyOrders: Order[] = [];

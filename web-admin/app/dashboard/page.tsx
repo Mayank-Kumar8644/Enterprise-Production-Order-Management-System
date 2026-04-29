@@ -143,6 +143,15 @@ type CustomerHistory = {
   rtoOrders: number;
   cancelledOrders: number;
   previousProducts: string[];
+  orders: Array<{
+    id: string;
+    orderNumber: string;
+    createdAt?: string;
+    totalItems: number;
+    orderValue: number;
+    fulfillmentStatus?: string;
+    status: string;
+  }>;
 };
 
 type ViewTab =
@@ -189,6 +198,7 @@ type CodeRow = {
   quantity: number;
   orderStatus: string;
   createdAt?: string;
+  inventoryTag: 'IN-Y' | 'IN-N' | 'IN-P';
 };
 
 type CodeMode = 'barcode' | 'qr';
@@ -440,6 +450,7 @@ export default function DashboardPage() {
   const [itemWorkerDraft, setItemWorkerDraft] = useState<Record<string, string>>({});
   const [customerHistory, setCustomerHistory] = useState<CustomerHistory | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [barcodeSearch, setBarcodeSearch] = useState('');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
@@ -1219,6 +1230,7 @@ export default function DashboardPage() {
       const encoded = encodeURIComponent(key);
       const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}`, stateId);
       setCustomerHistory(response);
+      setHistoryOpen(false);
     } catch (err) {
       setError((err as Error).message || 'Unable to load customer history');
     } finally {
@@ -1489,6 +1501,9 @@ export default function DashboardPage() {
           quantity: Number(item.quantity || 1),
           orderStatus: order.status,
           createdAt: order.createdAt,
+          inventoryTag: typeof item.inventoryUsed !== 'boolean'
+            ? 'IN-P' as const
+            : (item.inventoryUsed ? 'IN-Y' as const : 'IN-N' as const),
         }))
     );
 
@@ -1654,8 +1669,9 @@ export default function DashboardPage() {
     setSelectedCodes(next);
   };
 
-  const exportCodesPdf = async () => {
-    const rows = (selectedCodeRows.length ? selectedCodeRows : filteredCodeRows)
+  const exportCodesPdf = async (override?: { rows?: CodeRow[]; mode?: CodeMode }) => {
+    const exportMode = override?.mode || codeMode;
+    const rows = (override?.rows?.length ? override.rows : (selectedCodeRows.length ? selectedCodeRows : filteredCodeRows))
       .filter((row) => String(row.value || '').trim());
     if (!rows.length) {
       setError('No barcodes available to export.');
@@ -1665,8 +1681,8 @@ export default function DashboardPage() {
     setExportingCodes(true);
     setExportProgressLabel('Preparing export...');
     try {
-      const barcodeRenderer = codeMode === 'barcode' ? (await import('jsbarcode')).default : null;
-      const qrRenderer = codeMode === 'qr' ? await import('qrcode') : null;
+      const barcodeRenderer = exportMode === 'barcode' ? (await import('jsbarcode')).default : null;
+      const qrRenderer = exportMode === 'qr' ? await import('qrcode') : null;
       const canvas = document.createElement('canvas');
       const totalBatches = Math.ceil(rows.length / PDF_EXPORT_BATCH_SIZE);
       let totalRendered = 0;
@@ -1683,14 +1699,14 @@ export default function DashboardPage() {
         const pageHeight = pdf.internal.pageSize.getHeight();
         const margin = PDF_PAGE_MARGIN_MM;
         const gap = 6;
-        const columns = codeMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
+        const columns = exportMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
         const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
-        const cardHeight = codeMode === 'barcode' ? 62 : 82;
-        const imageHeight = codeMode === 'barcode' ? 20 : 32;
+        const cardHeight = exportMode === 'barcode' ? 62 : 82;
+        const imageHeight = exportMode === 'barcode' ? 20 : 32;
 
         pdf.setFont('helvetica', 'bold');
         pdf.setFontSize(16);
-        pdf.text(`InduBindu ${codeMode === 'barcode' ? 'Barcodes' : 'QR Codes'}`, margin, margin + 4);
+        pdf.text(`InduBindu ${exportMode === 'barcode' ? 'Barcodes' : 'QR Codes'}`, margin, margin + 4);
 
         let cursorY = margin + 10;
         for (let index = 0; index < batchRows.length; index += 1) {
@@ -1711,7 +1727,7 @@ export default function DashboardPage() {
           const y = cursorY;
           let image: string;
           try {
-            image = await renderCodeDataUrl(canvas, codeMode, row.value, barcodeRenderer, qrRenderer);
+            image = await renderCodeDataUrl(canvas, exportMode, row.value, barcodeRenderer, qrRenderer);
           } catch {
             skippedRows += 1;
             continue;
@@ -1729,9 +1745,9 @@ export default function DashboardPage() {
           pdf.setFont('helvetica', 'normal');
           pdf.setFontSize(8);
           pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14);
-          pdf.text(`Qty ${row.quantity} • ${row.orderStatus}`, x + 4, y + 19);
+          pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19);
 
-          const imageWidth = codeMode === 'barcode' ? (cardWidth - 8) : imageHeight;
+          const imageWidth = exportMode === 'barcode' ? (cardWidth - 8) : imageHeight;
           const imageX = x + (cardWidth - imageWidth) / 2;
           const imageY = y + 22;
           pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
@@ -1752,7 +1768,7 @@ export default function DashboardPage() {
           continue;
         }
 
-        const baseName = `indubindu-${codeMode}-codes-${new Date().toISOString().slice(0, 10)}`;
+        const baseName = `indubindu-${exportMode}-codes-${new Date().toISOString().slice(0, 10)}`;
         const fileName = totalBatches > 1
           ? `${baseName}-part-${batchIndex + 1}-of-${totalBatches}.pdf`
           : `${baseName}.pdf`;
@@ -2408,14 +2424,16 @@ export default function DashboardPage() {
       showNotice('info', 'Select QR generated items first.');
       return;
     }
+    const rows = codeRows.filter((row) => selectedPendingItemIds.includes(row.id));
+    if (!rows.length) {
+      showNotice('error', 'No QR rows available for the selected items.', { durationMs: 5000 });
+      return;
+    }
     setRecentGeneratedCodeIds(selectedPendingItemIds);
     setSelectedCodes(Object.fromEntries(selectedPendingItemIds.map((id) => [id, true] as const)));
     setCodeMode('qr');
-    setCodeFilterPreset('recent');
-    setCodePage(1);
-    setViewTab('codes');
-    showNotice('success', `Prepared ${selectedPendingItemIds.length} QR code(s) in Codes.`);
-  }, [selectedPendingItemIds, showNotice]);
+    void exportCodesPdf({ rows, mode: 'qr' });
+  }, [selectedPendingItemIds, showNotice, codeRows]);
 
   const toggleAllPendingItems = useCallback(() => {
     if (manufacturingTab !== 'pending') return;
@@ -2772,7 +2790,7 @@ export default function DashboardPage() {
                 {manufacturingTab === 'pending' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
                     <button className="ghost-btn" onClick={toggleAllPendingItems}>Toggle Selection</button>
-                    <button className="solid-btn" onClick={prepareSelectedQrCodes} disabled={saving || !selectedPendingItemIds.length}>Prepare QR Codes ({selectedPendingItemIds.length})</button>
+                    <button className="solid-btn" onClick={prepareSelectedQrCodes} disabled={saving || !selectedPendingItemIds.length}>Download QR Codes ({selectedPendingItemIds.length})</button>
                   </div>
                 ) : null}
 
@@ -2784,7 +2802,6 @@ export default function DashboardPage() {
                         <th>Order</th>
                         <th>Product</th>
                         <th>SKU / Size</th>
-                        <th>Phone</th>
                         <th>Inventory</th>
                         {manufacturingTab !== 'qr' ? <th>Stage</th> : null}
                         <th>Action</th>
@@ -2807,7 +2824,6 @@ export default function DashboardPage() {
                             <td><button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button></td>
                             <td>{entry.productName}</td>
                             <td>{entry.sku} • {entry.size}</td>
-                            <td>{entry.order.phone || 'N/A'}</td>
                             <td>
                               {Array.isArray(renderInventorySummary(entry)) ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 6 }}>
@@ -3210,7 +3226,12 @@ export default function DashboardPage() {
 
               <div className="action-row">
                 <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving || isShopifyReadOnly}>Save Order Details</button>
-                <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'Load Customer History'}</button>
+                <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'Refresh History'}</button>
+                {customerHistory ? (
+                  <button className="ghost-btn" onClick={() => setHistoryOpen((prev) => !prev)} disabled={historyLoading}>
+                    {historyOpen ? 'Hide History' : 'View History'}
+                  </button>
+                ) : null}
               </div>
 
               <div className="barcode-row">
@@ -3238,6 +3259,29 @@ export default function DashboardPage() {
                     <strong>Previous Products</strong>
                     <span>{customerHistory.previousProducts.join(', ') || 'None'}</span>
                   </div>
+                </section>
+              ) : null}
+
+              {customerHistory && historyOpen ? (
+                <section className="history-grid">
+                  {customerHistory.orders.length ? customerHistory.orders.map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      className="customer-history-row"
+                      onClick={() => openOrderDetails(entry.id)}
+                    >
+                      <div className="customer-history-row-top">
+                        <strong>{entry.orderNumber}</strong>
+                        <span className="status-pill status-confirmed">{formatFulfillmentLabel(entry.fulfillmentStatus || entry.status)}</span>
+                      </div>
+                      <div className="customer-history-row-sub">
+                        <span>{formatShopifyDateTime(entry.createdAt)}</span>
+                        <span>{entry.totalItems} items</span>
+                        <span>Rs {entry.orderValue.toLocaleString('en-IN')}</span>
+                      </div>
+                    </button>
+                  )) : <p className="empty-text">No customer history rows found.</p>}
                 </section>
               ) : null}
 
@@ -3806,7 +3850,7 @@ export default function DashboardPage() {
                   <div className="code-row-copy">
                     <strong>{row.label}</strong>
                     <p>Order {row.orderNumber} • {row.orderStatus}</p>
-                    <p>SKU {row.sku} • Size {row.size} • Qty {row.quantity}</p>
+                    <p>SKU {row.sku} • Size {row.size} • Qty {row.quantity} • {row.inventoryTag}</p>
                     <p>Barcode {row.value}</p>
                   </div>
                 </div>
