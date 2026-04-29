@@ -245,7 +245,7 @@ export default function OrderDetailsPage() {
 
   const customerHistoryKey = useMemo(() => {
     if (!order) return '';
-    return [order.phone || '', order.customerEmail || '', order.customer || '']
+    return [order.customerEmail || '', order.customer || '', order.phone || '']
       .map((entry) => String(entry || '').trim().toLowerCase())
       .filter(Boolean)
       .join(' | ');

@@ -821,12 +821,15 @@ async function fetchPreviewPayloadForCandidate(
   productsFirst: number,
   ordersFirst: number,
   ordersQuery: string,
-  includeCustomerDetails: boolean
+  includeCustomerDetails: boolean,
+  includeProducts: boolean
 ) {
-  const [shopResult, productsResult] = await Promise.all([
-    shopifyGraphQL(candidate, SHOP_QUERY),
-    shopifyGraphQL(candidate, PRODUCTS_QUERY, { first: productsFirst }),
-  ]);
+  const shopPromise = shopifyGraphQL(candidate, SHOP_QUERY);
+  const productsPromise = includeProducts
+    ? shopifyGraphQL(candidate, PRODUCTS_QUERY, { first: productsFirst })
+    : Promise.resolve({ data: { products: { nodes: [], pageInfo: null } } });
+
+  const [shopResult, productsResult] = await Promise.all([shopPromise, productsPromise]);
 
   let ordersData;
   let restricted = false;
@@ -877,6 +880,7 @@ Deno.serve(async (req: Request) => {
   const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
   const forceRefreshToken = parseBoolean(url.searchParams.get('forceRefreshToken'), false);
   const historyMode = parseBoolean(url.searchParams.get('history'), false);
+  const includeProducts = parseBoolean(url.searchParams.get('includeProducts'), true);
   const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40, 100);
   const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5000, 10000);
   const lookbackDays = historyMode
@@ -887,14 +891,16 @@ Deno.serve(async (req: Request) => {
   const includeCustomerDetails = historyMode
     ? true
     : parseBoolean(url.searchParams.get('includeCustomerDetails'), includeCustomerDetailsByDefault);
+  const rawOrderQuery = String(url.searchParams.get('orderQuery') || '').trim();
   const searchToken = historyMode ? '' : normalizeSearchToken(url.searchParams.get('search'));
 
   const lookbackDate = new Date();
   lookbackDate.setDate(lookbackDate.getDate() - lookbackDays);
   const lookbackKey = lookbackDate.toISOString().slice(0, 10);
-  const ordersQuery = searchToken
-    ? `name:#${searchToken}`
-    : (activeOnly ? 'status:open' : `created_at:>=${lookbackKey}`);
+  const ordersQuery = rawOrderQuery
+    || (searchToken
+      ? `name:#${searchToken}`
+      : (activeOnly ? 'status:open' : `created_at:>=${lookbackKey}`));
 
   let credentialCandidates = await resolveShopifyCredentialCandidates();
   if (ensureFreshToken) {
@@ -984,7 +990,7 @@ Deno.serve(async (req: Request) => {
           productsResult,
           ordersResult,
           restricted,
-        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails);
+        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails, includeProducts);
 
         const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
         const orders = allOrders
@@ -1012,6 +1018,7 @@ Deno.serve(async (req: Request) => {
             excludeTerminal,
             activeOnly,
             search: searchToken || null,
+            orderQuery: rawOrderQuery || null,
           },
           restricted,
           includeCustomerDetails,
@@ -1029,12 +1036,12 @@ Deno.serve(async (req: Request) => {
           if (refreshedCandidate) {
             candidate = refreshedCandidate;
             try {
-              const {
-                shopResult,
-                productsResult,
-                ordersResult,
-                restricted,
-              } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails);
+                const {
+                  shopResult,
+                  productsResult,
+                  ordersResult,
+                  restricted,
+                } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails, includeProducts);
 
               const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
               const orders = allOrders
@@ -1063,6 +1070,7 @@ Deno.serve(async (req: Request) => {
                   excludeTerminal,
                   activeOnly,
                   search: searchToken || null,
+                  orderQuery: rawOrderQuery || null,
                 },
                 restricted,
                 includeCustomerDetails,

@@ -1222,7 +1222,7 @@ export default function DashboardPage() {
 
   const loadCustomerHistory = async () => {
     if (!activeOrder) return;
-    const key = activeOrder.phone || activeOrder.customerEmail || activeOrder.customer;
+    const key = activeOrder.customerEmail || activeOrder.customer || activeOrder.phone;
     if (!key) return;
 
     setHistoryLoading(true);

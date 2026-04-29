@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { fetchDirectShopifyPreviewPayload, fetchShopifyPreviewPayload } from '@/lib/server/state';
+import { fetchShopifyPreviewPayload } from '@/lib/server/state';
 
 type CustomerHistoryOrder = {
   id: string;
@@ -89,8 +89,17 @@ const filterCustomerOrders = (ordersRaw: any[], customerKey: string) => {
 const buildShopifyOrderQuery = (customerKey: string) => {
   const emailToken = customerKey.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
   const digitToken = normalizeDigits(customerKey).slice(-10);
+  const nameToken = customerKey
+    .replace(/[^\s,|]+@[^\s,|]+/g, ' ')
+    .replace(/\d+/g, ' ')
+    .split(/[\s|,]+/)
+    .map((entry) => normalizeToken(entry))
+    .filter((entry) => entry.length >= 3)
+    .slice(0, 4)
+    .join(' ');
   if (emailToken) return `email:${emailToken} status:any`;
-  if (digitToken.length >= 8) return `phone:${digitToken} status:any`;
+  if (nameToken) return `customer_name:${nameToken} status:any`;
+  if (digitToken.length >= 8) return 'status:any';
   return 'status:any';
 };
 
@@ -105,31 +114,31 @@ export async function GET(request: Request) {
       return fail('Query parameter q is required.', 400);
     }
 
-    const direct = await fetchDirectShopifyPreviewPayload({
-      orderQuery: buildShopifyOrderQuery(customerKey),
-      maxOrders: 10000,
+    const orderQuery = buildShopifyOrderQuery(customerKey);
+    const preview = await fetchShopifyPreviewPayload({
+      orderQuery,
+      ordersFirst: 250,
       includeProducts: false,
-    }).catch(() => null);
-
-    const preview = direct || await fetchShopifyPreviewPayload({
-      timeoutMs: 12_000,
-      allowSlowFallback: true,
-      history: true,
+      includeCustomerDetails: true,
+      timeoutMs: 10_000,
+      allowSlowFallback: false,
     });
     if (!preview) {
       return fail('Unable to load customer history from Shopify.', 503);
     }
 
     let orders = filterCustomerOrders(Array.isArray(preview.orders) ? preview.orders : [], customerKey);
-    if (direct && orders.length < 25) {
-      const broadDirect = await fetchDirectShopifyPreviewPayload({
-        orderQuery: 'status:any',
-        maxOrders: 10000,
+    if (!orders.length && !/@/.test(customerKey) && normalizeDigits(customerKey).length < 8) {
+      const broadPreview = await fetchShopifyPreviewPayload({
+        ordersFirst: 500,
         includeProducts: false,
+        includeCustomerDetails: true,
+        timeoutMs: 10_000,
+        allowSlowFallback: false,
+        history: true,
       }).catch(() => null);
-      if (broadDirect) {
-        const broadOrders = filterCustomerOrders(Array.isArray(broadDirect.orders) ? broadDirect.orders : [], customerKey);
-        if (broadOrders.length > orders.length) orders = broadOrders;
+      if (broadPreview) {
+        orders = filterCustomerOrders(Array.isArray(broadPreview.orders) ? broadPreview.orders : [], customerKey);
       }
     }
 

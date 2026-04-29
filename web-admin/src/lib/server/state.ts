@@ -1677,7 +1677,16 @@ const normalizePreviewPayloadShape = (payload: any): any | null => {
   return null;
 };
 
-export const fetchShopifyPreviewPayload = async (options?: { search?: string; timeoutMs?: number; allowSlowFallback?: boolean; history?: boolean }): Promise<any | null> => {
+export const fetchShopifyPreviewPayload = async (options?: {
+  search?: string;
+  orderQuery?: string;
+  timeoutMs?: number;
+  allowSlowFallback?: boolean;
+  history?: boolean;
+  ordersFirst?: number;
+  includeProducts?: boolean;
+  includeCustomerDetails?: boolean;
+}): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
   if (!SHOPIFY_PREVIEW_URL) return null;
@@ -1712,6 +1721,12 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
       if (!url.searchParams.get('includeCustomerDetails')) {
         url.searchParams.set('includeCustomerDetails', SHOPIFY_INCLUDE_CUSTOMER_DETAILS ? '1' : '0');
       }
+      if (options?.includeCustomerDetails !== undefined) {
+        url.searchParams.set('includeCustomerDetails', options.includeCustomerDetails ? '1' : '0');
+      }
+      if (options?.includeProducts !== undefined) {
+        url.searchParams.set('includeProducts', options.includeProducts ? '1' : '0');
+      }
       if (!url.searchParams.get('ensureFreshToken')) {
         url.searchParams.set('ensureFreshToken', '1');
       }
@@ -1722,13 +1737,25 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
       if (searchToken && !url.searchParams.get('search')) {
         url.searchParams.set('search', searchToken);
       }
+      const orderQuery = String(options?.orderQuery || '').trim();
+      if (orderQuery) {
+        url.searchParams.set('orderQuery', orderQuery);
+        url.searchParams.set('activeOnly', '0');
+        url.searchParams.delete('search');
+      }
+      if (options?.ordersFirst) {
+        const nextOrdersFirst = Math.max(1, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, Math.floor(Number(options.ordersFirst))));
+        url.searchParams.set('ordersFirst', String(nextOrdersFirst));
+      }
       if (options?.history) {
         url.searchParams.set('history', '1');
         url.searchParams.set('activeOnly', '0');
         url.searchParams.set('includeCustomerDetails', '1');
         url.searchParams.set('ordersFirst', '10000');
         url.searchParams.set('lookbackDays', '3650');
-        url.searchParams.delete('search');
+        if (!orderQuery) {
+          url.searchParams.delete('search');
+        }
       }
       url.searchParams.set('_ts', String(Date.now()));
 
@@ -1774,7 +1801,7 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
 
     if (!response.ok) {
       if (options?.allowSlowFallback) {
-        return await fetchDirectShopifyPreviewPayload({ search: options?.search });
+        return await fetchDirectShopifyPreviewPayload({ search: options?.search, orderQuery: options?.orderQuery, maxOrders: options?.ordersFirst, includeProducts: options?.includeProducts });
       }
       return null;
     }
@@ -1782,12 +1809,12 @@ export const fetchShopifyPreviewPayload = async (options?: { search?: string; ti
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
     if (options?.allowSlowFallback) {
-      return await fetchDirectShopifyPreviewPayload({ search: options?.search });
+      return await fetchDirectShopifyPreviewPayload({ search: options?.search, orderQuery: options?.orderQuery, maxOrders: options?.ordersFirst, includeProducts: options?.includeProducts });
     }
     return null;
   } catch {
     if (options?.allowSlowFallback) {
-      return await fetchDirectShopifyPreviewPayload({ search: options?.search });
+      return await fetchDirectShopifyPreviewPayload({ search: options?.search, orderQuery: options?.orderQuery, maxOrders: options?.ordersFirst, includeProducts: options?.includeProducts });
     }
     return null;
   }
