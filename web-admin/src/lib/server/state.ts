@@ -1684,6 +1684,8 @@ export const fetchShopifyPreviewPayload = async (options?: {
   allowSlowFallback?: boolean;
   history?: boolean;
   ordersFirst?: number;
+  ordersPageSize?: number;
+  lineItemsFirst?: number;
   includeProducts?: boolean;
   includeCustomerDetails?: boolean;
 }): Promise<any | null> => {
@@ -1747,11 +1749,21 @@ export const fetchShopifyPreviewPayload = async (options?: {
         const nextOrdersFirst = Math.max(1, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, Math.floor(Number(options.ordersFirst))));
         url.searchParams.set('ordersFirst', String(nextOrdersFirst));
       }
+      if (options?.ordersPageSize) {
+        const nextOrdersPageSize = Math.max(1, Math.min(100, Math.floor(Number(options.ordersPageSize))));
+        url.searchParams.set('ordersPageSize', String(nextOrdersPageSize));
+      }
+      if (options?.lineItemsFirst) {
+        const nextLineItemsFirst = Math.max(1, Math.min(250, Math.floor(Number(options.lineItemsFirst))));
+        url.searchParams.set('lineItemsFirst', String(nextLineItemsFirst));
+      }
       if (options?.history) {
         url.searchParams.set('history', '1');
         url.searchParams.set('activeOnly', '0');
         url.searchParams.set('includeCustomerDetails', '1');
         url.searchParams.set('ordersFirst', '10000');
+        url.searchParams.set('ordersPageSize', '25');
+        url.searchParams.set('lineItemsFirst', '10');
         url.searchParams.set('lookbackDays', '3650');
         if (!orderQuery) {
           url.searchParams.delete('search');

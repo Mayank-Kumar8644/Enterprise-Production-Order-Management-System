@@ -547,7 +547,7 @@ const PRODUCTS_QUERY = `#graphql
 `;
 
 const ORDERS_QUERY = `#graphql
-  query ShopifyPreviewOrders($first: Int!, $query: String, $after: String) {
+  query ShopifyPreviewOrders($first: Int!, $query: String, $after: String, $lineItemsFirst: Int!) {
     orders(first: $first, query: $query, after: $after, sortKey: PROCESSED_AT, reverse: true) {
       nodes {
         id
@@ -601,7 +601,7 @@ const ORDERS_QUERY = `#graphql
           zip
           country
         }
-        lineItems(first: 250) {
+        lineItems(first: $lineItemsFirst) {
           nodes {
               id
             title
@@ -663,7 +663,7 @@ const ORDERS_QUERY = `#graphql
 `;
 
 const ORDERS_QUERY_RESTRICTED = `#graphql
-  query ShopifyPreviewOrdersRestricted($first: Int!, $query: String, $after: String) {
+  query ShopifyPreviewOrdersRestricted($first: Int!, $query: String, $after: String, $lineItemsFirst: Int!) {
     orders(first: $first, query: $query, after: $after, sortKey: PROCESSED_AT, reverse: true) {
       nodes {
         id
@@ -690,7 +690,7 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
           name
           phone
         }
-        lineItems(first: 250) {
+        lineItems(first: $lineItemsFirst) {
           nodes {
             id
             title
@@ -783,6 +783,8 @@ async function fetchOrdersWithPagination(
   query: string,
   ordersFirst: number,
   ordersQuery: string,
+  ordersPageSize: number,
+  lineItemsFirst: number,
 ) {
   const collectedNodes: any[] = [];
   let hasNextPage = true;
@@ -792,11 +794,12 @@ async function fetchOrdersWithPagination(
   const maxPages = Math.max(20, Math.ceil(ordersFirst / 100) + 10);
 
   while (hasNextPage && collectedNodes.length < ordersFirst && pageCount < maxPages) {
-    const batchSize = Math.min(100, ordersFirst - collectedNodes.length);
+    const batchSize = Math.min(Math.max(1, ordersPageSize), 100, ordersFirst - collectedNodes.length);
     const result = await shopifyGraphQL(candidate, query, {
       first: batchSize,
       query: ordersQuery || null,
       after: afterCursor,
+      lineItemsFirst,
     });
 
     const nodes = result?.data?.orders?.nodes || [];
@@ -822,7 +825,9 @@ async function fetchPreviewPayloadForCandidate(
   ordersFirst: number,
   ordersQuery: string,
   includeCustomerDetails: boolean,
-  includeProducts: boolean
+  includeProducts: boolean,
+  ordersPageSize: number,
+  lineItemsFirst: number,
 ) {
   const shopPromise = shopifyGraphQL(candidate, SHOP_QUERY);
   const productsPromise = includeProducts
@@ -835,7 +840,7 @@ async function fetchPreviewPayloadForCandidate(
   let restricted = false;
   if (includeCustomerDetails) {
     try {
-      ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY, ordersFirst, ordersQuery);
+      ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY, ordersFirst, ordersQuery, ordersPageSize, lineItemsFirst);
     } catch (error) {
       const details = (error as any)?.details || [];
       const accessDenied = Array.isArray(details)
@@ -845,11 +850,11 @@ async function fetchPreviewPayloadForCandidate(
       }
 
       restricted = true;
-      ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY_RESTRICTED, ordersFirst, ordersQuery);
+      ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY_RESTRICTED, ordersFirst, ordersQuery, ordersPageSize, lineItemsFirst);
     }
   } else {
     restricted = true;
-    ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY_RESTRICTED, ordersFirst, ordersQuery);
+    ordersData = await fetchOrdersWithPagination(candidate, ORDERS_QUERY_RESTRICTED, ordersFirst, ordersQuery, ordersPageSize, lineItemsFirst);
   }
 
   const ordersResult = {
@@ -883,6 +888,8 @@ Deno.serve(async (req: Request) => {
   const includeProducts = parseBoolean(url.searchParams.get('includeProducts'), true);
   const productsFirst = parsePreviewLimit(url.searchParams.get('productsFirst'), 40, 100);
   const ordersFirst = parsePreviewLimit(url.searchParams.get('ordersFirst'), 5000, 10000);
+  const ordersPageSize = parsePreviewLimit(url.searchParams.get('ordersPageSize'), historyMode ? 25 : 100, 100);
+  const lineItemsFirst = parsePreviewLimit(url.searchParams.get('lineItemsFirst'), historyMode ? 10 : 250, 250);
   const lookbackDays = historyMode
     ? 3650
     : Math.max(3650, parsePreviewLookbackDays(url.searchParams.get('lookbackDays'), 3650));
@@ -990,7 +997,7 @@ Deno.serve(async (req: Request) => {
           productsResult,
           ordersResult,
           restricted,
-        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails, includeProducts);
+        } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails, includeProducts, ordersPageSize, lineItemsFirst);
 
         const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
         const orders = allOrders
@@ -1041,7 +1048,7 @@ Deno.serve(async (req: Request) => {
                   productsResult,
                   ordersResult,
                   restricted,
-                } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails, includeProducts);
+                } = await fetchPreviewPayloadForCandidate(candidate, productsFirst, ordersFirst, ordersQuery, includeCustomerDetails, includeProducts, ordersPageSize, lineItemsFirst);
 
               const allOrders = (ordersResult.data.orders?.nodes || []).map(mapShopifyOrder);
               const orders = allOrders

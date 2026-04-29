@@ -1,6 +1,5 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { fetchShopifyPreviewPayload } from '@/lib/server/state';
 
 type CustomerHistoryOrder = {
   id: string;
@@ -103,6 +102,65 @@ const buildShopifyOrderQuery = (customerKey: string) => {
   return 'status:any';
 };
 
+const fetchCustomerHistoryPreview = async (orderQuery: string, options?: { broad?: boolean }) => {
+  const runtimeSupabaseUrl = String(
+    process.env.SHOPIFY_PREVIEW_URL
+    || process.env.SUPABASE_URL
+    || process.env.NEXT_PUBLIC_SUPABASE_URL
+    || process.env.EXPO_PUBLIC_SUPABASE_URL
+    || ''
+  ).trim();
+  const previewUrl = runtimeSupabaseUrl.includes('/functions/v1/')
+    ? runtimeSupabaseUrl
+    : runtimeSupabaseUrl
+      ? `${runtimeSupabaseUrl.replace(/\/+$/, '')}/functions/v1/shopify-preview`
+      : '';
+  if (!previewUrl) {
+    throw new Error('Shopify preview URL is not configured.');
+  }
+
+  const url = new URL(previewUrl);
+  url.searchParams.set('includeProducts', '0');
+  url.searchParams.set('includeCustomerDetails', '1');
+  url.searchParams.set('activeOnly', '0');
+  url.searchParams.set('ensureFreshToken', '1');
+  url.searchParams.set('ordersFirst', options?.broad ? '500' : '250');
+  url.searchParams.set('ordersPageSize', '25');
+  url.searchParams.set('lineItemsFirst', '10');
+  if (orderQuery) {
+    url.searchParams.set('orderQuery', orderQuery);
+  } else {
+    url.searchParams.set('history', '1');
+  }
+  url.searchParams.set('_ts', String(Date.now()));
+
+  const authToken = String(
+    process.env.SUPABASE_SERVICE_ROLE_KEY
+    || process.env.SUPABASE_ANON_KEY
+    || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+    || process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY
+    || ''
+  ).trim();
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+  if (authToken) {
+    headers.apikey = authToken;
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+
+  const response = await fetch(url.toString(), {
+    method: 'GET',
+    headers,
+    cache: 'no-store',
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.ok === false) {
+    throw new Error(String(payload?.message || `Customer history preview failed (${response.status}).`));
+  }
+  return payload;
+};
+
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
   if (!auth.ok) return auth.response;
@@ -115,28 +173,14 @@ export async function GET(request: Request) {
     }
 
     const orderQuery = buildShopifyOrderQuery(customerKey);
-    const preview = await fetchShopifyPreviewPayload({
-      orderQuery,
-      ordersFirst: 250,
-      includeProducts: false,
-      includeCustomerDetails: true,
-      timeoutMs: 10_000,
-      allowSlowFallback: false,
-    });
+    const preview = await fetchCustomerHistoryPreview(orderQuery);
     if (!preview) {
       return fail('Unable to load customer history from Shopify.', 503);
     }
 
     let orders = filterCustomerOrders(Array.isArray(preview.orders) ? preview.orders : [], customerKey);
     if (!orders.length && !/@/.test(customerKey) && normalizeDigits(customerKey).length < 8) {
-      const broadPreview = await fetchShopifyPreviewPayload({
-        ordersFirst: 500,
-        includeProducts: false,
-        includeCustomerDetails: true,
-        timeoutMs: 10_000,
-        allowSlowFallback: false,
-        history: true,
-      }).catch(() => null);
+      const broadPreview = await fetchCustomerHistoryPreview('', { broad: true }).catch(() => null);
       if (broadPreview) {
         orders = filterCustomerOrders(Array.isArray(broadPreview.orders) ? broadPreview.orders : [], customerKey);
       }
