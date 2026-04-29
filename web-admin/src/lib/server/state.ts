@@ -1427,7 +1427,7 @@ const forceRefreshPreviewToken = async () => {
   }
 };
 
-const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): Promise<any | null> => {
+export const fetchDirectShopifyPreviewPayload = async (options?: { search?: string; orderQuery?: string; maxOrders?: number; includeProducts?: boolean }): Promise<any | null> => {
   const credentials = await resolveDirectShopifyCredentials();
   if (!credentials) return null;
 
@@ -1476,15 +1476,15 @@ const fetchDirectShopifyPreviewPayload = async (options?: { search?: string }): 
   };
 
   const searchToken = normalizeSearchToken(String(options?.search || '').trim() || null);
-  const activeOnly = !searchToken;
-  const ordersQuery = searchToken ? `name:#${searchToken}` : 'status:open';
-  const requestedOrders = searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST);
+  const ordersQuery = String(options?.orderQuery || '').trim() || (searchToken ? `name:#${searchToken}` : 'status:open');
+  const activeOnly = ordersQuery.trim().toLowerCase() === 'status:open';
+  const requestedOrders = Math.max(1, Math.min(10000, Math.floor(Number(options?.maxOrders || (searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST))))));
   const requestedProducts = Math.max(250, SHOPIFY_PREVIEW_PRODUCTS_FIRST);
 
   const shopData = await runQuery(credentials, SHOPIFY_DIRECT_SHOP_QUERY);
 
   const productNodes: any[] = [];
-  let productsHasNext = true;
+  let productsHasNext = options?.includeProducts !== false;
   let productsCursor: string | null = null;
   let productPage = 0;
   const productMaxPages = Math.max(20, Math.ceil(Math.max(requestedProducts, 2500) / 250) + 10);

@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { fetchShopifyPreviewPayload } from '@/lib/server/state';
+import { fetchDirectShopifyPreviewPayload, fetchShopifyPreviewPayload } from '@/lib/server/state';
 
 type CustomerHistoryOrder = {
   id: string;
@@ -91,6 +91,43 @@ const buildHistoryOrder = (order: any, orderIndex: number): CustomerHistoryOrder
   };
 };
 
+const filterCustomerOrders = (ordersRaw: any[], customerKey: string) => {
+  const tokens = customerKey
+    .split(/[\s|,]+/)
+    .map((entry) => normalizeToken(entry))
+    .filter((entry) => entry.length >= 3);
+  const digitToken = normalizeDigits(customerKey);
+  const emailToken = customerKey.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
+
+  return ordersRaw
+    .filter((order: any) => {
+      const haystackParts = [
+        order?.customer?.displayName,
+        order?.customer?.name,
+        order?.customer?.email,
+        order?.email,
+        order?.customer?.phone,
+        order?.shippingAddress?.phone,
+        order?.shippingAddress?.name,
+        order?.phone,
+      ];
+      const haystack = haystackParts.join(' ').toLowerCase();
+      const haystackDigits = normalizeDigits(haystackParts.join(' '));
+      if (emailToken && haystack.includes(emailToken)) return true;
+      if (digitToken.length >= 8 && haystackDigits.includes(digitToken.slice(-10))) return true;
+      return tokens.length ? tokens.every((token) => haystack.includes(token)) || tokens.some((token) => token.length >= 6 && haystack.includes(token)) : false;
+    })
+    .sort((a: any, b: any) => Date.parse(String(b?.createdAt || '')) - Date.parse(String(a?.createdAt || '')));
+};
+
+const buildShopifyOrderQuery = (customerKey: string) => {
+  const emailToken = customerKey.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
+  const digitToken = normalizeDigits(customerKey).slice(-10);
+  if (emailToken) return `email:${emailToken} status:any`;
+  if (digitToken.length >= 8) return `phone:${digitToken} status:any`;
+  return 'status:any';
+};
+
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
   if (!auth.ok) return auth.response;
@@ -102,7 +139,13 @@ export async function GET(request: Request) {
       return fail('Query parameter q is required.', 400);
     }
 
-    const preview = await fetchShopifyPreviewPayload({
+    const direct = await fetchDirectShopifyPreviewPayload({
+      orderQuery: buildShopifyOrderQuery(customerKey),
+      maxOrders: 10000,
+      includeProducts: false,
+    }).catch(() => null);
+
+    const preview = direct || await fetchShopifyPreviewPayload({
       timeoutMs: 12_000,
       allowSlowFallback: true,
       history: true,
@@ -111,31 +154,18 @@ export async function GET(request: Request) {
       return fail('Unable to load customer history from Shopify.', 503);
     }
 
-    const tokens = customerKey
-      .split(/[\s|,]+/)
-      .map((entry) => normalizeToken(entry))
-      .filter((entry) => entry.length >= 3);
-    const digitToken = normalizeDigits(customerKey);
-    const emailToken = customerKey.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
-    const orders = (Array.isArray(preview.orders) ? preview.orders : [])
-      .filter((order: any) => {
-        const haystackParts = [
-          order?.customer?.displayName,
-          order?.customer?.name,
-          order?.customer?.email,
-          order?.email,
-          order?.customer?.phone,
-          order?.shippingAddress?.phone,
-          order?.shippingAddress?.name,
-          order?.phone,
-        ];
-        const haystack = haystackParts.join(' ').toLowerCase();
-        const haystackDigits = normalizeDigits(haystackParts.join(' '));
-        if (emailToken && haystack.includes(emailToken)) return true;
-        if (digitToken.length >= 8 && haystackDigits.includes(digitToken.slice(-10))) return true;
-        return tokens.length ? tokens.every((token) => haystack.includes(token)) || tokens.some((token) => token.length >= 6 && haystack.includes(token)) : false;
-      })
-      .sort((a: any, b: any) => Date.parse(String(b?.createdAt || '')) - Date.parse(String(a?.createdAt || '')));
+    let orders = filterCustomerOrders(Array.isArray(preview.orders) ? preview.orders : [], customerKey);
+    if (direct && orders.length < 25) {
+      const broadDirect = await fetchDirectShopifyPreviewPayload({
+        orderQuery: 'status:any',
+        maxOrders: 10000,
+        includeProducts: false,
+      }).catch(() => null);
+      if (broadDirect) {
+        const broadOrders = filterCustomerOrders(Array.isArray(broadDirect.orders) ? broadDirect.orders : [], customerKey);
+        if (broadOrders.length > orders.length) orders = broadOrders;
+      }
+    }
 
     const historyOrders: CustomerHistoryOrder[] = orders.map((order: any, index: number) => buildHistoryOrder(order, index));
     return ok({
