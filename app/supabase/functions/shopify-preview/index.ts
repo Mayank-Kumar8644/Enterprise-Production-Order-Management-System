@@ -751,6 +751,139 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
   }
 `;
 
+const BULK_OPERATION_RUN_QUERY = `#graphql
+  mutation ShopifyPreviewBulkRun($query: String!) {
+    bulkOperationRunQuery(query: $query) {
+      bulkOperation {
+        id
+        status
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+const CURRENT_BULK_OPERATION_QUERY = `#graphql
+  query ShopifyPreviewCurrentBulkOperation {
+    currentBulkOperation {
+      id
+      status
+      errorCode
+      createdAt
+      completedAt
+      objectCount
+      fileSize
+      url
+      partialDataUrl
+    }
+  }
+`;
+
+function bulkOrdersQuery(ordersQuery: string) {
+  const safeQuery = JSON.stringify(ordersQuery || 'status:any');
+  return `{
+    orders(query: ${safeQuery}) {
+      edges {
+        node {
+          id
+          name
+          email
+          phone
+          note
+          displayFinancialStatus
+          displayFulfillmentStatus
+          cancelledAt
+          createdAt
+          updatedAt
+          totalPriceSet {
+            shopMoney {
+              amount
+              currencyCode
+            }
+          }
+          customer {
+            displayName
+            firstName
+            lastName
+            email
+            phone
+          }
+          shippingAddress {
+            name
+            phone
+            address1
+            address2
+            city
+            province
+            zip
+            country
+          }
+          billingAddress {
+            name
+            phone
+            address1
+            address2
+            city
+            province
+            zip
+            country
+          }
+          lineItems {
+            edges {
+              node {
+                id
+                title
+                quantity
+                sku
+                variantTitle
+                originalUnitPriceSet {
+                  shopMoney {
+                    amount
+                    currencyCode
+                  }
+                }
+                discountedUnitPriceSet {
+                  shopMoney {
+                    amount
+                    currencyCode
+                  }
+                }
+                discountedTotalSet {
+                  shopMoney {
+                    amount
+                    currencyCode
+                  }
+                }
+                customAttributes {
+                  key
+                  value
+                }
+                variant {
+                  id
+                  image {
+                    url
+                    altText
+                  }
+                  product {
+                    id
+                    featuredImage {
+                      url
+                      altText
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }`;
+}
+
 async function shopifyGraphQL(credentials: ResolvedShopifyCredentials, query: string, variables: Record<string, unknown> = {}) {
   if (!credentials.shopDomain || !credentials.accessToken) {
     const error = new Error('Missing Shopify configuration. Set SHOPIFY_SHOP_DOMAIN and SHOPIFY_ADMIN_ACCESS_TOKEN.');
@@ -882,6 +1015,7 @@ Deno.serve(async (req: Request) => {
 
   const url = new URL(req.url);
   const checkMode = parseBoolean(url.searchParams.get('check'), false);
+  const bulkMode = String(url.searchParams.get('bulk') || '').trim().toLowerCase();
   const ensureFreshToken = parseBoolean(url.searchParams.get('ensureFreshToken'), true);
   const forceRefreshToken = parseBoolean(url.searchParams.get('forceRefreshToken'), false);
   const historyMode = parseBoolean(url.searchParams.get('history'), false);
@@ -984,6 +1118,52 @@ Deno.serve(async (req: Request) => {
       ],
       note: 'Store credentials in Supabase table for shared app/web behavior, or provide env fallback.',
     }, 400);
+  }
+
+  if (bulkMode === 'start' || bulkMode === 'status') {
+    try {
+      const candidate = credentials;
+      if (bulkMode === 'status') {
+        const result = await shopifyGraphQL(candidate, CURRENT_BULK_OPERATION_QUERY);
+        return jsonResponse({
+          ok: true,
+          source: 'shopify-admin-graphql-bulk',
+          bulkOperation: result?.data?.currentBulkOperation || null,
+          checkedAt: new Date().toISOString(),
+        });
+      }
+
+      const result = await shopifyGraphQL(candidate, BULK_OPERATION_RUN_QUERY, {
+        query: bulkOrdersQuery(ordersQuery),
+      });
+      const payload = result?.data?.bulkOperationRunQuery || {};
+      const userErrors = payload?.userErrors || [];
+      if (Array.isArray(userErrors) && userErrors.length) {
+        return jsonResponse({
+          ok: false,
+          source: 'shopify-admin-graphql-bulk',
+          message: 'Shopify rejected the bulk operation.',
+          userErrors,
+        }, 409);
+      }
+
+      return jsonResponse({
+        ok: true,
+        source: 'shopify-admin-graphql-bulk',
+        bulkOperation: payload?.bulkOperation || null,
+        filters: {
+          orderQuery: ordersQuery,
+        },
+        startedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      return jsonResponse({
+        ok: false,
+        message: (error as Error).message,
+        code: (error as any).code || null,
+        details: (error as any).details || null,
+      }, (error as any).status || 502);
+    }
   }
 
   try {
