@@ -149,7 +149,7 @@ const runWorker = async (id: number, queue: MonthWindow[], checkpoint: Checkpoin
 const run = async () => {
   const start = new Date(process.argv[2] || '2016-01-01T00:00:00.000Z');
   const end = new Date(process.argv[3] || '2020-01-01T00:00:00.000Z');
-  const concurrency = Math.max(1, Math.min(24, Number.parseInt(process.argv[4] || String(DEFAULT_CONCURRENCY), 10) || DEFAULT_CONCURRENCY));
+  const concurrency = Math.max(1, Math.min(40, Number.parseInt(process.argv[4] || String(DEFAULT_CONCURRENCY), 10) || DEFAULT_CONCURRENCY));
 
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end) {
     throw new Error('Usage: tsx scripts/backfill-normalized-history-parallel.ts [start-iso-date] [end-iso-date] [concurrency]');
