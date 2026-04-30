@@ -63,7 +63,8 @@ const fetchRange = async (from: Date, to: Date, depth = 0, attempt = 0): Promise
   }
 
   const count = Array.isArray(payload.orders) ? payload.orders.length : 0;
-  if (count >= ORDER_LIMIT && rangeMs > DENSE_RANGE_SPLIT_MS) {
+  const hasMorePages = !!payload?.pageInfo?.orders?.hasNextPage;
+  if ((hasMorePages || count >= ORDER_LIMIT) && rangeMs > MIN_SPLIT_RANGE_MS) {
     return splitRange(from, to, depth);
   }
 
