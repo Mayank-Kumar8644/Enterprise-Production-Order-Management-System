@@ -55,6 +55,10 @@ const fetchRange = async (from: Date, to: Date, depth = 0, attempt = 0): Promise
   }
 
   if (!payload || payload.ok === false) {
+    if (attempt < MAX_ATTEMPTS) {
+      await sleep(2000 * (attempt + 1));
+      return fetchRange(from, to, depth, attempt + 1);
+    }
     if (rangeMs > MIN_SPLIT_RANGE_MS) {
       return splitRange(from, to, depth);
     }
