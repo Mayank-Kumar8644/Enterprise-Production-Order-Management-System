@@ -1,0 +1,664 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
+import type { AppState, Order, ReadyInventory, User } from './domain';
+import { createTeamUser, removeTeamUser, updateTeamUser } from './operations';
+
+const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
+const supabase: SupabaseClient | null = SUPABASE_URL && supabaseKey
+  ? createClient(SUPABASE_URL, supabaseKey, { auth: { persistSession: false } })
+  : null;
+
+const STANDARD_SIZES = ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '6XL', '7XL'];
+const FREE_SIZE_TOKENS = ['NA', 'N/A', 'FREE', 'FREE SIZE', 'FREESIZE', 'ONE SIZE'];
+
+export const hasNormalizedDb = () => !!supabase;
+
+const chunk = <T,>(rows: T[], size = 500) => {
+  const chunks: T[][] = [];
+  for (let index = 0; index < rows.length; index += size) chunks.push(rows.slice(index, index + size));
+  return chunks;
+};
+
+const digits = (value: unknown) => String(value || '').replace(/\D/g, '');
+
+const normalizeText = (value: unknown) => String(value || '').trim();
+
+const normalizeEmail = (value: unknown) => normalizeText(value).toLowerCase();
+
+export const extractCatalogCode = (value: unknown) => {
+  const token = normalizeText(value);
+  const matches = token.match(/\b[A-Z]{1,4}\d{1,3}[A-Z]\d{2,5}[A-Z]?\b/gi);
+  return matches?.length ? String(matches[matches.length - 1]).toUpperCase() : '';
+};
+
+export const productionCodesForCatalogCode = (value: unknown) => {
+  const code = extractCatalogCode(value) || normalizeText(value).toUpperCase();
+  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D?$/);
+  if (!match) return code ? [code] : [];
+  const body = match[1];
+  const kk = `KK${body}`;
+  if (code === kk) return [kk];
+  return [`${code} - ${kk}`, `${code} - KP${body}`];
+};
+
+export const productCodeForInventory = (row: Pick<ReadyInventory, 'sku' | 'productTitle'>) => {
+  return extractCatalogCode(row.sku) || extractCatalogCode(row.productTitle) || normalizeText(row.sku).toUpperCase();
+};
+
+const normalizeSize = (value: unknown) => {
+  const raw = normalizeText(value).toUpperCase();
+  const compact = raw.replace(/[^A-Z0-9]+/g, '');
+  if (FREE_SIZE_TOKENS.includes(raw) || FREE_SIZE_TOKENS.includes(compact)) return 'NA';
+  return STANDARD_SIZES.includes(compact) ? compact : (raw || 'NA');
+};
+
+const orderCustomerId = (order: Pick<Order, 'customerEmail' | 'phone' | 'customer'>) => {
+  const email = normalizeEmail(order.customerEmail);
+  if (email) return `email:${email}`;
+  const phone = digits(order.phone).slice(-10);
+  if (phone) return `phone:${phone}`;
+  return `name:${normalizeText(order.customer).toLowerCase().replace(/\s+/g, '-') || 'unknown'}`;
+};
+
+const previewCustomerId = (order: any) => {
+  const email = normalizeEmail(order?.customer?.email || order?.email);
+  if (email) return `email:${email}`;
+  const phone = digits(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone).slice(-10);
+  if (phone) return `phone:${phone}`;
+  const name = normalizeText(order?.customer?.displayName || order?.customer?.name || order?.shippingAddress?.name || order?.billingAddress?.name);
+  return `name:${name.toLowerCase().replace(/\s+/g, '-') || 'unknown'}`;
+};
+
+const normalizeShopifyOrderId = (value: unknown, fallback: string) => {
+  const raw = normalizeText(value).replace(/^gid:\/\/shopify\/Order\//, '');
+  return raw ? `O-${raw}` : fallback;
+};
+
+const previewOrderStatus = (order: any) => {
+  const fulfillment = normalizeText(order?.displayFulfillmentStatus || order?.fulfillmentStatus).toLowerCase();
+  if (order?.cancelledAt) return 'cancelled';
+  if (fulfillment === 'fulfilled') return 'delivered';
+  if (fulfillment === 'unfulfilled') return 'pendingConfirmation';
+  return fulfillment || 'pendingConfirmation';
+};
+
+const previewPaymentType = (order: any) => {
+  const financial = normalizeText(order?.financialStatus || order?.displayFinancialStatus).toLowerCase();
+  const gateway = normalizeText(order?.paymentGatewayNames?.join?.(' ') || order?.gateway).toLowerCase();
+  return financial.includes('pending') || gateway.includes('cod') ? 'cod' : 'prepaid';
+};
+
+const previewMoney = (...values: unknown[]) => {
+  for (const value of values) {
+    const parsed = Number(String(value ?? '').replace(/[^0-9.-]+/g, ''));
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+};
+
+const orderStatusForCounts = (order: Order) => {
+  const status = normalizeText(order.status).toLowerCase();
+  const fulfillment = normalizeText(order.fulfillmentStatus).toLowerCase();
+  if (status === 'cancelled' || order.cancelledAt) return 'cancelled';
+  if (status === 'delivered' || fulfillment === 'fulfilled') return 'delivered';
+  return status || 'unknown';
+};
+
+const okTableMissing = (error: any) => {
+  const message = String(error?.message || '');
+  return error?.code === '42P01' || /does not exist|schema cache/i.test(message);
+};
+
+const safeUpsert = async (table: string, rows: Record<string, any>[], onConflict: string) => {
+  if (!supabase || rows.length === 0) return true;
+  for (const part of chunk(rows)) {
+    const { error } = await supabase.from(table).upsert(part, { onConflict });
+    if (error) {
+      if (okTableMissing(error)) return false;
+      throw new Error(`${table} upsert failed: ${error.message}`);
+    }
+  }
+  return true;
+};
+
+const safeInsertIgnore = async (table: string, rows: Record<string, any>[]) => {
+  if (!supabase || rows.length === 0) return true;
+  for (const row of rows) {
+    const { error } = await supabase.from(table).insert(row);
+    if (error) {
+      if (okTableMissing(error)) return false;
+      if (error.code !== '23505') throw new Error(`${table} insert failed: ${error.message}`);
+    }
+  }
+  return true;
+};
+
+export async function syncNormalizedState(state: AppState) {
+  if (!supabase) return false;
+  const now = new Date().toISOString();
+  const customers = new Map<string, any>();
+
+  for (const order of state.orders) {
+    const id = orderCustomerId(order);
+    const existing = customers.get(id) || {
+      id,
+      name: normalizeText(order.customer),
+      email: normalizeEmail(order.customerEmail) || null,
+      phone: normalizeText(order.phone) || null,
+      phone_digits: digits(order.phone).slice(-10) || null,
+      total_orders: 0,
+      delivered_orders: 0,
+      cancelled_orders: 0,
+      rto_orders: 0,
+      total_spent: 0,
+      last_order_at: null,
+      updated_at: now,
+    };
+    const createdAt = normalizeText(order.createdAt);
+    existing.total_orders += 1;
+    existing.total_spent += Number(order.orderValue || 0);
+    if (!existing.last_order_at || Date.parse(createdAt) > Date.parse(existing.last_order_at)) existing.last_order_at = createdAt || null;
+    const countStatus = orderStatusForCounts(order);
+    if (countStatus === 'delivered') existing.delivered_orders += 1;
+    if (countStatus === 'cancelled') {
+      existing.cancelled_orders += 1;
+      existing.rto_orders += 1;
+    }
+    customers.set(id, existing);
+  }
+
+  const orders = state.orders.map((order) => ({
+    id: order.id,
+    shopify_order_id: normalizeText(order.shopifyOrderId) || null,
+    order_number: order.orderNumber,
+    customer_id: orderCustomerId(order),
+    customer_name: normalizeText(order.customer),
+    customer_email: normalizeEmail(order.customerEmail) || null,
+    customer_phone: normalizeText(order.phone) || null,
+    customer_phone_digits: digits(order.phone).slice(-10) || null,
+    status: order.status,
+    fulfillment_status: normalizeText(order.fulfillmentStatus) || null,
+    payment_type: order.paymentType,
+    financial_status: normalizeText(order.financialStatus) || null,
+    order_value: Number(order.orderValue || 0),
+    total_items: Math.max(0, Number(order.totalItems || 0)),
+    order_notes: normalizeText(order.orderNotes || order.customerNote) || null,
+    address: normalizeText(order.address) || null,
+    pincode: normalizeText(order.pincode) || null,
+    shipping_method: normalizeText(order.shippingMethod) || null,
+    awb_number: normalizeText(order.awbNumber) || null,
+    created_at: normalizeText(order.createdAt) || now,
+    updated_at: normalizeText(order.updatedAt) || now,
+    due_date: normalizeText(order.dueDate).slice(0, 10) || null,
+    raw: order,
+  }));
+
+  const items = state.items.map((item) => {
+    const productCode = extractCatalogCode(item.sku) || extractCatalogCode(item.productName);
+    return {
+      id: item.id,
+      order_id: item.orderId,
+      order_number: item.orderNumber,
+      product_name: normalizeText(item.productName),
+      product_code: productCode || null,
+      production_codes: productionCodesForCatalogCode(productCode),
+      sku: normalizeText(item.sku) || null,
+      size: normalizeSize(item.size),
+      quantity: Math.max(1, Number(item.quantity || 1)),
+      unit_price: Number(item.unitPrice || 0),
+      line_price: Number(item.linePrice || 0),
+      image_url: normalizeText(item.productImage) || null,
+      variant_id: normalizeText(item.variantId) || null,
+      barcode: normalizeText(item.barcode) || null,
+      workflow_status: item.currentStage || item.workflowStatus || 'pendingConfirmation',
+      inventory_status: item.inventoryStatus || null,
+      inventory_used: typeof item.inventoryUsed === 'boolean' ? item.inventoryUsed : null,
+      inventory_quantity_used: Math.max(0, Number(item.inventoryQuantityUsed || 0)),
+      item_notes: normalizeText(item.itemNotes || item.customerNote) || null,
+      created_at: normalizeText(item.createdAt) || now,
+      due_date: normalizeText(item.dueDate).slice(0, 10) || null,
+      raw: item,
+    };
+  });
+
+  const inventoryByProduct = new Map<string, ReadyInventory[]>();
+  for (const row of state.inventory) {
+    const productCode = productCodeForInventory(row);
+    if (!productCode) continue;
+    const bucket = inventoryByProduct.get(productCode) || [];
+    bucket.push(row);
+    inventoryByProduct.set(productCode, bucket);
+  }
+
+  const products: Record<string, any>[] = [];
+  const variants: Record<string, any>[] = [];
+  for (const [productCode, rows] of inventoryByProduct.entries()) {
+    const seed = rows[0];
+    const hasSize = rows.some((row) => STANDARD_SIZES.includes(normalizeSize(row.size)));
+    const isSized = hasSize && !/saree|dupatta|dupatta|fabric/i.test(`${seed.productTitle || ''} ${seed.productType || ''}`);
+    const sizeList = isSized ? STANDARD_SIZES : ['NA'];
+    const qtyBySize = new Map(rows.map((row) => [normalizeSize(row.size), row]));
+    const total = sizeList.reduce((sum, size) => sum + Math.max(0, Number(qtyBySize.get(size)?.quantity || 0)), 0);
+    const productId = normalizeText(seed.productId) || productCode;
+    products.push({
+      id: productId,
+      product_code: productCode,
+      title: normalizeText(seed.productTitle) || productCode,
+      handle: normalizeText(seed.productHandle) || null,
+      image_url: normalizeText(seed.imageUrl) || null,
+      online_store_url: normalizeText(seed.onlineStoreUrl) || null,
+      product_type: normalizeText(seed.productType) || null,
+      vendor: normalizeText(seed.productVendor) || null,
+      total_quantity: total,
+      is_sized: isSized,
+      updated_at: now,
+    });
+    for (const size of sizeList) {
+      const existing = qtyBySize.get(size);
+      variants.push({
+        id: `${productId}-${size}`,
+        product_id: productId,
+        product_code: productCode,
+        size,
+        quantity: Math.max(0, Number(existing?.quantity || 0)),
+        source: normalizeText(existing?.source) || 'manual',
+        is_manual_quantity: !!existing?.isManualQuantity,
+        updated_at: now,
+      });
+    }
+  }
+
+  const users = state.users.map((user) => ({
+    id: Number(user.id),
+    name: normalizeText(user.name),
+    role: user.role,
+    phone: normalizeText(user.phone) || null,
+    email: normalizeEmail(user.email) || null,
+    employee_id: normalizeText(user.employeeId) || null,
+    is_active: user.isActive !== false,
+    updated_at: now,
+  }));
+
+  const comments = state.orders.flatMap((order) => (order.timelineComments || []).map((comment) => ({
+    id: comment.id,
+    order_id: order.id,
+    author_id: normalizeText(comment.authorId) || null,
+    author_name: normalizeText(comment.authorName),
+    author_role: normalizeText(comment.authorRole) || null,
+    message: normalizeText(comment.message),
+    created_at: normalizeText(comment.createdAt) || now,
+  }))).filter((comment) => comment.message);
+
+  const syncedCustomers = await safeInsertIgnore('indubindu_customers', Array.from(customers.values()));
+  if (!syncedCustomers) return false;
+  await safeUpsert('indubindu_orders', orders, 'id');
+  await safeUpsert('indubindu_order_items', items, 'id');
+  await safeUpsert('indubindu_inventory_products', products, 'id');
+  await safeUpsert('indubindu_inventory_variants', variants, 'id');
+  await safeUpsert('indubindu_team_users', users, 'id');
+  await safeUpsert('indubindu_timeline_comments', comments, 'id');
+  return true;
+}
+
+export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any) {
+  if (!supabase) return false;
+  const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
+  if (!ordersRaw.length) return true;
+  const now = new Date().toISOString();
+  const customers = new Map<string, any>();
+  const orders: Record<string, any>[] = [];
+  const items: Record<string, any>[] = [];
+
+  ordersRaw.forEach((order: any, orderIndex: number) => {
+    const rawId = normalizeText(order?.id).replace(/^gid:\/\/shopify\/Order\//, '');
+    const orderId = normalizeShopifyOrderId(order?.id, `O-shopify-history-${orderIndex + 1}`);
+    const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
+    const customerName = normalizeText(
+      order?.customer?.displayName
+      || order?.customer?.name
+      || order?.shippingAddress?.name
+      || order?.billingAddress?.name
+    );
+    const customerEmail = normalizeEmail(order?.customer?.email || order?.email) || null;
+    const customerPhone = normalizeText(order?.customer?.phone || order?.shippingAddress?.phone || order?.phone) || null;
+    const customerPhoneDigits = digits(customerPhone).slice(-10) || null;
+    const customerId = previewCustomerId(order);
+    const createdAt = normalizeText(order?.createdAt) || now;
+    const status = previewOrderStatus(order);
+    const totalItems = lineItems.reduce((sum: number, item: any) => sum + Math.max(1, Number(item?.quantity || 1)), 0);
+    const orderValue = previewMoney(
+      order?.currentTotalPriceSet?.shopMoney?.amount,
+      order?.totalPriceSet?.shopMoney?.amount,
+      order?.totalPrice,
+      lineItems.reduce((sum: number, item: any) => {
+        const qty = Math.max(1, Number(item?.quantity || 1));
+        return sum + previewMoney(item?.currentTotalPrice, item?.priceSet?.shopMoney?.amount, item?.variant?.price) * qty;
+      }, 0)
+    );
+
+    const customer = customers.get(customerId) || {
+      id: customerId,
+      name: customerName,
+      email: customerEmail,
+      phone: customerPhone,
+      phone_digits: customerPhoneDigits,
+      total_orders: 0,
+      delivered_orders: 0,
+      cancelled_orders: 0,
+      rto_orders: 0,
+      total_spent: 0,
+      last_order_at: null,
+      updated_at: now,
+    };
+    customer.total_orders += 1;
+    customer.total_spent += orderValue;
+    if (!customer.last_order_at || Date.parse(createdAt) > Date.parse(customer.last_order_at)) customer.last_order_at = createdAt;
+    if (status === 'delivered') customer.delivered_orders += 1;
+    if (status === 'cancelled') {
+      customer.cancelled_orders += 1;
+      customer.rto_orders += 1;
+    }
+    customers.set(customerId, customer);
+
+    orders.push({
+      id: orderId,
+      shopify_order_id: rawId || null,
+      order_number: normalizeText(order?.name) || `#${rawId || orderIndex + 1}`,
+      customer_id: customerId,
+      customer_name: customerName,
+      customer_email: customerEmail,
+      customer_phone: customerPhone,
+      customer_phone_digits: customerPhoneDigits,
+      status,
+      fulfillment_status: normalizeText(order?.displayFulfillmentStatus || order?.fulfillmentStatus) || null,
+      payment_type: previewPaymentType(order),
+      financial_status: normalizeText(order?.financialStatus || order?.displayFinancialStatus) || null,
+      order_value: orderValue,
+      total_items: totalItems,
+      order_notes: normalizeText(order?.note) || null,
+      address: normalizeText([
+        order?.shippingAddress?.address1,
+        order?.shippingAddress?.address2,
+        order?.shippingAddress?.city,
+        order?.shippingAddress?.province,
+        order?.shippingAddress?.zip,
+        order?.shippingAddress?.country,
+      ].filter(Boolean).join(', ')) || null,
+      pincode: normalizeText(order?.shippingAddress?.zip) || null,
+      shipping_method: normalizeText(order?.shippingLine?.title || order?.shippingLines?.[0]?.title) || 'Shopify',
+      awb_number: null,
+      created_at: createdAt,
+      updated_at: now,
+      due_date: createdAt.slice(0, 10) || null,
+      raw: order,
+    });
+
+    lineItems.forEach((lineItem: any, lineIndex: number) => {
+      const quantity = Math.max(1, Number(lineItem?.quantity || 1));
+      const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
+      for (let qtyIndex = 0; qtyIndex < quantity; qtyIndex += 1) {
+        const itemId = normalizeText(lineItem?.id).replace(/^gid:\/\/shopify\/LineItem\//, '') || `${orderId}-${lineIndex + 1}`;
+        items.push({
+          id: `${orderId}-${itemId}-${qtyIndex + 1}`,
+          order_id: orderId,
+          order_number: normalizeText(order?.name) || `#${rawId || orderIndex + 1}`,
+          product_name: normalizeText(lineItem?.title) || 'Shopify Item',
+          product_code: productCode || null,
+          production_codes: productionCodesForCatalogCode(productCode),
+          sku: normalizeText(lineItem?.sku) || null,
+          size: normalizeSize(lineItem?.variantTitle || lineItem?.variant?.title),
+          quantity: 1,
+          unit_price: previewMoney(lineItem?.variant?.price, lineItem?.priceSet?.shopMoney?.amount),
+          line_price: previewMoney(lineItem?.currentTotalPrice, lineItem?.priceSet?.shopMoney?.amount, lineItem?.variant?.price),
+          image_url: normalizeText(lineItem?.imageUrl) || null,
+          variant_id: normalizeText(lineItem?.variantId).replace(/^gid:\/\/shopify\/ProductVariant\//, '') || null,
+          barcode: `${orderId}-${itemId}-${qtyIndex + 1}`,
+          workflow_status: status,
+          inventory_status: null,
+          inventory_used: null,
+          inventory_quantity_used: 0,
+          item_notes: null,
+          created_at: createdAt,
+          due_date: createdAt.slice(0, 10) || null,
+          raw: lineItem,
+        });
+      }
+    });
+  });
+
+  const syncedCustomers = await safeUpsert('indubindu_customers', Array.from(customers.values()), 'id');
+  if (!syncedCustomers) return false;
+  await safeUpsert('indubindu_orders', orders, 'id');
+  await safeUpsert('indubindu_order_items', items, 'id');
+  return true;
+}
+
+export async function recomputeCustomerSummariesFromOrders() {
+  if (!supabase) return false;
+
+  const allOrders: any[] = [];
+  let from = 0;
+  const pageSize = 1000;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('indubindu_orders')
+      .select('customer_id, customer_name, customer_email, customer_phone, customer_phone_digits, status, fulfillment_status, order_value, created_at')
+      .range(from, from + pageSize - 1)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      if (okTableMissing(error)) return false;
+      throw new Error(error.message);
+    }
+
+    const rows = data || [];
+    allOrders.push(...rows);
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+
+  const now = new Date().toISOString();
+  const summaries = new Map<string, any>();
+
+  for (const order of allOrders) {
+    const customerId = normalizeText(order.customer_id);
+    if (!customerId) continue;
+    const entry = summaries.get(customerId) || {
+      id: customerId,
+      name: normalizeText(order.customer_name),
+      email: normalizeEmail(order.customer_email) || null,
+      phone: normalizeText(order.customer_phone) || null,
+      phone_digits: normalizeText(order.customer_phone_digits) || null,
+      total_orders: 0,
+      delivered_orders: 0,
+      cancelled_orders: 0,
+      rto_orders: 0,
+      total_spent: 0,
+      last_order_at: null,
+      updated_at: now,
+    };
+
+    entry.total_orders += 1;
+    entry.total_spent += Number(order.order_value || 0);
+    const createdAt = normalizeText(order.created_at);
+    if (!entry.last_order_at || Date.parse(createdAt) > Date.parse(entry.last_order_at)) entry.last_order_at = createdAt || null;
+
+    const fulfillment = normalizeText(order.fulfillment_status).toLowerCase();
+    const status = normalizeText(order.status).toLowerCase();
+    if (status === 'cancelled') {
+      entry.cancelled_orders += 1;
+      entry.rto_orders += 1;
+    } else if (status === 'delivered' || fulfillment === 'fulfilled') {
+      entry.delivered_orders += 1;
+    }
+
+    summaries.set(customerId, entry);
+  }
+
+  const ok = await safeUpsert('indubindu_customers', Array.from(summaries.values()), 'id');
+  return ok;
+}
+
+export async function getCustomerHistoryFromDb(customerKey: string) {
+  if (!supabase) return null;
+  const token = normalizeText(customerKey);
+  const email = token.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
+  const phone = digits(token).slice(-10);
+  const name = token
+    .replace(/[^\s,|]+@[^\s,|]+/g, ' ')
+    .replace(/\d+/g, ' ')
+    .split(/[\s|,]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length >= 3)
+    .join(' ');
+
+  let query = supabase.from('indubindu_customers').select('*').limit(1);
+  if (email) query = query.eq('email', email);
+  else if (phone.length >= 8) query = query.eq('phone_digits', phone);
+  else if (name) query = query.ilike('name', `%${name}%`);
+  else return null;
+
+  const { data: customer, error } = await query.maybeSingle();
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+  if (!customer) return null;
+
+  const { data: orders, error: ordersError } = await supabase
+    .from('indubindu_orders')
+    .select('id, order_number, created_at, status, fulfillment_status, order_value, total_items')
+    .eq('customer_id', customer.id)
+    .order('created_at', { ascending: false })
+    .limit(5);
+  if (ordersError) throw new Error(ordersError.message);
+
+  const orderIds = (orders || []).map((order: any) => String(order.id || '')).filter(Boolean);
+  let productNamesByOrderId = new Map<string, string[]>();
+  if (orderIds.length) {
+    const { data: items, error: itemsError } = await supabase
+      .from('indubindu_order_items')
+      .select('order_id, product_name')
+      .in('order_id', orderIds);
+    if (itemsError) throw new Error(itemsError.message);
+    productNamesByOrderId = (items || []).reduce((map: Map<string, string[]>, item: any) => {
+      const orderId = String(item.order_id || '');
+      const bucket = map.get(orderId) || [];
+      const productName = normalizeText(item.product_name);
+      if (productName && !bucket.includes(productName)) bucket.push(productName);
+      map.set(orderId, bucket);
+      return map;
+    }, new Map<string, string[]>());
+  }
+
+  const orderRows = (orders || []).map((order: any) => ({
+    id: String(order.id || ''),
+    orderNumber: String(order.order_number || ''),
+    createdAt: String(order.created_at || ''),
+    status: String(order.status || ''),
+    fulfillmentStatus: String(order.fulfillment_status || ''),
+    orderValue: Number(order.order_value || 0),
+    totalItems: Number(order.total_items || 0),
+    productNames: productNamesByOrderId.get(String(order.id || '')) || [],
+  }));
+
+  return {
+    totalOrders: Number(customer.total_orders || 0),
+    deliveredOrders: Number(customer.delivered_orders || 0),
+    rtoOrders: Number(customer.rto_orders || 0),
+    cancelledOrders: Number(customer.cancelled_orders || 0),
+    totalSpent: Number(customer.total_spent || 0),
+    orders: orderRows,
+    previousProducts: [],
+    source: 'supabase',
+  };
+}
+
+export async function listTeamUsersFromDb() {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('indubindu_team_users')
+    .select('id, name, role, phone, email, employee_id, is_active')
+    .order('name', { ascending: true });
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+  return (data || []).map((user: any): User => ({
+    id: Number(user.id),
+    name: normalizeText(user.name),
+    role: user.role,
+    phone: normalizeText(user.phone) || undefined,
+    email: normalizeEmail(user.email) || undefined,
+    employeeId: normalizeText(user.employee_id) || undefined,
+    isActive: user.is_active !== false,
+  }));
+}
+
+export async function upsertTeamUserToDb(user: User) {
+  if (!supabase) return false;
+  const { error } = await supabase.from('indubindu_team_users').upsert({
+    id: Number(user.id),
+    name: normalizeText(user.name),
+    role: user.role,
+    phone: normalizeText(user.phone) || null,
+    email: normalizeEmail(user.email) || null,
+    employee_id: normalizeText(user.employeeId) || null,
+    is_active: user.isActive !== false,
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'id' });
+  if (error) {
+    if (okTableMissing(error)) return false;
+    throw new Error(error.message);
+  }
+  return true;
+}
+
+export async function deleteTeamUserFromDb(userId: number) {
+  if (!supabase) return false;
+  const { error } = await supabase.from('indubindu_team_users').delete().eq('id', userId);
+  if (error) {
+    if (okTableMissing(error)) return false;
+    throw new Error(error.message);
+  }
+  return true;
+}
+
+const emptyState = (users: User[]): AppState => ({
+  users,
+  inventory: [],
+  fabricInventory: [],
+  productFabricRules: [],
+  items: [],
+  orders: [],
+  notifications: [],
+  otps: {},
+});
+
+export async function createTeamUserInDb(payload: Record<string, any>) {
+  const users = await listTeamUsersFromDb();
+  if (!users) return null;
+  const state = emptyState(users);
+  const user = createTeamUser(state, payload);
+  await upsertTeamUserToDb(user);
+  return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+
+export async function updateTeamUserInDb(userId: number, payload: Record<string, any>) {
+  const users = await listTeamUsersFromDb();
+  if (!users) return null;
+  const state = emptyState(users);
+  const user = updateTeamUser(state, userId, payload);
+  await upsertTeamUserToDb(user);
+  return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+
+export async function removeTeamUserInDb(userId: number) {
+  const users = await listTeamUsersFromDb();
+  if (!users) return null;
+  const state = emptyState(users);
+  removeTeamUser(state, userId);
+  await deleteTeamUserFromDb(userId);
+  return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}

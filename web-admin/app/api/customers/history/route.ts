@@ -1,5 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
+import { getCustomerHistoryFromDb } from '@/lib/server/normalizedDb';
 
 type CustomerHistoryOrder = {
   id: string;
@@ -170,6 +171,11 @@ export async function GET(request: Request) {
     const customerKey = String(url.searchParams.get('q') || '').trim();
     if (!customerKey) {
       return fail('Query parameter q is required.', 400);
+    }
+
+    const dbHistory = await getCustomerHistoryFromDb(customerKey);
+    if (dbHistory && Number(dbHistory.totalOrders || 0) > 0) {
+      return ok(dbHistory);
     }
 
     const orderQuery = buildShopifyOrderQuery(customerKey);

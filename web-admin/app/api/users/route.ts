@@ -1,5 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
+import { createTeamUserInDb, listTeamUsersFromDb } from '@/lib/server/normalizedDb';
 import { createTeamUser, listTeamUsers } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { assertCanCreateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
@@ -11,6 +12,9 @@ export async function GET(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
+    const dbUsers = await listTeamUsersFromDb();
+    if (dbUsers) return ok(dbUsers);
+
     const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
     return ok(listTeamUsers(state));
   } catch (error) {
@@ -23,7 +27,6 @@ export async function POST(request: Request) {
   if (!auth.ok) return auth.response;
 
   try {
-    const stateId = getStateIdFromRequest(request);
     const payload = await request.json().catch(() => ({}));
     const requestedRole = payload?.role !== undefined
       ? toUserRole(payload.role)
@@ -35,10 +38,16 @@ export async function POST(request: Request) {
 
     assertCanCreateTeamUser(auth.actor.role, requestedRole);
 
-    const nextState = await mutateState((state) => {
-      createTeamUser(state, payload as Record<string, any>);
-    }, { stateId, skipSync: true });
+    const dbUsers = await createTeamUserInDb(payload as Record<string, any>);
+    if (dbUsers) {
+      return ok(dbUsers);
+    }
 
+    const stateId = getStateIdFromRequest(request);
+    let createdUser: ReturnType<typeof createTeamUser> | null = null;
+    const nextState = await mutateState((state) => {
+      createdUser = createTeamUser(state, payload as Record<string, any>);
+    }, { stateId, skipSync: true });
     return ok(listTeamUsers(nextState));
   } catch (error) {
     const message = (error as Error).message || 'Unable to create user.';

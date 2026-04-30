@@ -17,6 +17,7 @@ import {
   SUPABASE_STATE_TABLE,
   SUPABASE_URL,
 } from './env';
+import { syncNormalizedState } from './normalizedDb';
 import type {
   AppState,
   FabricInventory,
@@ -79,6 +80,14 @@ const requireSupabaseClient = (): SupabaseClient => {
     throw new Error('Supabase is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_ANON_KEY).');
   }
   return supabase;
+};
+
+const syncNormalizedStateQuietly = async (state: AppState) => {
+  try {
+    await syncNormalizedState(state);
+  } catch (error) {
+    console.warn('Normalized Supabase sync skipped:', (error as Error).message);
+  }
 };
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -1928,6 +1937,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
     if (bootstrapError) {
       throw new Error(`Failed to bootstrap state in Supabase: ${bootstrapError.message}`);
     }
+    await syncNormalizedStateQuietly(payload);
   } else {
     payload = normalizeState(unwrapStoredStatePayload(data.payload));
   }
@@ -1981,6 +1991,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         if (upsertError) {
           throw new Error(`Failed to write state to Supabase: ${upsertError.message}`);
         }
+        await syncNormalizedStateQuietly(nextState);
       }
     }
   }
@@ -1993,6 +2004,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         payload: nextState,
         updated_at: new Date().toISOString(),
       }, { onConflict: 'id' });
+    await syncNormalizedStateQuietly(nextState);
   }
 
   return clone(nextState);
@@ -2019,6 +2031,8 @@ export async function saveState(
   if (error) {
     throw new Error(`Failed to write state to Supabase: ${error.message}`);
   }
+
+  await syncNormalizedStateQuietly(normalized);
 
   return clone(normalized);
 }

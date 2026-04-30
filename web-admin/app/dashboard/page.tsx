@@ -200,6 +200,7 @@ type CodeRow = {
   orderStatus: string;
   createdAt?: string;
   inventoryTag: 'IN-Y' | 'IN-N' | 'IN-P';
+  productionCodes: string[];
 };
 
 type CodeMode = 'barcode' | 'qr';
@@ -385,6 +386,22 @@ const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
 const normalizeInventorySizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+
+const extractCatalogCode = (value: unknown) => {
+  const token = String(value || '').trim();
+  const matches = token.match(/\b[A-Z]{1,4}\d{1,3}[A-Z]\d{2,5}[A-Z]?\b/gi);
+  return matches?.length ? String(matches[matches.length - 1]).toUpperCase() : '';
+};
+
+const productionCodesForCatalogCode = (value: unknown) => {
+  const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
+  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D?$/);
+  if (!match) return code ? [code] : [];
+  const body = match[1];
+  const kk = `KK${body}`;
+  if (code === kk) return [kk];
+  return [`${code} - ${kk}`, `${code} - KP${body}`];
+};
 
 const stageOptions = [
   'confirmed',
@@ -1505,6 +1522,7 @@ export default function DashboardPage() {
           inventoryTag: typeof item.inventoryUsed !== 'boolean'
             ? 'IN-P' as const
             : (item.inventoryUsed ? 'IN-Y' as const : 'IN-N' as const),
+          productionCodes: productionCodesForCatalogCode(item.sku || item.productName),
         }))
     );
 
@@ -1747,10 +1765,14 @@ export default function DashboardPage() {
           pdf.setFontSize(8);
           pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14);
           pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19);
+          const productionLine = row.productionCodes.length ? `Prod ${row.productionCodes.join(' / ')}` : '';
+          if (productionLine) {
+            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 24);
+          }
 
           const imageWidth = exportMode === 'barcode' ? (cardWidth - 8) : imageHeight;
           const imageX = x + (cardWidth - imageWidth) / 2;
-          const imageY = y + 22;
+          const imageY = y + (productionLine ? 29 : 22);
           pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
 
           pdf.setFont('helvetica', 'bold');
@@ -2425,7 +2447,7 @@ export default function DashboardPage() {
     return manufacturingRows.filter((entry) => selectedPendingItems[entry.id]).map((entry) => entry.id);
   }, [manufacturingRows, selectedPendingItems, manufacturingTab]);
 
-  const prepareSelectedQrCodes = useCallback(() => {
+  const prepareSelectedQrCodes = () => {
     if (!selectedPendingItemIds.length) {
       showNotice('info', 'Select QR generated items first.');
       return;
@@ -2439,7 +2461,7 @@ export default function DashboardPage() {
     setSelectedCodes(Object.fromEntries(selectedPendingItemIds.map((id) => [id, true] as const)));
     setCodeMode('qr');
     void exportCodesPdf({ rows, mode: 'qr' });
-  }, [selectedPendingItemIds, showNotice, codeRows]);
+  };
 
   const toggleAllPendingItems = useCallback(() => {
     if (manufacturingTab !== 'pending') return;
