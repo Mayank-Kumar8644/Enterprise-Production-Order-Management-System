@@ -19,6 +19,8 @@ const chunk = <T,>(rows: T[], size = 500) => {
   return chunks;
 };
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const digits = (value: unknown) => String(value || '').replace(/\D/g, '');
 
 const normalizeText = (value: unknown) => String(value || '').trim();
@@ -109,12 +111,29 @@ const okTableMissing = (error: any) => {
   return error?.code === '42P01' || /does not exist|schema cache/i.test(message);
 };
 
+const isTransientNetworkError = (error: any) => {
+  const message = String(error?.message || '').toLowerCase();
+  return (
+    message.includes('fetch failed')
+    || message.includes('network')
+    || message.includes('econnreset')
+    || message.includes('etimedout')
+    || message.includes('socket hang up')
+    || message.includes('terminated')
+  );
+};
+
 const safeUpsert = async (table: string, rows: Record<string, any>[], onConflict: string) => {
   if (!supabase || rows.length === 0) return true;
   for (const part of chunk(rows)) {
-    const { error } = await supabase.from(table).upsert(part, { onConflict });
-    if (error) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const { error } = await supabase.from(table).upsert(part, { onConflict });
+      if (!error) break;
       if (okTableMissing(error)) return false;
+      if (isTransientNetworkError(error) && attempt < 4) {
+        await sleep(1000 * (attempt + 1));
+        continue;
+      }
       throw new Error(`${table} upsert failed: ${error.message}`);
     }
   }
@@ -124,10 +143,16 @@ const safeUpsert = async (table: string, rows: Record<string, any>[], onConflict
 const safeInsertIgnore = async (table: string, rows: Record<string, any>[]) => {
   if (!supabase || rows.length === 0) return true;
   for (const row of rows) {
-    const { error } = await supabase.from(table).insert(row);
-    if (error) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const { error } = await supabase.from(table).insert(row);
+      if (!error) break;
       if (okTableMissing(error)) return false;
-      if (error.code !== '23505') throw new Error(`${table} insert failed: ${error.message}`);
+      if (error.code === '23505') break;
+      if (isTransientNetworkError(error) && attempt < 4) {
+        await sleep(500 * (attempt + 1));
+        continue;
+      }
+      throw new Error(`${table} insert failed: ${error.message}`);
     }
   }
   return true;
