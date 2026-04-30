@@ -600,6 +600,113 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
   };
 }
 
+export async function updateOrderInDb(orderId: string, payload: Record<string, any>) {
+  if (!supabase) return null;
+  const id = normalizeText(orderId);
+  if (!id) throw new Error('orderId is required.');
+
+  const action = normalizeText(payload.action);
+  const now = new Date().toISOString();
+  const orderPatch: Record<string, any> = { updated_at: now };
+  let itemPatch: Record<string, any> | null = null;
+
+  if (action === 'confirm') {
+    orderPatch.status = 'confirmed';
+    orderPatch.cancelled_at = null;
+    itemPatch = {
+      workflow_status: 'confirmed',
+      inventory_status: 'pending',
+    };
+  } else if (action === 'cancel') {
+    const cancelReason = normalizeText(payload.cancelReason);
+    if (!cancelReason) throw new Error('Cancel reason is required.');
+    orderPatch.status = 'cancelled';
+    orderPatch.cancelled_at = now;
+    itemPatch = {
+      workflow_status: 'cancelled',
+    };
+  } else if (action === 'ship') {
+    orderPatch.status = 'shipped';
+    itemPatch = {
+      workflow_status: 'shipped',
+    };
+  } else if (action === 'deliver') {
+    orderPatch.status = 'delivered';
+    itemPatch = {
+      workflow_status: 'delivered',
+    };
+  } else if (action === 'comment') {
+    const message = normalizeText(payload.comment || payload.message);
+    if (!message) throw new Error('Comment text is required.');
+    const { error } = await supabase.from('indubindu_timeline_comments').insert({
+      id: `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      order_id: id,
+      author_id: normalizeText(payload.commentAuthorId || payload.authorId) || null,
+      author_name: normalizeText(payload.commentAuthorName || payload.authorName) || 'User',
+      author_role: normalizeText(payload.commentAuthorRole || payload.authorRole) || null,
+      message,
+      created_at: now,
+    });
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+  }
+
+  if (payload.orderNotes !== undefined) orderPatch.order_notes = normalizeText(payload.orderNotes) || null;
+  if (payload.address !== undefined) orderPatch.address = normalizeText(payload.address) || null;
+  if (payload.phone !== undefined) {
+    const phone = normalizeText(payload.phone) || null;
+    orderPatch.customer_phone = phone;
+    orderPatch.customer_phone_digits = digits(phone).slice(-10) || null;
+  }
+  if (payload.pincode !== undefined) orderPatch.pincode = normalizeText(payload.pincode) || null;
+  if (payload.shippingMethod !== undefined) orderPatch.shipping_method = normalizeText(payload.shippingMethod) || null;
+  if (payload.awbNumber !== undefined) orderPatch.awb_number = normalizeText(payload.awbNumber) || null;
+
+  if (Object.keys(orderPatch).length > 1) {
+    const { error, count } = await supabase
+      .from('indubindu_orders')
+      .update(orderPatch, { count: 'exact' })
+      .eq('id', id);
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+    if (!count) throw new Error('Order not found');
+  }
+
+  if (itemPatch) {
+    let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', id);
+    if (action === 'confirm') query = query.eq('workflow_status', 'pendingConfirmation');
+    const { error } = await query;
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+  }
+
+  const { data: order, error: orderError } = await supabase
+    .from('indubindu_orders')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (orderError) throw new Error(orderError.message);
+  if (!order) throw new Error('Order not found');
+
+  const { data: items, error: itemsError } = await supabase
+    .from('indubindu_order_items')
+    .select('*')
+    .eq('order_id', id)
+    .order('created_at', { ascending: true });
+  if (itemsError) throw new Error(itemsError.message);
+
+  return {
+    order,
+    items: items || [],
+  };
+}
+
 export async function listTeamUsersFromDb() {
   if (!supabase) return null;
   const { data, error } = await supabase

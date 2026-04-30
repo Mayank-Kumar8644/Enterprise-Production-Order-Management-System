@@ -1,5 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
+import { updateOrderInDb } from '@/lib/server/normalizedDb';
 import { updateOrder } from '@/lib/server/operations';
 import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { getSessionFromRequest } from '@/lib/server/session';
@@ -90,6 +91,10 @@ export async function PATCH(
     }
 
     const stateId = getStateIdFromRequest(request);
+    const normalizedUpdate = await updateOrderInDb(orderId, action === 'comment' ? commentPayload as Record<string, any> : payload as Record<string, any>);
+    if (normalizedUpdate) {
+      return ok(normalizedUpdate);
+    }
 
     const nextState = await mutateState(async (state) => {
       updateOrder(state, orderId, action === 'comment' ? commentPayload as Record<string, any> : payload as Record<string, any>);
