@@ -15,7 +15,7 @@ type RangeResult = {
   hadErrors: boolean;
 };
 
-type MonthWindow = {
+type BackfillWindow = {
   key: string;
   from: string;
   to: string;
@@ -46,21 +46,21 @@ const saveCheckpoint = (checkpoint: Checkpoint) => {
   }, null, 2));
 };
 
-const monthWindows = (start: Date, end: Date): MonthWindow[] => {
-  const windows: MonthWindow[] = [];
-  let cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
+const backfillWindows = (start: Date, end: Date): BackfillWindow[] => {
+  const windows: BackfillWindow[] = [];
+  let cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
   if (cursor < start) cursor = new Date(start);
 
   while (cursor < end) {
-    const monthStart = new Date(cursor);
-    const nextMonth = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1));
-    const to = nextMonth < end ? nextMonth : end;
+    const windowStart = new Date(cursor);
+    const nextDay = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), cursor.getUTCDate() + 1));
+    const to = nextDay < end ? nextDay : end;
     windows.push({
-      key: monthStart.toISOString().slice(0, 7),
-      from: monthStart.toISOString(),
+      key: windowStart.toISOString().slice(0, 10),
+      from: windowStart.toISOString(),
       to: to.toISOString(),
     });
-    cursor = nextMonth;
+    cursor = nextDay;
   }
 
   return windows;
@@ -123,12 +123,16 @@ const splitRange = async (from: Date, to: Date, depth: number): Promise<RangeRes
   };
 };
 
-const runWorker = async (id: number, queue: MonthWindow[], checkpoint: Checkpoint) => {
+const isWindowCompleted = (checkpoint: Checkpoint, window: BackfillWindow) => {
+  return !!checkpoint.completed[window.key] || !!checkpoint.completed[window.key.slice(0, 7)];
+};
+
+const runWorker = async (id: number, queue: BackfillWindow[], checkpoint: Checkpoint) => {
   while (queue.length) {
     const window = queue.shift();
     if (!window) return;
-    if (checkpoint.completed[window.key]) {
-      console.log(JSON.stringify({ worker: id, month: window.key, status: 'skipped' }));
+    if (isWindowCompleted(checkpoint, window)) {
+      console.log(JSON.stringify({ worker: id, window: window.key, status: 'skipped' }));
       continue;
     }
 
@@ -142,28 +146,29 @@ const runWorker = async (id: number, queue: MonthWindow[], checkpoint: Checkpoin
       updatedAt: new Date().toISOString(),
     };
     saveCheckpoint(checkpoint);
-    console.log(JSON.stringify({ worker: id, month: window.key, count: result.count, status: 'completed' }));
+    console.log(JSON.stringify({ worker: id, window: window.key, count: result.count, status: 'completed' }));
   }
 };
 
 const run = async () => {
   const start = new Date(process.argv[2] || '2016-01-01T00:00:00.000Z');
   const end = new Date(process.argv[3] || '2020-01-01T00:00:00.000Z');
-  const concurrency = Math.max(1, Math.min(40, Number.parseInt(process.argv[4] || String(DEFAULT_CONCURRENCY), 10) || DEFAULT_CONCURRENCY));
+  const concurrency = Math.max(1, Math.min(1000, Number.parseInt(process.argv[4] || String(DEFAULT_CONCURRENCY), 10) || DEFAULT_CONCURRENCY));
 
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end) {
     throw new Error('Usage: tsx scripts/backfill-normalized-history-parallel.ts [start-iso-date] [end-iso-date] [concurrency]');
   }
 
   const checkpoint = loadCheckpoint();
-  const queue = monthWindows(start, end).filter((window) => !checkpoint.completed[window.key]);
+  const windows = backfillWindows(start, end);
+  const queue = windows.filter((window) => !isWindowCompleted(checkpoint, window));
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length || 1) }, (_, index) => runWorker(index + 1, queue, checkpoint)));
 
   const total = Object.entries(checkpoint.completed)
-    .filter(([key]) => key >= start.toISOString().slice(0, 7) && key < end.toISOString().slice(0, 7))
+    .filter(([key]) => key >= start.toISOString().slice(0, 10) && key < end.toISOString().slice(0, 10))
     .reduce((sum, [, value]) => sum + Number(value.count || 0), 0);
 
-  console.log(JSON.stringify({ done: true, windows: monthWindows(start, end).length, total, checkpoint: CHECKPOINT_FILE }));
+  console.log(JSON.stringify({ done: true, windows: windows.length, total, checkpoint: CHECKPOINT_FILE }));
 };
 
 run().catch((error) => {
