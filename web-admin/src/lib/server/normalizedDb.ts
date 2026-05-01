@@ -921,24 +921,48 @@ export async function getReadyInventoryFromDb() {
 export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   if (!supabase) return null;
 
-  const activeOrders: any[] = [];
-  let from = 0;
-  const pageSize = 1000;
-  while (true) {
+  const { data: manufacturingItems, error: manufacturingItemsError } = await supabase
+    .from('indubindu_order_items')
+    .select('order_id')
+    .not('workflow_status', 'in', '(pendingConfirmation,shipped,delivered,cancelled)')
+    .limit(5000);
+  if (manufacturingItemsError) {
+    if (okTableMissing(manufacturingItemsError)) return null;
+    throw new Error(manufacturingItemsError.message);
+  }
+
+  const manufacturingOrderIds = Array.from(new Set((manufacturingItems || [])
+    .map((item: any) => normalizeText(item.order_id))
+    .filter(Boolean)));
+
+  const { data: pendingOrders, error: pendingOrdersError } = await supabase
+    .from('indubindu_orders')
+    .select('*')
+    .eq('status', 'pendingConfirmation')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (pendingOrdersError) throw new Error(pendingOrdersError.message);
+
+  const manufacturingOrders: any[] = [];
+  for (const idChunk of chunk(manufacturingOrderIds, 500)) {
     const { data, error } = await supabase
       .from('indubindu_orders')
       .select('*')
-      .not('status', 'in', '(shipped,delivered,cancelled)')
-      .order('created_at', { ascending: false })
-      .range(from, from + pageSize - 1);
-    if (error) {
-      if (okTableMissing(error)) return null;
-      throw new Error(error.message);
-    }
-    activeOrders.push(...(data || []));
-    if (!data || data.length < pageSize) break;
-    from += pageSize;
+      .in('id', idChunk);
+    if (error) throw new Error(error.message);
+    manufacturingOrders.push(...(data || []));
   }
+
+  const orderById = new Map<string, any>();
+  [...manufacturingOrders, ...(pendingOrders || [])].forEach((order: any) => {
+    const id = normalizeText(order.id);
+    if (id) orderById.set(id, order);
+  });
+  const activeOrders = Array.from(orderById.values()).sort((a, b) => {
+    const diff = (Date.parse(normalizeText(b.created_at)) || 0) - (Date.parse(normalizeText(a.created_at)) || 0);
+    if (diff) return diff;
+    return normalizeText(b.order_number).localeCompare(normalizeText(a.order_number));
+  });
 
   const orderIds = activeOrders.map((order) => normalizeText(order.id)).filter(Boolean);
   const itemsByOrder = new Map<string, any[]>();

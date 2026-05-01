@@ -139,6 +139,11 @@ type OrdersListPayload = {
   pageCount: number;
 };
 
+type OrderDetailsPayload = {
+  order?: OrderRow;
+  readyInventory?: InventoryRow[];
+};
+
 type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
 type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
 
@@ -921,6 +926,34 @@ export default function DashboardPage() {
     }));
   }, []);
 
+  const applyOrderPatch = useCallback((updatedOrder: OrderRow | null | undefined) => {
+    if (!updatedOrder?.id) return;
+    setPayload((prev) => {
+      if (!prev) return prev;
+      const mergeOrder = (order: OrderRow) => order.id === updatedOrder.id ? { ...order, ...updatedOrder } : order;
+      const exists = prev.allOrders.some((order) => order.id === updatedOrder.id);
+      return {
+        ...prev,
+        allOrders: exists ? prev.allOrders.map(mergeOrder) : [updatedOrder, ...prev.allOrders],
+        codPendingOrders: prev.codPendingOrders.filter((order) => order.id !== updatedOrder.id),
+        prepaidPendingOrders: prev.prepaidPendingOrders.filter((order) => order.id !== updatedOrder.id),
+      };
+    });
+    setOrdersList((prev) => {
+      if (!prev) return prev;
+      const hasOrder = prev.orders.some((order) => order.id === updatedOrder.id);
+      if (!hasOrder) return prev;
+      const shouldRemainInCurrentList = updatedOrder.status === 'pendingConfirmation';
+      return {
+        ...prev,
+        orders: shouldRemainInCurrentList
+          ? prev.orders.map((order) => order.id === updatedOrder.id ? { ...order, ...updatedOrder } : order)
+          : prev.orders.filter((order) => order.id !== updatedOrder.id),
+        total: shouldRemainInCurrentList ? prev.total : Math.max(0, Number(prev.total || 0) - 1),
+      };
+    });
+  }, []);
+
   const hasPendingInventoryDecision = useMemo(() => {
     if (!activeOrder) return false;
     return activeOrder.items.some((item) => typeof item.inventoryUsed !== 'boolean');
@@ -1235,19 +1268,10 @@ export default function DashboardPage() {
         payload.cancelReason = cancelReason.trim();
       }
 
-      const updated = await apiPatch<{ order?: OrderRow }>(`/api/orders/${orderId}`, payload, stateId);
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, payload, stateId);
       const updatedOrder = updated?.order;
       if (updatedOrder) {
-        setPayload((prev) => prev ? {
-          ...prev,
-          allOrders: prev.allOrders.map((order) => order.id === orderId ? { ...order, ...updatedOrder } : order),
-          codPendingOrders: prev.codPendingOrders.filter((order) => order.id !== orderId || updatedOrder.status === 'pendingConfirmation'),
-          prepaidPendingOrders: prev.prepaidPendingOrders.filter((order) => order.id !== orderId || updatedOrder.status === 'pendingConfirmation'),
-        } : prev);
-        setOrdersList((prev) => prev ? {
-          ...prev,
-          orders: prev.orders.map((order) => order.id === orderId ? { ...order, ...updatedOrder } : order),
-        } : prev);
+        applyOrderPatch(updatedOrder);
       } else {
         await loadOrdersPage();
       }
@@ -2459,9 +2483,11 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      await Promise.all(selectedPendingOrderIds.map((orderId) => apiPatch(`/api/orders/${orderId}`, { action: 'confirm' }, stateId)));
+      const updates = await Promise.all(selectedPendingOrderIds.map((orderId) => (
+        apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, { action: 'confirm' }, stateId)
+      )));
+      updates.forEach((update) => applyOrderPatch(update?.order));
       setSelectedOrderRows({});
-      await loadOrdersPage();
       setViewTab('manufacturing');
       setManufacturingTab('qr');
       showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
@@ -2472,7 +2498,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedPendingOrderIds, showNotice, stateId, loadOrdersPage]);
+  }, [selectedPendingOrderIds, showNotice, stateId, applyOrderPatch]);
 
   const manufacturingItems = useMemo(() => {
     if (!payload) return [] as Array<ItemRow & { order: OrderRow }>;

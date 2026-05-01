@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { getOrderDetailsFromDb, updateOrderInDb } from '@/lib/server/normalizedDb';
+import { getOrderDetailsFromDb, getReadyInventoryFromDb, updateOrderInDb } from '@/lib/server/normalizedDb';
 import { updateOrder } from '@/lib/server/operations';
 import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { getSessionFromRequest } from '@/lib/server/session';
@@ -21,10 +21,10 @@ export async function GET(
     const stateId = getStateIdFromRequest(request);
     const normalizedDetails = await getOrderDetailsFromDb(orderId);
     if (normalizedDetails) {
-      const state = await loadState({ stateId, skipSync: true }).catch(() => null);
+      const readyInventory = await getReadyInventoryFromDb().catch(() => null);
       return ok({
         order: normalizedDetails.order,
-        readyInventory: state?.inventory || [],
+        readyInventory: readyInventory || [],
       });
     }
 
