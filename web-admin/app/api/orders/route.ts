@@ -1,6 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { listOrders } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
+import { listOrdersPageFromDb } from '@/lib/server/normalizedDb';
 import { SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState } from '@/lib/server/state';
 
@@ -13,8 +14,19 @@ export async function GET(request: Request) {
     const search = String(url.searchParams.get('search') || '').trim();
     const paymentType = String(url.searchParams.get('paymentType') || '').trim();
     const status = String(url.searchParams.get('status') || '').trim();
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const pageSize = Math.max(1, Number(url.searchParams.get('pageSize') || 50));
 
     const stateId = getStateIdFromRequest(request);
+    const pagedOrders = await listOrdersPageFromDb({
+      search,
+      paymentType: paymentType || undefined,
+      status: status || undefined,
+      page,
+      pageSize,
+    });
+    if (pagedOrders) return ok(pagedOrders);
+
     const state = await loadState({ stateId, skipSync: true });
     let orders = listOrders(state, {
       search,
@@ -34,7 +46,13 @@ export async function GET(request: Request) {
       }
     }
 
-    return ok(orders);
+    return ok({
+      orders,
+      total: orders.length,
+      page: 1,
+      pageSize: orders.length || pageSize,
+      pageCount: 1,
+    });
   } catch (error) {
     return fail('Unable to load orders.', 500, (error as Error).message);
   }

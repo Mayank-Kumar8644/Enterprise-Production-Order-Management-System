@@ -713,6 +713,78 @@ export async function getOrderDetailsFromDb(orderId: string) {
   };
 }
 
+export async function listOrdersPageFromDb(options?: {
+  search?: string;
+  paymentType?: string;
+  status?: string;
+  page?: number;
+  pageSize?: number;
+}) {
+  if (!supabase) return null;
+
+  const search = normalizeText(options?.search);
+  const paymentType = normalizeText(options?.paymentType).toLowerCase();
+  const status = normalizeText(options?.status);
+  const page = Math.max(1, Number(options?.page || 1));
+  const pageSize = Math.min(100, Math.max(1, Number(options?.pageSize || 50)));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  let matchingOrderIds: string[] | null = null;
+  if (search) {
+    const { data: matchedItems, error: matchedItemsError } = await supabase
+      .from('indubindu_order_items')
+      .select('order_id')
+      .or(`product_name.ilike.%${search}%,sku.ilike.%${search}%,barcode.ilike.%${search}%`)
+      .limit(1000);
+    if (matchedItemsError && !okTableMissing(matchedItemsError)) throw new Error(matchedItemsError.message);
+    matchingOrderIds = Array.from(new Set((matchedItems || []).map((item: any) => normalizeText(item.order_id)).filter(Boolean)));
+  }
+
+  let query = supabase
+    .from('indubindu_orders')
+    .select('id, shopify_order_id, order_number, customer_name, customer_phone, customer_email, payment_type, financial_status, fulfillment_status, order_value, status, total_items, created_at', { count: 'exact' })
+    .order('created_at', { ascending: false });
+
+  if (paymentType) query = query.eq('payment_type', paymentType);
+  if (status) query = query.eq('status', status);
+  if (search) {
+    const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%,customer_email.ilike.%${search}%`;
+    query = matchingOrderIds?.length
+      ? query.or(`${orderSearch},id.in.(${matchingOrderIds.map((id) => `"${id}"`).join(',')})`)
+      : query.or(orderSearch);
+  }
+
+  const { data, error, count } = await query.range(from, to);
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+
+  return {
+    orders: (data || []).map((order: any) => ({
+      id: String(order.id || ''),
+      shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
+      orderNumber: normalizeText(order.order_number),
+      customer: normalizeText(order.customer_name),
+      phone: normalizeText(order.customer_phone) || undefined,
+      customerEmail: normalizeEmail(order.customer_email) || undefined,
+      paymentType: normalizeText(order.payment_type),
+      financialStatus: normalizeText(order.financial_status) || undefined,
+      fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
+      orderValue: Number(order.order_value || 0),
+      status: normalizeText(order.status),
+      totalItems: Math.max(0, Number(order.total_items || 0)),
+      createdAt: normalizeText(order.created_at) || undefined,
+      items: [],
+    })),
+    total: Number(count || 0),
+    page,
+    pageSize,
+    pageCount: Math.max(1, Math.ceil(Number(count || 0) / pageSize)),
+  };
+}
+
 export async function updateOrderInDb(orderId: string, payload: Record<string, any>) {
   if (!supabase) return null;
   const id = normalizeText(orderId);

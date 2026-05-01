@@ -98,6 +98,7 @@ type OrderRow = {
   status: string;
   orderNotes?: string;
   adminNote?: string;
+  totalItems?: number;
   dueDate: string;
   createdAt?: string;
   sizeVerified?: boolean;
@@ -126,6 +127,14 @@ type DashboardPayload = {
     qcDecisionCount: number;
     qcRejectedCount: number;
   };
+};
+
+type OrdersListPayload = {
+  orders: OrderRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  pageCount: number;
 };
 
 type SessionUser = {
@@ -476,6 +485,8 @@ export default function DashboardPage() {
   const [teamSearch, setTeamSearch] = useState('');
   const [teamRoleFilter, setTeamRoleFilter] = useState('all');
   const [teamPage, setTeamPage] = useState(1);
+  const [ordersList, setOrdersList] = useState<OrdersListPayload | null>(null);
+  const [ordersLoading, setOrdersLoading] = useState(false);
   const [showUserModal, setShowUserModal] = useState(false);
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [userForm, setUserForm] = useState<UserFormState>({
@@ -2257,7 +2268,7 @@ export default function DashboardPage() {
   };
 
   const openOrderDetails = useCallback((orderId: string) => {
-    const selectedOrder = payload?.allOrders.find((entry) => entry.id === orderId);
+    const selectedOrder = ordersList?.orders.find((entry) => entry.id === orderId) || payload?.allOrders.find((entry) => entry.id === orderId);
     if (selectedOrder && typeof window !== 'undefined') {
       try {
         window.sessionStorage.setItem(
@@ -2274,74 +2285,51 @@ export default function DashboardPage() {
     }
     void router.prefetch(`/dashboard/orders/${encodeURIComponent(orderId)}`);
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
-  }, [router, payload]);
+  }, [router, payload, ordersList]);
 
-  const newestOrders = useMemo(() => {
-    if (!payload) return [] as OrderRow[];
-    return [...payload.allOrders].sort((a, b) => {
-      const aTime = Date.parse(String(a.createdAt || '')) || Date.parse(String(a.dueDate || '')) || 0;
-      const bTime = Date.parse(String(b.createdAt || '')) || Date.parse(String(b.dueDate || '')) || 0;
-      if (aTime !== bTime) return bTime - aTime;
-      return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''));
-    });
-  }, [payload]);
-
-  const filteredOrders = useMemo(() => {
-    const token = search.trim().toLowerCase();
-    return newestOrders
-      .filter((order) => {
-        if (ordersTab === 'cod') return order.paymentType === 'cod' && order.status === 'pendingConfirmation';
-        if (ordersTab === 'prepaid') return order.paymentType === 'prepaid' && order.status === 'pendingConfirmation';
-        return true;
-      })
-      .filter((order) => {
-        if (!token) return true;
-        const haystack = [
-          order.orderNumber,
-          order.customer,
-          order.phone,
-          order.customerEmail,
-          order.status,
-          ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
-        ].join(' ').toLowerCase();
-        return haystack.includes(token);
-      });
-  }, [newestOrders, ordersTab, search]);
-
-  const filteredOrderPageCount = useMemo(() => Math.max(1, Math.ceil(filteredOrders.length / WORKBENCH_ORDER_PAGE_SIZE)), [filteredOrders.length]);
-
-  const pagedOrders = useMemo(() => {
-    const safePage = Math.min(orderPage, filteredOrderPageCount);
-    const offset = (safePage - 1) * WORKBENCH_ORDER_PAGE_SIZE;
-    return filteredOrders.slice(offset, offset + WORKBENCH_ORDER_PAGE_SIZE);
-  }, [filteredOrders, orderPage, filteredOrderPageCount]);
-
-  useEffect(() => {
-    setOrderPage((prev) => Math.min(prev, filteredOrderPageCount));
-  }, [filteredOrderPageCount]);
+  const pagedOrders = useMemo(() => ordersList?.orders || [], [ordersList]);
+  const filteredOrderPageCount = useMemo(() => Math.max(1, Number(ordersList?.pageCount || 1)), [ordersList]);
 
   useEffect(() => {
     setOrderPage(1);
   }, [ordersTab, search]);
 
-  useEffect(() => {
-    setSelectedOrderRows((prev) => {
-      const next: Record<string, boolean> = {};
-      filteredOrders.forEach((order) => {
-        if (prev[order.id]) next[order.id] = true;
+  const loadOrdersPage = useCallback(async () => {
+    setOrdersLoading(true);
+    try {
+      const paymentType = ordersTab === 'all' ? '' : ordersTab;
+      const status = ordersTab === 'all' ? '' : 'pendingConfirmation';
+      const next = await apiGet<OrdersListPayload>(`/api/orders?search=${encodeURIComponent(search)}&paymentType=${encodeURIComponent(paymentType)}&status=${encodeURIComponent(status)}&page=${orderPage}&pageSize=${WORKBENCH_ORDER_PAGE_SIZE}`, stateId);
+      setOrdersList(next);
+      setSelectedOrderRows((prev) => {
+        const rows: Record<string, boolean> = {};
+        (next.orders || []).forEach((order) => {
+          if (prev[order.id]) rows[order.id] = true;
+        });
+        return rows;
       });
-      return next;
-    });
-  }, [filteredOrders]);
+    } catch (err) {
+      const message = (err as Error).message || 'Unable to load orders.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setOrdersLoading(false);
+    }
+  }, [orderPage, ordersTab, search, showNotice, stateId]);
+
+  useEffect(() => {
+    if (viewTab !== 'orders') return;
+    void loadOrdersPage();
+  }, [viewTab, loadOrdersPage]);
 
   const selectedPendingOrderIds = useMemo(() => {
-    return filteredOrders
+    return pagedOrders
       .filter((order) => selectedOrderRows[order.id] && order.status === 'pendingConfirmation')
       .map((order) => order.id);
-  }, [filteredOrders, selectedOrderRows]);
+  }, [pagedOrders, selectedOrderRows]);
 
   const toggleAllOrderRows = useCallback(() => {
-    const selectableRows = filteredOrders.filter((order) => order.status === 'pendingConfirmation');
+    const selectableRows = pagedOrders.filter((order) => order.status === 'pendingConfirmation');
     if (!selectableRows.length) {
       showNotice('info', 'No pending rows to select in this tab.');
       return;
@@ -2354,7 +2342,7 @@ export default function DashboardPage() {
       });
     }
     setSelectedOrderRows(next);
-  }, [filteredOrders, selectedOrderRows, showNotice]);
+  }, [pagedOrders, selectedOrderRows, showNotice]);
 
   const confirmSelectedOrders = useCallback(async () => {
     if (!selectedPendingOrderIds.length) {
@@ -2369,6 +2357,7 @@ export default function DashboardPage() {
         await apiPatch(`/api/orders/${orderId}`, { action: 'confirm' }, stateId);
       }
       setSelectedOrderRows({});
+      await loadOrdersPage();
       await loadDashboard(stateId, false, true);
       setViewTab('manufacturing');
       setManufacturingTab('pending');
@@ -2380,7 +2369,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedPendingOrderIds, showNotice, stateId, loadDashboard]);
+  }, [selectedPendingOrderIds, showNotice, stateId, loadDashboard, loadOrdersPage]);
 
   const manufacturingItems = useMemo(() => {
     if (!payload) return [] as Array<ItemRow & { order: OrderRow }>;
@@ -2777,7 +2766,7 @@ export default function DashboardPage() {
                               </Link>
                             </td>
                             <td>{order.customer}</td>
-                            <td>{order.items.length}</td>
+                            <td>{Number(order.totalItems || order.items.length || 0)}</td>
                             <td><strong>Rs {order.orderValue.toLocaleString('en-IN')}</strong></td>
                             <td><span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span></td>
                             <td><span className="status-pill status-confirmed">{formatFulfillmentLabel(order.fulfillmentStatus)}</span></td>
@@ -2788,13 +2777,14 @@ export default function DashboardPage() {
                       })}
                     </tbody>
                   </table>
+                  {ordersLoading ? <p className="empty-text">Loading orders...</p> : null}
                   {!pagedOrders.length ? <p className="empty-text">No orders found in this tab.</p> : null}
                 </div>
 
-                {filteredOrders.length > WORKBENCH_ORDER_PAGE_SIZE ? (
+                {Number(ordersList?.total || 0) > WORKBENCH_ORDER_PAGE_SIZE ? (
                   <div className="pager-row">
                     <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.max(1, prev - 1))} disabled={orderPage <= 1}>Previous</button>
-                    <span>Page {Math.min(orderPage, filteredOrderPageCount)} / {filteredOrderPageCount}</span>
+                    <span>Page {Math.min(orderPage, filteredOrderPageCount)} / {filteredOrderPageCount} • {Number(ordersList?.total || 0).toLocaleString('en-IN')} orders</span>
                     <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.min(filteredOrderPageCount, prev + 1))} disabled={orderPage >= filteredOrderPageCount}>Next</button>
                   </div>
                 ) : null}
