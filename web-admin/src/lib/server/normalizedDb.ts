@@ -335,7 +335,6 @@ export async function syncNormalizedState(state: AppState) {
   await safeUpsert('indubindu_orders', orders, 'id');
   await safeUpsert('indubindu_order_items', items, 'id');
   await safeUpsert('indubindu_inventory_products', products, 'id');
-  await safeUpsert('indubindu_inventory_variants', variants, 'id');
   await safeUpsert('indubindu_team_users', users, 'id');
   await safeUpsert('indubindu_timeline_comments', comments, 'id');
   return true;
