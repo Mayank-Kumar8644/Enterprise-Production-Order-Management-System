@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { getDashboardPayload } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
-import { getDashboardStatsFromDb } from '@/lib/server/normalizedDb';
+import { getDashboardPayloadFromDb, getDashboardStatsFromDb } from '@/lib/server/normalizedDb';
 import { getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
       forceSync: syncRequested,
       skipSync: !syncRequested,
     });
-    const payload = getDashboardPayload(state);
+    const payload = await getDashboardPayloadFromDb(state) || getDashboardPayload(state);
     const dbStats = await getDashboardStatsFromDb();
     if (dbStats) {
       payload.stats = {

@@ -911,7 +911,9 @@ export default function DashboardPage() {
     if (!updatedRow?.id) return;
     setPayload((prev) => prev ? {
       ...prev,
-      readyInventory: prev.readyInventory.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row),
+      readyInventory: prev.readyInventory.some((row) => row.id === updatedRow.id)
+        ? prev.readyInventory.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row)
+        : [...prev.readyInventory, updatedRow as InventoryRow],
     } : prev);
     setInventoryQtyDraft((prev) => ({
       ...prev,
@@ -2623,14 +2625,23 @@ export default function DashboardPage() {
     }
   }, [stateId, applyItemPatch, showNotice]);
 
-  const adjustInventoryQuantity = useCallback(async (inventoryId: string, delta: number) => {
+  const adjustInventoryQuantity = useCallback(async (row: InventoryRow, delta: number) => {
     if (!delta) return;
     setSaving(true);
     setError(null);
     try {
       const updatedRow = await apiPatch<InventoryRow>('/api/inventory', {
         action: 'adjust',
-        inventoryId,
+        inventoryId: row.id,
+        sku: displayCatalogCode(row),
+        size: row.size,
+        productId: row.productId,
+        productTitle: row.productTitle,
+        productHandle: row.productHandle,
+        productType: row.productType,
+        productVendor: row.productVendor,
+        imageUrl: row.imageUrl,
+        onlineStoreUrl: row.onlineStoreUrl,
         delta,
       }, stateId);
       applyInventoryPatch(updatedRow);
@@ -2644,7 +2655,7 @@ export default function DashboardPage() {
     }
   }, [stateId, applyInventoryPatch, showNotice]);
 
-  const setInventoryQuantity = useCallback(async (inventoryId: string, quantity: number) => {
+  const setInventoryQuantity = useCallback(async (row: InventoryRow, quantity: number) => {
     if (!Number.isFinite(quantity) || quantity < 0) {
       showNotice('error', 'Quantity must be a non-negative number.', { durationMs: 3500 });
       return;
@@ -2654,7 +2665,16 @@ export default function DashboardPage() {
     try {
       const updatedRow = await apiPatch<InventoryRow>('/api/inventory', {
         action: 'set-quantity',
-        inventoryId,
+        inventoryId: row.id,
+        sku: displayCatalogCode(row),
+        size: row.size,
+        productId: row.productId,
+        productTitle: row.productTitle,
+        productHandle: row.productHandle,
+        productType: row.productType,
+        productVendor: row.productVendor,
+        imageUrl: row.imageUrl,
+        onlineStoreUrl: row.onlineStoreUrl,
         quantity: Math.floor(quantity),
       }, stateId);
       applyInventoryPatch(updatedRow);
@@ -3145,7 +3165,7 @@ export default function DashboardPage() {
                                   className="solid-btn"
                                   onClick={() => {
                                     const value = Math.floor(Number(inventoryQtyDraft[row.id] || row.quantity || 0));
-                                    void setInventoryQuantity(row.id, value);
+                                    void setInventoryQuantity(row, value);
                                   }}
                                   disabled={saving}
                                 >
@@ -3156,8 +3176,8 @@ export default function DashboardPage() {
                             <td>{row.isManualQuantity ? 'manual' : row.source}</td>
                             <td>
                               <div className="action-row">
-                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row.id, -1)} disabled={saving || row.quantity <= 0}>-1</button>
-                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row.id, 1)} disabled={saving}>+1</button>
+                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row, -1)} disabled={saving || row.quantity <= 0}>-1</button>
+                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row, 1)} disabled={saving}>+1</button>
                                 <button
                                   className="solid-btn"
                                   onClick={() => {
@@ -3168,7 +3188,7 @@ export default function DashboardPage() {
                                       showNotice('error', 'Enter a non-zero number.', { durationMs: 3000 });
                                       return;
                                     }
-                                    void adjustInventoryQuantity(row.id, delta);
+                                    void adjustInventoryQuantity(row, delta);
                                   }}
                                   disabled={saving}
                                 >Adjust</button>

@@ -59,6 +59,17 @@ const normalizeSize = (value: unknown) => {
   return STANDARD_SIZES.includes(compact) ? compact : (raw || 'NA');
 };
 
+const shouldUseSizedInventory = (product: any) => {
+  const title = normalizeText(product?.title);
+  const type = normalizeText(product?.product_type || product?.productType);
+  const haystack = `${title} ${type}`.toLowerCase();
+  if (/\bfabric\b|\bsaree\b/.test(haystack)) return false;
+  if (/\bdupatta\b/.test(haystack) && !/\b(kurta|pants|salwar|set|coord|co-ord)\b/.test(haystack)) return false;
+  return true;
+};
+
+const inventorySizeListForProduct = (product: any) => shouldUseSizedInventory(product) ? STANDARD_SIZES : ['NA'];
+
 const orderCustomerId = (order: Pick<Order, 'customerEmail' | 'phone' | 'customer'>) => {
   const email = normalizeEmail(order.customerEmail);
   if (email) return `email:${email}`;
@@ -265,7 +276,7 @@ export async function syncNormalizedState(state: AppState) {
   for (const [productCode, rows] of inventoryByProduct.entries()) {
     const seed = rows[0];
     const hasSize = rows.some((row) => STANDARD_SIZES.includes(normalizeSize(row.size)));
-    const isSized = hasSize && !/saree|dupatta|dupatta|fabric/i.test(`${seed.productTitle || ''} ${seed.productType || ''}`);
+    const isSized = hasSize || shouldUseSizedInventory({ title: seed.productTitle, product_type: seed.productType });
     const sizeList = isSized ? STANDARD_SIZES : ['NA'];
     const qtyBySize = new Map(rows.map((row) => [normalizeSize(row.size), row]));
     const total = sizeList.reduce((sum, size) => sum + Math.max(0, Number(qtyBySize.get(size)?.quantity || 0)), 0);
@@ -833,6 +844,156 @@ export async function getDashboardStatsFromDb() {
   } satisfies Partial<DashboardStats>;
 }
 
+const mapDbOrderRow = (order: any, items: any[] = []) => ({
+  id: String(order.id || ''),
+  shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
+  orderNumber: normalizeText(order.order_number),
+  customer: normalizeText(order.customer_name),
+  phone: normalizeText(order.customer_phone) || undefined,
+  customerEmail: normalizeEmail(order.customer_email) || undefined,
+  address: normalizeText(order.address) || undefined,
+  pincode: normalizeText(order.pincode) || undefined,
+  paymentType: normalizeText(order.payment_type) as any,
+  financialStatus: normalizeText(order.financial_status) || undefined,
+  fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
+  orderValue: Number(order.order_value || 0),
+  status: normalizeText(order.status) as any,
+  orderNotes: normalizeText(order.order_notes) || undefined,
+  totalItems: Math.max(0, Number(order.total_items || items.length)),
+  dueDate: normalizeText(order.due_date) || normalizeText(order.created_at).slice(0, 10),
+  createdAt: normalizeText(order.created_at) || undefined,
+  updatedAt: normalizeText(order.updated_at) || undefined,
+  shippingMethod: normalizeText(order.shipping_method) || undefined,
+  awbNumber: normalizeText(order.awb_number) || undefined,
+  cancelledAt: normalizeText(order.cancelled_at) || undefined,
+  items: items.map((item) => ({
+    ...mapDbItem(item, String(order.id || '')),
+    orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
+    createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
+    dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
+  })),
+});
+
+export async function getReadyInventoryFromDb() {
+  if (!supabase) return null;
+
+  const [{ data: products, error: productsError }, { data: variants, error: variantsError }] = await Promise.all([
+    supabase.from('indubindu_inventory_products').select('*').order('title', { ascending: true }),
+    supabase.from('indubindu_inventory_variants').select('*'),
+  ]);
+  if (productsError) {
+    if (okTableMissing(productsError)) return null;
+    throw new Error(productsError.message);
+  }
+  if (variantsError) {
+    if (okTableMissing(variantsError)) return null;
+    throw new Error(variantsError.message);
+  }
+
+  const variantsByProductSize = new Map<string, any>();
+  (variants || []).forEach((variant: any) => {
+    variantsByProductSize.set(`${normalizeText(variant.product_id)}::${normalizeSize(variant.size)}`, variant);
+  });
+
+  return (products || []).flatMap((product: any) => {
+    const productId = normalizeText(product.id);
+    const productCode = extractCatalogCode(product.product_code) || extractCatalogCode(product.title) || normalizeText(product.product_code) || productId;
+    return inventorySizeListForProduct(product).map((size) => {
+      const variant = variantsByProductSize.get(`${productId}::${size}`);
+      return {
+        id: normalizeText(variant?.id) || `${productId}-${size}`,
+        sku: productCode,
+        size,
+        quantity: Math.max(0, Number(variant?.quantity || 0)),
+        source: normalizeText(variant?.source) || 'manual',
+        isManualQuantity: variant ? variant.is_manual_quantity !== false : true,
+        productId,
+        productHandle: normalizeText(product.handle) || undefined,
+        productTitle: normalizeText(product.title) || productCode,
+        productVendor: normalizeText(product.vendor) || undefined,
+        productType: normalizeText(product.product_type) || undefined,
+        imageUrl: normalizeText(product.image_url) || undefined,
+        onlineStoreUrl: normalizeText(product.online_store_url) || undefined,
+      };
+    });
+  });
+}
+
+export async function getDashboardPayloadFromDb(fallbackState: AppState) {
+  if (!supabase) return null;
+
+  const activeOrders: any[] = [];
+  let from = 0;
+  const pageSize = 1000;
+  while (true) {
+    const { data, error } = await supabase
+      .from('indubindu_orders')
+      .select('*')
+      .not('status', 'in', '(shipped,delivered,cancelled)')
+      .order('created_at', { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+    activeOrders.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  const orderIds = activeOrders.map((order) => normalizeText(order.id)).filter(Boolean);
+  const itemsByOrder = new Map<string, any[]>();
+  for (const idChunk of chunk(orderIds, 500)) {
+    const { data: items, error } = await supabase
+      .from('indubindu_order_items')
+      .select('*')
+      .in('order_id', idChunk)
+      .order('created_at', { ascending: true });
+    if (error) throw new Error(error.message);
+    (items || []).forEach((item: any) => {
+      const orderId = normalizeText(item.order_id);
+      const bucket = itemsByOrder.get(orderId) || [];
+      bucket.push(item);
+      itemsByOrder.set(orderId, bucket);
+    });
+  }
+
+  const orders = activeOrders.map((order) => mapDbOrderRow(order, itemsByOrder.get(normalizeText(order.id)) || []));
+  const stats = await getDashboardStatsFromDb();
+  const readyInventory = await getReadyInventoryFromDb();
+
+  return {
+    stats: {
+      totalOrders: stats?.totalOrders || orders.length,
+      codPending: stats?.codPending || 0,
+      prepaidPending: stats?.prepaidPending || 0,
+      inManufacturing: stats?.inManufacturing || orders.filter((order) => order.status === 'confirmed' || order.items.some((item: any) => !['pendingConfirmation', 'confirmed'].includes(String(item.currentStage || '')))).length,
+      readyToShip: stats?.readyToShip || 0,
+      shipped: stats?.shipped || 0,
+      delivered: stats?.delivered || 0,
+      cancelled: stats?.cancelled || 0,
+      delayedOrders: orders.filter((order) => Date.parse(String(order.dueDate || '')) < Date.now()).length,
+      lowFabricAlerts: 0,
+    },
+    codPendingOrders: orders.filter((order) => order.paymentType === 'cod' && order.status === 'pendingConfirmation'),
+    prepaidPendingOrders: orders.filter((order) => order.paymentType === 'prepaid' && order.status === 'pendingConfirmation'),
+    allOrders: orders,
+    workers: fallbackState.users || [],
+    fabricInventory: fallbackState.fabricInventory || [],
+    productFabricRules: fallbackState.productFabricRules || [],
+    readyInventory: readyInventory || fallbackState.inventory || [],
+    archivedMetrics: fallbackState.archivedMetrics || {
+      archivedOrderCount: 0,
+      archivedShippedCount: 0,
+      archivedCancelledCount: 0,
+      archivedDeliveredCount: 0,
+      productCounts: {},
+      qcDecisionCount: 0,
+      qcRejectedCount: 0,
+    },
+  };
+}
+
 export async function updateOrderInDb(orderId: string, payload: Record<string, any>) {
   if (!supabase) return null;
   const id = normalizeText(orderId);
@@ -928,7 +1089,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   if (itemPatch) {
     let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', id);
-    if (action === 'confirm') query = query.eq('workflow_status', 'pendingConfirmation');
+    if (action === 'confirm') query = query.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
     const { error } = await query;
     if (error) {
       const message = String(error.message || '');
@@ -936,7 +1097,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         const retryPatch = { ...itemPatch };
         delete retryPatch.inventory_status;
         let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', id);
-        if (action === 'confirm') retryQuery = retryQuery.eq('workflow_status', 'pendingConfirmation');
+        if (action === 'confirm') retryQuery = retryQuery.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
         const retry = await retryQuery;
         if (!retry.error) {
           const updatedDetails = await getOrderDetailsFromDb(id);
@@ -980,7 +1141,7 @@ const mapDbItem = (item: any, fallbackOrderId = '') => {
     orderId: String(item.order_id || fallbackOrderId),
     orderNumber: normalizeText(item.order_number),
     productName: normalizeText(item.product_name),
-    sku: normalizeText(item.sku),
+    sku: normalizeText(item.product_code) || extractCatalogCode(item.product_name) || normalizeText(item.sku),
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),
@@ -1158,15 +1319,16 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
   }
   let row = rows?.[0];
   if (!row) {
-    const productCode = sku || normalizeText(payload.productCode) || inventoryId;
+    const productCode = extractCatalogCode(sku) || extractCatalogCode(payload.productTitle) || normalizeText(payload.productCode) || sku || inventoryId;
+    const requestedProductId = normalizeText(payload.productId);
     const { data: productRow, error: productError } = await supabase
       .from('indubindu_inventory_products')
       .select('id, product_code, title')
-      .or(`product_code.eq.${productCode},id.eq.${productCode}`)
+      .or(`product_code.eq.${productCode},id.eq.${requestedProductId || productCode}`)
       .limit(1);
     if (productError && !okTableMissing(productError)) throw new Error(productError.message);
     const resolvedProductRow = Array.isArray(productRow) ? productRow[0] : productRow;
-    const productId = normalizeText(resolvedProductRow?.id) || normalizeText(productCode) || inventoryId || `product-${size || 'na'}`;
+    const productId = normalizeText(resolvedProductRow?.id) || requestedProductId || normalizeText(productCode) || inventoryId || `product-${size || 'na'}`;
     if (!resolvedProductRow) {
       const { error: productUpsertError } = await supabase
         .from('indubindu_inventory_products')

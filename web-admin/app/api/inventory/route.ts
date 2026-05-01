@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { updateInventoryInDb } from '@/lib/server/normalizedDb';
+import { getReadyInventoryFromDb, updateInventoryInDb } from '@/lib/server/normalizedDb';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
@@ -12,8 +12,9 @@ export async function GET(request: Request) {
     const sku = String(url.searchParams.get('sku') || '').trim();
     const size = String(url.searchParams.get('size') || '').trim();
 
-    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
-    let rows = [...state.inventory];
+    const normalizedRows = await getReadyInventoryFromDb();
+    const state = normalizedRows ? null : await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
+    let rows: any[] = normalizedRows ? [...normalizedRows] : [...(state?.inventory || [])];
 
     if (sku) {
       rows = rows.filter((entry) => entry.sku === sku);
