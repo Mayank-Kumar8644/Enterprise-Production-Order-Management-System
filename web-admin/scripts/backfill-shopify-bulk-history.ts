@@ -1,5 +1,8 @@
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
+import { createWriteStream } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { syncShopifyPreviewPayloadToNormalized } from '../src/lib/server/normalizedDb';
 import { SHOPIFY_PREVIEW_URL, SUPABASE_ANON_KEY } from '../src/lib/server/env';
 
@@ -138,9 +141,16 @@ const flushOrders = async (orders: any[]) => {
   console.log(JSON.stringify({ imported: orders.length }));
 };
 
-const importJsonl = async (url: string) => {
+const importJsonl = async (url: string, savePath?: string) => {
   const response = await fetch(url);
   if (!response.ok || !response.body) throw new Error(`Could not download Shopify bulk JSONL (${response.status}).`);
+
+  let fileWriter: ReturnType<typeof createWriteStream> | null = null;
+  let fileClosed = false;
+  if (savePath) {
+    await mkdir(dirname(savePath), { recursive: true });
+    fileWriter = createWriteStream(savePath, { encoding: 'utf8' });
+  }
 
   const orders = new Map<string, any>();
   const children = new Map<string, any[]>();
@@ -150,6 +160,7 @@ const importJsonl = async (url: string) => {
   for await (const line of lines) {
     const text = String(line || '').trim();
     if (!text) continue;
+    if (fileWriter) fileWriter.write(text + '\n');
     const entry = JSON.parse(text);
     const id = String(entry?.id || '').trim();
     const parentId = String(entry?.__parentId || '').trim();
@@ -160,6 +171,13 @@ const importJsonl = async (url: string) => {
     } else if (id) {
       orders.set(id, entry);
     }
+  }
+  if (fileWriter && !fileClosed) {
+    await new Promise<void>((resolve, reject) => {
+      fileWriter!.end(() => resolve());
+      fileWriter!.on('error', reject);
+    });
+    fileClosed = true;
   }
 
   let batch: any[] = [];
@@ -180,8 +198,18 @@ const importJsonl = async (url: string) => {
 const run = async () => {
   const start = new Date(process.argv[2] || DEFAULT_START);
   const end = new Date(process.argv[3] || DEFAULT_END);
+  const directUrl = String(process.env.INDUBINDU_BULK_DOWNLOAD_URL || '').trim();
+  const directUrlFile = String(process.env.INDUBINDU_BULK_DOWNLOAD_URL_FILE || '').trim();
+  const savePath = String(process.env.INDUBINDU_BULK_JSONL_PATH || '').trim();
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start >= end) {
     throw new Error('Usage: tsx scripts/backfill-shopify-bulk-history.ts [start-iso-date] [end-iso-date]');
+  }
+
+  if (directUrl || directUrlFile) {
+    const resolvedUrl = directUrl || String(await import('node:fs/promises').then((fs) => fs.readFile(directUrlFile, 'utf8'))).trim();
+    if (!resolvedUrl) throw new Error('Bulk download URL was provided but empty.');
+    await importJsonl(resolvedUrl, savePath || undefined);
+    return;
   }
 
   const orderQuery = `created_at:>=${start.toISOString()} created_at:<${end.toISOString()} status:any`;
@@ -193,7 +221,7 @@ const run = async () => {
   }
 
   const downloadUrl = await waitForBulkUrl();
-  await importJsonl(downloadUrl);
+  await importJsonl(downloadUrl, savePath || undefined);
 };
 
 run().catch((error) => {

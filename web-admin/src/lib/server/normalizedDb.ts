@@ -551,21 +551,39 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
   }
   if (!customer) return null;
 
-  const { data: orders, error: ordersError } = await supabase
+  const { data: allOrders, error: allOrdersError } = await supabase
     .from('indubindu_orders')
     .select('id, order_number, created_at, status, fulfillment_status, order_value, total_items')
     .eq('customer_id', customer.id)
+    .order('created_at', { ascending: false });
+  if (allOrdersError) throw new Error(allOrdersError.message);
+
+  const orders = (allOrders || []).slice(0, 5);
+  const totalOrders = (allOrders || []).length;
+  const deliveredOrders = (allOrders || []).filter((order: any) => {
+    const status = normalizeText(order.status).toLowerCase();
+    const fulfillment = normalizeText(order.fulfillment_status).toLowerCase();
+    return status === 'delivered' || fulfillment === 'fulfilled';
+  }).length;
+  const cancelledOrders = (allOrders || []).filter((order: any) => normalizeText(order.status).toLowerCase() === 'cancelled').length;
+
+  const { data: recentProducts, error: recentProductsError } = await supabase
+    .from('indubindu_orders')
+    .select('id')
+    .eq('customer_id', customer.id)
     .order('created_at', { ascending: false })
-    .limit(5);
-  if (ordersError) throw new Error(ordersError.message);
+    .limit(25);
+  if (recentProductsError) throw new Error(recentProductsError.message);
 
   const orderIds = (orders || []).map((order: any) => String(order.id || '')).filter(Boolean);
+  const recentOrderIds = (recentProducts || []).map((order: any) => String(order.id || '')).filter(Boolean);
   let productNamesByOrderId = new Map<string, string[]>();
-  if (orderIds.length) {
+  let previousProducts: string[] = [];
+  if (orderIds.length || recentOrderIds.length) {
     const { data: items, error: itemsError } = await supabase
       .from('indubindu_order_items')
       .select('order_id, product_name')
-      .in('order_id', orderIds);
+      .in('order_id', Array.from(new Set([...orderIds, ...recentOrderIds])));
     if (itemsError) throw new Error(itemsError.message);
     productNamesByOrderId = (items || []).reduce((map: Map<string, string[]>, item: any) => {
       const orderId = String(item.order_id || '');
@@ -575,6 +593,11 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
       map.set(orderId, bucket);
       return map;
     }, new Map<string, string[]>());
+    previousProducts = Array.from(new Set(
+      (items || [])
+        .map((item: any) => normalizeText(item.product_name))
+        .filter(Boolean)
+    )).slice(0, 8);
   }
 
   const orderRows = (orders || []).map((order: any) => ({
@@ -589,14 +612,104 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
   }));
 
   return {
-    totalOrders: Number(customer.total_orders || 0),
-    deliveredOrders: Number(customer.delivered_orders || 0),
-    rtoOrders: Number(customer.rto_orders || 0),
-    cancelledOrders: Number(customer.cancelled_orders || 0),
+    totalOrders,
+    deliveredOrders,
+    rtoOrders: cancelledOrders,
+    cancelledOrders,
     totalSpent: Number(customer.total_spent || 0),
     orders: orderRows,
-    previousProducts: [],
+    previousProducts,
     source: 'supabase',
+  };
+}
+
+export async function getOrderDetailsFromDb(orderId: string) {
+  if (!supabase) return null;
+  const id = normalizeText(orderId);
+  if (!id) return null;
+
+  const { data: order, error: orderError } = await supabase
+    .from('indubindu_orders')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (orderError) {
+    if (okTableMissing(orderError)) return null;
+    throw new Error(orderError.message);
+  }
+  if (!order) return null;
+
+  const { data: items, error: itemsError } = await supabase
+    .from('indubindu_order_items')
+    .select('*')
+    .eq('order_id', id)
+    .order('created_at', { ascending: true });
+  if (itemsError) throw new Error(itemsError.message);
+
+  const { data: comments, error: commentsError } = await supabase
+    .from('indubindu_timeline_comments')
+    .select('*')
+    .eq('order_id', id)
+    .order('created_at', { ascending: true });
+  if (commentsError && !okTableMissing(commentsError)) throw new Error(commentsError.message);
+
+  const mappedItems = (items || []).map((item: any) => ({
+    id: String(item.id || ''),
+    orderId: String(item.order_id || id),
+    orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
+    productName: normalizeText(item.product_name),
+    sku: normalizeText(item.sku),
+    size: normalizeText(item.size) || 'NA',
+    quantity: Math.max(1, Number(item.quantity || 1)),
+    barcode: normalizeText(item.barcode),
+    currentStage: normalizeText(item.workflow_status) || 'pendingConfirmation',
+    workflowStatus: normalizeText(item.workflow_status) || 'pendingConfirmation',
+    inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : undefined,
+    inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used || 0)),
+    inventoryStatus: normalizeText(item.inventory_status) as any || undefined,
+    itemNotes: normalizeText(item.item_notes) || undefined,
+    unitPrice: Number(item.unit_price || 0),
+    linePrice: Number(item.line_price || 0),
+    createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
+    dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
+    productImage: normalizeText(item.image_url) || undefined,
+    variantId: normalizeText(item.variant_id) || undefined,
+    stageTimeline: [],
+  }));
+
+  return {
+    order: {
+      id: String(order.id || ''),
+      shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
+      orderNumber: normalizeText(order.order_number),
+      customer: normalizeText(order.customer_name),
+      phone: normalizeText(order.customer_phone) || undefined,
+      customerEmail: normalizeEmail(order.customer_email) || undefined,
+      address: normalizeText(order.address) || undefined,
+      pincode: normalizeText(order.pincode) || undefined,
+      paymentType: normalizeText(order.payment_type) as 'cod' | 'prepaid',
+      financialStatus: normalizeText(order.financial_status) || undefined,
+      fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
+      orderValue: Number(order.order_value || 0),
+      status: normalizeText(order.status) as any,
+      orderNotes: normalizeText(order.order_notes) || undefined,
+      timelineComments: (comments || []).map((comment: any) => ({
+        id: String(comment.id || ''),
+        authorId: normalizeText(comment.author_id) || undefined,
+        authorName: normalizeText(comment.author_name) || 'User',
+        authorRole: normalizeText(comment.author_role) || undefined,
+        message: normalizeText(comment.message),
+        createdAt: normalizeText(comment.created_at) || new Date().toISOString(),
+      })),
+      totalItems: Math.max(0, Number(order.total_items || mappedItems.length)),
+      createdAt: normalizeText(order.created_at) || new Date().toISOString(),
+      updatedAt: normalizeText(order.updated_at) || normalizeText(order.created_at) || new Date().toISOString(),
+      dueDate: normalizeText(order.due_date) || normalizeText(order.created_at).slice(0, 10),
+      shippingMethod: normalizeText(order.shipping_method) || undefined,
+      awbNumber: normalizeText(order.awb_number) || undefined,
+      cancelledAt: normalizeText(order.cancelled_at) || undefined,
+      items: mappedItems,
+    },
   };
 }
 
