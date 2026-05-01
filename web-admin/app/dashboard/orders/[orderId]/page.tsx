@@ -216,6 +216,14 @@ export default function OrderDetailsPage() {
     setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
   }, [orderId]);
 
+  const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
+    if (!updatedItem?.id) return;
+    setOrder((prev) => prev ? {
+      ...prev,
+      items: prev.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+    } : prev);
+  }, []);
+
   const loadOrder = useCallback(async (options?: { background?: boolean }) => {
     if (!orderId) return;
     if (!options?.background) {
@@ -384,19 +392,19 @@ export default function OrderDetailsPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch(`/api/orders/${order.id}`, {
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, {
         action: 'comment',
         comment: message,
       }, stateId);
       setTimelineDraft('');
-      await loadOrder();
+      applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
       setInfo('Comment added to timeline.');
     } catch (err) {
       setError((err as Error).message || 'Unable to add comment.');
     } finally {
       setSaving(false);
     }
-  }, [order, timelineDraft, stateId, loadOrder, setInfo]);
+  }, [order, timelineDraft, stateId, applyOrderPayload, readyInventory, setInfo]);
 
   const saveItemChanges = useCallback(async (item: ItemRow) => {
     setSaving(true);
@@ -418,15 +426,15 @@ export default function OrderDetailsPage() {
         return;
       }
 
-      await apiPatch(`/api/items/${item.id}`, { batch }, stateId);
-      await loadOrder();
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, { batch }, stateId);
+      applyItemPatch(updatedItem);
       setInfo('Item updated.');
     } catch (err) {
       setError((err as Error).message || 'Unable to update item.');
     } finally {
       setSaving(false);
     }
-  }, [itemSizeDraft, itemNoteDraft, stateId, loadOrder, setInfo]);
+  }, [itemSizeDraft, itemNoteDraft, stateId, applyItemPatch, setInfo]);
 
   const runQc = useCallback(async (item: ItemRow, approved: boolean) => {
     setSaving(true);
@@ -436,19 +444,19 @@ export default function OrderDetailsPage() {
         ? undefined
         : window.prompt('Enter QC rejection reason', 'Quality issue') || 'QC rejection';
 
-      await apiPatch(`/api/items/${item.id}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'qc',
         approved,
         rejectionReason,
       }, stateId);
-      await loadOrder();
+      applyItemPatch(updatedItem);
       setInfo(approved ? 'QC approved.' : 'QC rejected.');
     } catch (err) {
       setError((err as Error).message || 'QC update failed.');
     } finally {
       setSaving(false);
     }
-  }, [stateId, loadOrder, setInfo]);
+  }, [stateId, applyItemPatch, setInfo]);
 
   const advanceItem = useCallback(async (item: ItemRow) => {
     const current = String(item.currentStage || item.workflowStatus || '');
@@ -461,18 +469,18 @@ export default function OrderDetailsPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch(`/api/items/${item.id}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'transition',
         nextStage,
       }, stateId);
-      await loadOrder();
+      applyItemPatch(updatedItem);
       setInfo('Item advanced successfully.');
     } catch (err) {
       setError((err as Error).message || 'Unable to advance item stage.');
     } finally {
       setSaving(false);
     }
-  }, [stateId, loadOrder, setInfo]);
+  }, [stateId, applyItemPatch, setInfo]);
 
   return (
     <main className="page-shell">

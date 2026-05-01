@@ -1,5 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
+import { updateItemInDb } from '@/lib/server/normalizedDb';
 import { updateItem } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 
@@ -142,6 +143,8 @@ export async function PATCH(
     }
 
     const stateId = getStateIdFromRequest(request);
+    const normalizedItem = await updateItemInDb(itemId, payloadRecord as Record<string, any>);
+    if (normalizedItem) return ok(normalizedItem);
 
     const nextState = await mutateState(async (state) => {
       if (batch) {

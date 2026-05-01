@@ -1,5 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
+import { updateInventoryInDb } from '@/lib/server/normalizedDb';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
@@ -44,6 +45,9 @@ export async function PATCH(request: Request) {
     const inventoryId = String((payload as Record<string, unknown>).inventoryId || '').trim();
     const sku = String((payload as Record<string, unknown>).sku || '').trim();
     const size = String((payload as Record<string, unknown>).size || '').trim();
+
+    const normalizedRow = await updateInventoryInDb(payload as Record<string, any>);
+    if (normalizedRow) return ok(normalizedRow);
 
     const nextState = await mutateState((state) => {
       const entry = inventoryId

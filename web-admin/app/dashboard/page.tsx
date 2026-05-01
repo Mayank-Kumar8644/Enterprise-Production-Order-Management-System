@@ -886,6 +886,37 @@ export default function DashboardPage() {
     return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
   }, [payload, currentOrders, activeOrderId]);
 
+  const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
+    if (!updatedItem?.id) return;
+    setPayload((prev) => prev ? {
+      ...prev,
+      allOrders: prev.allOrders.map((order) => ({
+        ...order,
+        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+      })),
+      codPendingOrders: prev.codPendingOrders.map((order) => ({
+        ...order,
+        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+      })),
+      prepaidPendingOrders: prev.prepaidPendingOrders.map((order) => ({
+        ...order,
+        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+      })),
+    } : prev);
+  }, []);
+
+  const applyInventoryPatch = useCallback((updatedRow: Partial<InventoryRow> | null | undefined) => {
+    if (!updatedRow?.id) return;
+    setPayload((prev) => prev ? {
+      ...prev,
+      readyInventory: prev.readyInventory.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row),
+    } : prev);
+    setInventoryQtyDraft((prev) => ({
+      ...prev,
+      [updatedRow.id as string]: String(Math.max(0, Math.floor(Number(updatedRow.quantity || 0)))),
+    }));
+  }, []);
+
   const hasPendingInventoryDecision = useMemo(() => {
     if (!activeOrder) return false;
     return activeOrder.items.some((item) => typeof item.inventoryUsed !== 'boolean');
@@ -993,10 +1024,10 @@ export default function DashboardPage() {
         return;
       }
 
-      await apiPatch(`/api/items/${item.id}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         batch: batchPayload,
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      applyItemPatch(updatedItem);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Item updated successfully.');
@@ -1053,13 +1084,13 @@ export default function DashboardPage() {
         }
       }
 
-      await apiPatch(`/api/items/${item.id}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'inventory-decision',
         useInventory,
         inventoryId,
         inventoryQuantityUsed,
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      applyItemPatch(updatedItem);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Inventory decision saved.');
@@ -1088,27 +1119,28 @@ export default function DashboardPage() {
           return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
         });
       const exactCandidate = candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(item.size));
+      let updatedItem: ItemRow | null = null;
 
       if (exactCandidate) {
-        await apiPatch(`/api/items/${item.id}`, {
+        updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
           action: 'inventory-decision',
           useInventory: true,
           inventoryId: exactCandidate.id,
           inventoryQuantityUsed: Math.max(1, Math.min(Math.floor(Number(item.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0)))),
         }, stateId);
       } else {
-        await apiPatch(`/api/items/${item.id}`, {
+        updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
           action: 'inventory-decision',
           useInventory: false,
         }, stateId);
       }
 
-      await apiPatch(`/api/items/${item.id}`, {
+      updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'generate-qr',
         workerId: currentUser?.id,
       }, stateId);
 
-      await loadDashboard(stateId, false, true);
+      applyItemPatch(updatedItem);
       setFocusedItemId(item.id);
       setManufacturingTab('pending');
       setRecentGeneratedCodeIds((prev) => Array.from(new Set([item.id, ...prev])));
@@ -1120,7 +1152,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [payload, stateId, currentUser?.id, loadDashboard, showNotice]);
+  }, [payload, stateId, currentUser?.id, applyItemPatch, showNotice]);
 
   const runQc = async (item: ItemRow, approved: boolean) => {
     if (!ensureWritableState()) return;
@@ -1132,14 +1164,14 @@ export default function DashboardPage() {
         ? undefined
         : window.prompt('Enter QC rejection reason', 'Quality issue') || 'QC rejection';
 
-      await apiPatch(`/api/items/${item.id}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'qc',
         approved,
         rejectionReason,
         inspectorId: currentUser?.id,
       }, stateId);
 
-      await loadDashboard(stateId, false, true);
+      applyItemPatch(updatedItem);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', approved ? 'QC approved and updated.' : 'QC rejection saved.');
@@ -1164,11 +1196,11 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch(`/api/items/${item.id}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'transition',
         nextStage,
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      applyItemPatch(updatedItem);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Item stage advanced.');
@@ -2064,8 +2096,6 @@ export default function DashboardPage() {
         : await apiPost<TeamUser[]>('/api/users', payload, stateId);
 
       setTeamUsers(nextUsers);
-      await loadTeamUsers(stateId);
-      await loadDashboard(stateId, false, true);
       setShowUserModal(false);
       resetUserForm();
       showNotice('success', editingUserId ? 'Team member updated.' : 'Team member added.');
@@ -2097,8 +2127,6 @@ export default function DashboardPage() {
     try {
       const nextUsers = await apiDelete<TeamUser[]>(`/api/users/${userId}`, stateId);
       setTeamUsers(nextUsers);
-      await loadTeamUsers(stateId);
-      await loadDashboard(stateId, false, true);
       showNotice('success', 'Team member removed.');
     } catch (err) {
       const message = (err as Error).message || 'Could not remove user.';
@@ -2550,11 +2578,11 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch(`/api/items/${itemId}`, {
+      const updatedItem = await apiPatch<ItemRow>(`/api/items/${itemId}`, {
         action: 'transition',
         nextStage,
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      applyItemPatch(updatedItem);
       showNotice('success', 'Item stage updated.');
     } catch (err) {
       const message = (err as Error).message || 'Could not update stage.';
@@ -2563,19 +2591,19 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [stateId, loadDashboard, showNotice]);
+  }, [stateId, applyItemPatch, showNotice]);
 
   const adjustInventoryQuantity = useCallback(async (inventoryId: string, delta: number) => {
     if (!delta) return;
     setSaving(true);
     setError(null);
     try {
-      await apiPatch('/api/inventory', {
+      const updatedRow = await apiPatch<InventoryRow>('/api/inventory', {
         action: 'adjust',
         inventoryId,
         delta,
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      applyInventoryPatch(updatedRow);
       showNotice('success', 'Inventory adjusted successfully.');
     } catch (err) {
       const message = (err as Error).message || 'Inventory update failed.';
@@ -2584,7 +2612,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [stateId, loadDashboard, showNotice]);
+  }, [stateId, applyInventoryPatch, showNotice]);
 
   const setInventoryQuantity = useCallback(async (inventoryId: string, quantity: number) => {
     if (!Number.isFinite(quantity) || quantity < 0) {
@@ -2594,12 +2622,12 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch('/api/inventory', {
+      const updatedRow = await apiPatch<InventoryRow>('/api/inventory', {
         action: 'set-quantity',
         inventoryId,
         quantity: Math.floor(quantity),
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      applyInventoryPatch(updatedRow);
       showNotice('success', 'Inventory quantity saved.');
     } catch (err) {
       const message = (err as Error).message || 'Could not save quantity.';
@@ -2608,7 +2636,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [stateId, loadDashboard, showNotice]);
+  }, [stateId, applyInventoryPatch, showNotice]);
 
   const filteredInventoryRows = useMemo(() => {
     if (!payload) return [] as InventoryRow[];

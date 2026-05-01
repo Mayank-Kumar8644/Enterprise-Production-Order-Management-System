@@ -27,6 +27,11 @@ const normalizeText = (value: unknown) => String(value || '').trim();
 
 const normalizeEmail = (value: unknown) => normalizeText(value).toLowerCase();
 
+const mergeRaw = (raw: unknown, patch: Record<string, any>) => ({
+  ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, any> : {}),
+  ...patch,
+});
+
 export const extractCatalogCode = (value: unknown) => {
   const token = normalizeText(value);
   const matches = token.match(/\b[A-Z]{1,4}\d{1,3}[A-Z]\d{2,5}[A-Z]?\b/gi);
@@ -654,27 +659,10 @@ export async function getOrderDetailsFromDb(orderId: string) {
   if (commentsError && !okTableMissing(commentsError)) throw new Error(commentsError.message);
 
   const mappedItems = (items || []).map((item: any) => ({
-    id: String(item.id || ''),
-    orderId: String(item.order_id || id),
+    ...mapDbItem(item, id),
     orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
-    productName: normalizeText(item.product_name),
-    sku: normalizeText(item.sku),
-    size: normalizeText(item.size) || 'NA',
-    quantity: Math.max(1, Number(item.quantity || 1)),
-    barcode: normalizeText(item.barcode),
-    currentStage: normalizeText(item.workflow_status) || 'pendingConfirmation',
-    workflowStatus: normalizeText(item.workflow_status) || 'pendingConfirmation',
-    inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : undefined,
-    inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used || 0)),
-    inventoryStatus: normalizeText(item.inventory_status) as any || undefined,
-    itemNotes: normalizeText(item.item_notes) || undefined,
-    unitPrice: Number(item.unit_price || 0),
-    linePrice: Number(item.line_price || 0),
     createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
     dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
-    productImage: normalizeText(item.image_url) || undefined,
-    variantId: normalizeText(item.variant_id) || undefined,
-    stageTimeline: [],
   }));
 
   return {
@@ -982,6 +970,203 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   return {
     order,
     items: items || [],
+  };
+}
+
+const mapDbItem = (item: any, fallbackOrderId = '') => {
+  const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
+  return {
+    id: String(item.id || ''),
+    orderId: String(item.order_id || fallbackOrderId),
+    orderNumber: normalizeText(item.order_number),
+    productName: normalizeText(item.product_name),
+    sku: normalizeText(item.sku),
+    size: normalizeText(item.size) || 'NA',
+    quantity: Math.max(1, Number(item.quantity || 1)),
+    barcode: normalizeText(item.barcode),
+    currentStage: normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || 'pendingConfirmation',
+    workflowStatus: normalizeText(item.workflow_status) || normalizeText(raw.workflowStatus) || 'pendingConfirmation',
+    inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : raw.inventoryUsed,
+    inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used ?? raw.inventoryQuantityUsed ?? 0)),
+    inventoryStatus: normalizeText(item.inventory_status) as any || raw.inventoryStatus || undefined,
+    inventorySource: normalizeText(raw.inventorySource) || undefined,
+    itemNotes: normalizeText(item.item_notes) || normalizeText(raw.itemNotes) || undefined,
+    adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || undefined,
+    unitPrice: Number(item.unit_price || 0),
+    linePrice: Number(item.line_price || 0),
+    createdAt: normalizeText(item.created_at),
+    dueDate: normalizeText(item.due_date),
+    productImage: normalizeText(item.image_url) || undefined,
+    variantId: normalizeText(item.variant_id) || undefined,
+    assignedWorkerId: raw.assignedWorkerId ? Number(raw.assignedWorkerId) : undefined,
+    assignedWorkerName: normalizeText(raw.assignedWorkerName) || undefined,
+    qrGeneratedAt: normalizeText(raw.qrGeneratedAt) || undefined,
+    qrGeneratedBy: raw.qrGeneratedBy ? Number(raw.qrGeneratedBy) : undefined,
+    qcDecision: raw.qcDecision || undefined,
+    stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
+  };
+};
+
+export async function updateItemInDb(itemId: string, payload: Record<string, any>) {
+  if (!supabase) return null;
+  const id = normalizeText(itemId);
+  if (!id) throw new Error('itemId is required.');
+
+  const { data: existing, error: existingError } = await supabase
+    .from('indubindu_order_items')
+    .select('*')
+    .or(`id.eq.${id},barcode.eq.${id}`)
+    .maybeSingle();
+  if (existingError) {
+    if (okTableMissing(existingError)) return null;
+    throw new Error(existingError.message);
+  }
+  if (!existing) throw new Error('Item not found.');
+
+  const batch = payload.batch && typeof payload.batch === 'object' && !Array.isArray(payload.batch)
+    ? payload.batch as Record<string, any>
+    : null;
+  const source = batch || payload;
+  const action = normalizeText(payload.action);
+  const now = new Date().toISOString();
+  const patch: Record<string, any> = {};
+  const rawPatch: Record<string, any> = {};
+  const currentRaw = existing.raw && typeof existing.raw === 'object' ? existing.raw as Record<string, any> : {};
+
+  if (source.size !== undefined) patch.size = normalizeSize(source.size);
+  if (source.itemNotes !== undefined) patch.item_notes = normalizeText(source.itemNotes) || null;
+
+  const nextStage = normalizeText(source.nextStage);
+  if (nextStage) {
+    patch.workflow_status = nextStage;
+    rawPatch.currentStage = nextStage;
+    rawPatch.workflowStatus = nextStage;
+    rawPatch.stageTimeline = [
+      ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
+      { stage: nextStage, startedAt: now },
+    ];
+    if (nextStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(nextStage)) {
+      rawPatch.assignedWorkerId = undefined;
+      rawPatch.assignedWorkerName = undefined;
+    }
+  }
+
+  if (source.assignmentAction === 'assign' && source.workerId) {
+    const workerId = Number(source.workerId);
+    const { data: worker, error: workerError } = await supabase
+      .from('indubindu_team_users')
+      .select('id, name')
+      .eq('id', workerId)
+      .maybeSingle();
+    if (workerError && !okTableMissing(workerError)) throw new Error(workerError.message);
+    rawPatch.assignedWorkerId = workerId;
+    rawPatch.assignedWorkerName = normalizeText(worker?.name) || undefined;
+  } else if (source.assignmentAction === 'unassign') {
+    rawPatch.assignedWorkerId = undefined;
+    rawPatch.assignedWorkerName = undefined;
+  }
+
+  if (action === 'inventory-decision') {
+    const useInventory = !!payload.useInventory;
+    if (useInventory) {
+      patch.inventory_used = true;
+      patch.inventory_status = 'in_stock';
+      patch.inventory_quantity_used = Math.max(1, Math.floor(Number(payload.inventoryQuantityUsed || payload.quantityUsed || existing.quantity || 1)));
+      rawPatch.inventorySource = normalizeText(payload.inventoryId) || undefined;
+      patch.workflow_status = 'readyForQc';
+      rawPatch.currentStage = 'readyForQc';
+      rawPatch.workflowStatus = 'readyForQc';
+    } else {
+      patch.inventory_used = false;
+      patch.inventory_status = 'out_of_stock';
+      patch.inventory_quantity_used = 0;
+      patch.workflow_status = 'readyForCutting';
+      rawPatch.currentStage = 'readyForCutting';
+      rawPatch.workflowStatus = 'readyForCutting';
+    }
+    rawPatch.stageTimeline = [
+      ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
+      { stage: patch.workflow_status, startedAt: now },
+    ];
+  }
+
+  if (action === 'generate-qr') {
+    rawPatch.qrGeneratedAt = now;
+    rawPatch.qrGeneratedBy = payload.workerId ? Number(payload.workerId) : undefined;
+  }
+
+  if (action === 'qc') {
+    const approved = !!payload.approved;
+    const rejectionReason = normalizeText(payload.rejectionReason);
+    if (!approved && !rejectionReason) throw new Error('Rejection reason is required for QC rejection.');
+    const next = approved ? 'readyForPackaging' : 'readyForRework';
+    patch.workflow_status = next;
+    rawPatch.currentStage = next;
+    rawPatch.workflowStatus = next;
+    rawPatch.assignedWorkerId = undefined;
+    rawPatch.assignedWorkerName = undefined;
+    rawPatch.qcDecision = {
+      approved,
+      rejectionReason: approved ? undefined : rejectionReason,
+      inspectedAt: now,
+      inspectorId: payload.inspectorId ? Number(payload.inspectorId) : undefined,
+    };
+    rawPatch.stageTimeline = [
+      ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
+      { stage: next, startedAt: now },
+    ];
+  }
+
+  patch.raw = mergeRaw(existing.raw, rawPatch);
+
+  if (!Object.keys(patch).length) return mapDbItem(existing);
+  const { data, error } = await supabase
+    .from('indubindu_order_items')
+    .update(patch)
+    .eq('id', existing.id)
+    .select('*')
+    .maybeSingle();
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+  return data ? mapDbItem(data) : null;
+}
+
+export async function updateInventoryInDb(payload: Record<string, any>) {
+  if (!supabase) return null;
+  const action = normalizeText(payload.action);
+  const inventoryId = normalizeText(payload.inventoryId);
+  const sku = normalizeText(payload.sku);
+  const size = normalizeSize(payload.size);
+  let query = supabase.from('indubindu_inventory_variants').select('*').limit(1);
+  query = inventoryId ? query.eq('id', inventoryId) : query.eq('product_code', sku).eq('size', size);
+  const { data: rows, error } = await query;
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+  const row = rows?.[0];
+  if (!row) throw new Error('Inventory row not found.');
+  const current = Math.max(0, Math.floor(Number(row.quantity || 0)));
+  const nextQuantity = action === 'set-quantity'
+    ? Math.max(0, Math.floor(Number(payload.quantity || 0)))
+    : current + Math.floor(Number(payload.delta || 0));
+  if (!Number.isFinite(nextQuantity) || nextQuantity < 0) throw new Error('Inventory quantity cannot go below 0.');
+  const { data: updated, error: updateError } = await supabase
+    .from('indubindu_inventory_variants')
+    .update({ quantity: nextQuantity, is_manual_quantity: true, source: 'manual', updated_at: new Date().toISOString() })
+    .eq('id', row.id)
+    .select('*')
+    .maybeSingle();
+  if (updateError) throw new Error(updateError.message);
+  return {
+    id: String(updated.id),
+    sku: normalizeText(updated.product_code),
+    size: normalizeText(updated.size),
+    quantity: Math.max(0, Number(updated.quantity || 0)),
+    source: normalizeText(updated.source) || 'manual',
+    isManualQuantity: true,
   };
 }
 
