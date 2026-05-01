@@ -2618,6 +2618,7 @@ export default function DashboardPage() {
             </section>
           </div>
         </section>
+
       </main>
     );
   }
@@ -3064,6 +3065,74 @@ export default function DashboardPage() {
             ) : null}
           </div>
         </section>
+
+        {workerProfile ? (
+          <div className="modal-overlay" onClick={() => setWorkerProfile(null)}>
+            <div className="modal-card worker-profile-modal" onClick={(event) => event.stopPropagation()}>
+              <h3>Worker Profile</h3>
+              <div className="worker-profile-head">
+                <strong>{workerProfile.name}</strong>
+                <span className="status-pill status-confirmed team-role-pill">{workerProfile.role}</span>
+              </div>
+              <p>{workerProfile.phone || 'No phone'} • {workerProfile.email || 'No email'} • Employee ID {workerProfile.employeeId || 'N/A'}</p>
+
+              <div className="worker-profile-stats">
+                <div><strong>Active</strong><span>{workerProfile.activeItems}</span></div>
+                <div><strong>Done Today</strong><span>{workerProfile.completedToday}</span></div>
+                <div><strong>Earnings Today</strong><span>Rs {workerProfile.earningsToday || 0}</span></div>
+                <div><strong>Earnings Week</strong><span>Rs {workerProfile.earningsWeek || 0}</span></div>
+                <div><strong>Productivity</strong><span>{workerProfile.productivityScore || 0}%</span></div>
+                <div><strong>Avg Lead</strong><span>{workerProfile.averageLeadHours || 0}h</span></div>
+              </div>
+
+              <div>
+                <strong>7-Day Earnings Trend</strong>
+                {renderWorkerTrend(workerProfile.dailySeries)}
+              </div>
+
+              <div className="worker-profile-activity">
+                <strong>Recent Item Activity</strong>
+                <div className="worker-profile-activity-list">
+                  {workerProfileActivity.length ? workerProfileActivity.map((entry) => (
+                    <div key={entry.itemId} className="worker-profile-activity-row">
+                      <strong>{entry.productName}</strong>
+                      <span>{entry.orderNumber} • {entry.currentStage}</span>
+                      <span>Due {entry.dueDate || 'n/a'} • Last touch {entry.lastWorkedAt ? new Date(entry.lastWorkedAt).toLocaleString() : 'n/a'}</span>
+                    </div>
+                  )) : <p className="trend-empty">No recent activity found for this worker.</p>}
+                </div>
+              </div>
+
+              <div className="action-row">
+                <button className="ghost-btn" onClick={() => setWorkerProfile(null)}>Close</button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {showUserModal ? (
+          <div className="modal-overlay" onClick={() => { setShowUserModal(false); resetUserForm(); }}>
+            <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+              <h3>{editingUserId ? 'Edit Team User' : 'Add Team User'}</h3>
+              <label>Name<input value={userForm.name} onChange={(e) => setUserForm((prev) => ({ ...prev, name: e.target.value }))} /></label>
+              <label>Phone (optional, 10 digits)<input value={userForm.phone} onChange={(e) => setUserForm((prev) => ({ ...prev, phone: e.target.value.replace(/\D/g, '').slice(0, 10) }))} /></label>
+              <label>Email (required if no phone)<input value={userForm.email} onChange={(e) => setUserForm((prev) => ({ ...prev, email: e.target.value }))} /></label>
+              <label>Role
+                <select value={userForm.role} onChange={(e) => setUserForm((prev) => ({ ...prev, role: e.target.value }))}>
+                  {manageableRoles.map((role) => (
+                    <option key={role} value={role}>{role}</option>
+                  ))}
+                </select>
+              </label>
+              <label>Employee ID<input value={userForm.employeeId} onChange={(e) => setUserForm((prev) => ({ ...prev, employeeId: e.target.value }))} /></label>
+              <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
+              <div className="action-row">
+                <button type="button" className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
+                <button type="button" className="solid-btn" onClick={() => void saveUser()} disabled={saving || isShopifyReadOnly}>{editingUserId ? 'Save Changes' : 'Add User'}</button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </main>
     );
   }
