@@ -1155,6 +1155,18 @@ textarea {
   font-weight: 700;
 }
 
+.page-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.page-jump input {
+  width: 82px;
+  min-height: 34px;
+  padding: 6px 8px;
+}
+
 .inventory-layout,
 .reports-layout {
   display: grid;

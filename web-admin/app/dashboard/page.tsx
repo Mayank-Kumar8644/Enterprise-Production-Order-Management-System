@@ -137,6 +137,9 @@ type OrdersListPayload = {
   pageCount: number;
 };
 
+type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
+type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
+
 type SessionUser = {
   id: number;
   name: string;
@@ -487,6 +490,11 @@ export default function DashboardPage() {
   const [teamPage, setTeamPage] = useState(1);
   const [ordersList, setOrdersList] = useState<OrdersListPayload | null>(null);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
+  const [orderDatePreset, setOrderDatePreset] = useState<OrderDatePreset>('all');
+  const [orderDateFrom, setOrderDateFrom] = useState('');
+  const [orderDateTo, setOrderDateTo] = useState('');
+  const [orderPageDraft, setOrderPageDraft] = useState('1');
   const [showUserModal, setShowUserModal] = useState(false);
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
   const [userForm, setUserForm] = useState<UserFormState>({
@@ -1199,8 +1207,22 @@ export default function DashboardPage() {
         payload.cancelReason = cancelReason.trim();
       }
 
-      await apiPatch(`/api/orders/${orderId}`, payload, stateId);
-      await loadDashboard(stateId, false, true);
+      const updated = await apiPatch<{ order?: OrderRow }>(`/api/orders/${orderId}`, payload, stateId);
+      const updatedOrder = updated?.order;
+      if (updatedOrder) {
+        setPayload((prev) => prev ? {
+          ...prev,
+          allOrders: prev.allOrders.map((order) => order.id === orderId ? { ...order, ...updatedOrder } : order),
+          codPendingOrders: prev.codPendingOrders.filter((order) => order.id !== orderId || updatedOrder.status === 'pendingConfirmation'),
+          prepaidPendingOrders: prev.prepaidPendingOrders.filter((order) => order.id !== orderId || updatedOrder.status === 'pendingConfirmation'),
+        } : prev);
+        setOrdersList((prev) => prev ? {
+          ...prev,
+          orders: prev.orders.map((order) => order.id === orderId ? { ...order, ...updatedOrder } : order),
+        } : prev);
+      } else {
+        await loadOrdersPage();
+      }
       if (activeOrder) setActiveOrderId(activeOrder.id);
       showNotice('success', 'Order status updated.');
     } catch (err) {
@@ -2289,17 +2311,76 @@ export default function DashboardPage() {
 
   const pagedOrders = useMemo(() => ordersList?.orders || [], [ordersList]);
   const filteredOrderPageCount = useMemo(() => Math.max(1, Number(ordersList?.pageCount || 1)), [ordersList]);
+  const orderDateRange = useMemo(() => {
+    const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const endOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+    const now = new Date();
+    let from: Date | null = null;
+    let to: Date | null = null;
+
+    if (orderDatePreset === 'today') {
+      from = startOfDay(now);
+      to = endOfDay(now);
+    } else if (orderDatePreset === 'yesterday') {
+      const yesterday = new Date(now);
+      yesterday.setDate(now.getDate() - 1);
+      from = startOfDay(yesterday);
+      to = endOfDay(yesterday);
+    } else if (orderDatePreset === 'week') {
+      from = new Date(now);
+      from.setDate(now.getDate() - 7);
+      to = now;
+    } else if (orderDatePreset === 'month') {
+      from = new Date(now);
+      from.setMonth(now.getMonth() - 1);
+      to = now;
+    } else if (orderDatePreset === 'year') {
+      from = new Date(now);
+      from.setFullYear(now.getFullYear() - 1);
+      to = now;
+    } else if (orderDatePreset === 'custom') {
+      from = orderDateFrom ? startOfDay(new Date(orderDateFrom)) : null;
+      to = orderDateTo ? endOfDay(new Date(orderDateTo)) : null;
+    }
+
+    return {
+      dateFrom: from && !Number.isNaN(from.getTime()) ? from.toISOString() : '',
+      dateTo: to && !Number.isNaN(to.getTime()) ? to.toISOString() : '',
+    };
+  }, [orderDateFrom, orderDatePreset, orderDateTo]);
 
   useEffect(() => {
     setOrderPage(1);
-  }, [ordersTab, search]);
+    setOrderPageDraft('1');
+  }, [ordersTab, search, orderStatusFilter, orderDateRange.dateFrom, orderDateRange.dateTo]);
+
+  useEffect(() => {
+    setOrderPageDraft(String(Math.min(orderPage, filteredOrderPageCount)));
+  }, [filteredOrderPageCount, orderPage]);
+
+  const goToOrdersPage = useCallback(() => {
+    const target = Math.max(1, Math.min(filteredOrderPageCount, Number(orderPageDraft) || 1));
+    setOrderPage(target);
+    setOrderPageDraft(String(target));
+  }, [filteredOrderPageCount, orderPageDraft]);
 
   const loadOrdersPage = useCallback(async () => {
     setOrdersLoading(true);
     try {
       const paymentType = ordersTab === 'all' ? '' : ordersTab;
-      const status = ordersTab === 'all' ? '' : 'pendingConfirmation';
-      const next = await apiGet<OrdersListPayload>(`/api/orders?search=${encodeURIComponent(search)}&paymentType=${encodeURIComponent(paymentType)}&status=${encodeURIComponent(status)}&page=${orderPage}&pageSize=${WORKBENCH_ORDER_PAGE_SIZE}`, stateId);
+      const status = orderStatusFilter === 'all'
+        ? (ordersTab === 'all' ? '' : 'pendingConfirmation')
+        : orderStatusFilter;
+      const params = new URLSearchParams({
+        search,
+        paymentType,
+        status,
+        dateFrom: orderDateRange.dateFrom,
+        dateTo: orderDateRange.dateTo,
+        page: String(orderPage),
+        pageSize: String(WORKBENCH_ORDER_PAGE_SIZE),
+      });
+      const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId);
       setOrdersList(next);
       setSelectedOrderRows((prev) => {
         const rows: Record<string, boolean> = {};
@@ -2315,7 +2396,7 @@ export default function DashboardPage() {
     } finally {
       setOrdersLoading(false);
     }
-  }, [orderPage, ordersTab, search, showNotice, stateId]);
+  }, [orderDateRange.dateFrom, orderDateRange.dateTo, orderPage, orderStatusFilter, ordersTab, search, showNotice, stateId]);
 
   useEffect(() => {
     if (viewTab !== 'orders') return;
@@ -2353,12 +2434,9 @@ export default function DashboardPage() {
     setSaving(true);
     setError(null);
     try {
-      for (const orderId of selectedPendingOrderIds) {
-        await apiPatch(`/api/orders/${orderId}`, { action: 'confirm' }, stateId);
-      }
+      await Promise.all(selectedPendingOrderIds.map((orderId) => apiPatch(`/api/orders/${orderId}`, { action: 'confirm' }, stateId)));
       setSelectedOrderRows({});
       await loadOrdersPage();
-      await loadDashboard(stateId, false, true);
       setViewTab('manufacturing');
       setManufacturingTab('pending');
       showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
@@ -2369,7 +2447,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedPendingOrderIds, showNotice, stateId, loadDashboard, loadOrdersPage]);
+  }, [selectedPendingOrderIds, showNotice, stateId, loadOrdersPage]);
 
   const manufacturingItems = useMemo(() => {
     if (!payload) return [] as Array<ItemRow & { order: OrderRow }>;
@@ -2560,6 +2638,24 @@ export default function DashboardPage() {
       });
   }, [payload, inventorySearch]);
 
+  const inventoryPageCount = useMemo(() => {
+    return Math.max(1, Math.ceil(filteredInventoryRows.length / READY_INVENTORY_PAGE_SIZE));
+  }, [filteredInventoryRows.length]);
+
+  const pagedInventoryRows = useMemo(() => {
+    const safePage = Math.min(readyInventoryPage, inventoryPageCount);
+    const offset = (safePage - 1) * READY_INVENTORY_PAGE_SIZE;
+    return filteredInventoryRows.slice(offset, offset + READY_INVENTORY_PAGE_SIZE);
+  }, [filteredInventoryRows, inventoryPageCount, readyInventoryPage]);
+
+  useEffect(() => {
+    setReadyInventoryPage(1);
+  }, [inventorySearch]);
+
+  useEffect(() => {
+    setReadyInventoryPage((prev) => Math.min(prev, inventoryPageCount));
+  }, [inventoryPageCount]);
+
   useEffect(() => {
     if (!payload) return;
     setInventoryQtyDraft((prev) => {
@@ -2715,6 +2811,31 @@ export default function DashboardPage() {
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                   />
+                  <select value={orderStatusFilter} onChange={(event) => setOrderStatusFilter(event.target.value as OrderStatusFilter)}>
+                    <option value="all">All statuses</option>
+                    <option value="pendingConfirmation">Pending confirmation</option>
+                    <option value="confirmed">Confirmed</option>
+                    <option value="inManufacturing">In manufacturing</option>
+                    <option value="readyForShipping">Ready to ship</option>
+                    <option value="shipped">Shipped</option>
+                    <option value="delivered">Delivered</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                  <select value={orderDatePreset} onChange={(event) => setOrderDatePreset(event.target.value as OrderDatePreset)}>
+                    <option value="all">All dates</option>
+                    <option value="today">Today</option>
+                    <option value="yesterday">Yesterday</option>
+                    <option value="week">Last week</option>
+                    <option value="month">Last month</option>
+                    <option value="year">Last year</option>
+                    <option value="custom">Custom range</option>
+                  </select>
+                  {orderDatePreset === 'custom' ? (
+                    <>
+                      <input type="date" value={orderDateFrom} onChange={(event) => setOrderDateFrom(event.target.value)} />
+                      <input type="date" value={orderDateTo} onChange={(event) => setOrderDateTo(event.target.value)} />
+                    </>
+                  ) : null}
                   <button className="ghost-btn" onClick={toggleAllOrderRows} disabled={ordersTab === 'all'}>
                     Toggle Pending Selection
                   </button>
@@ -2786,6 +2907,20 @@ export default function DashboardPage() {
                   <div className="pager-row">
                     <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.max(1, prev - 1))} disabled={orderPage <= 1}>Previous</button>
                     <span>Page {Math.min(orderPage, filteredOrderPageCount)} / {filteredOrderPageCount} • {Number(ordersList?.total || 0).toLocaleString('en-IN')} orders</span>
+                    <div className="page-jump">
+                      <input
+                        aria-label="Go to orders page"
+                        type="number"
+                        min={1}
+                        max={filteredOrderPageCount}
+                        value={orderPageDraft}
+                        onChange={(event) => setOrderPageDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') goToOrdersPage();
+                        }}
+                      />
+                      <button className="ghost-btn" onClick={goToOrdersPage}>Go</button>
+                    </div>
                     <button className="ghost-btn" onClick={() => setOrderPage((prev) => Math.min(filteredOrderPageCount, prev + 1))} disabled={orderPage >= filteredOrderPageCount}>Next</button>
                   </div>
                 ) : null}
@@ -2922,7 +3057,7 @@ export default function DashboardPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredInventoryRows.map((row) => (
+                      {pagedInventoryRows.map((row) => (
                           <tr key={row.id}>
                             <td>
                               <button
@@ -2981,6 +3116,23 @@ export default function DashboardPage() {
                   </table>
                 </div>
                 {!filteredInventoryRows.length ? <p className="empty-text">No inventory rows matched your search.</p> : null}
+                {filteredInventoryRows.length > READY_INVENTORY_PAGE_SIZE ? (
+                  <div className="pager-row">
+                    <button className="ghost-btn" onClick={() => setReadyInventoryPage((prev) => Math.max(1, prev - 1))} disabled={readyInventoryPage <= 1}>Previous</button>
+                    <span>Page {Math.min(readyInventoryPage, inventoryPageCount)} / {inventoryPageCount} • {filteredInventoryRows.length.toLocaleString('en-IN')} rows</span>
+                    <div className="page-jump">
+                      <input
+                        aria-label="Go to inventory page"
+                        type="number"
+                        min={1}
+                        max={inventoryPageCount}
+                        value={Math.min(readyInventoryPage, inventoryPageCount)}
+                        onChange={(event) => setReadyInventoryPage(Math.max(1, Math.min(inventoryPageCount, Number(event.target.value) || 1)))}
+                      />
+                    </div>
+                    <button className="ghost-btn" onClick={() => setReadyInventoryPage((prev) => Math.min(inventoryPageCount, prev + 1))} disabled={readyInventoryPage >= inventoryPageCount}>Next</button>
+                  </div>
+                ) : null}
               </section>
             ) : null}
 
@@ -3050,6 +3202,16 @@ export default function DashboardPage() {
                 <div className="pager-row">
                   <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.max(1, prev - 1))} disabled={teamPage <= 1}>Previous</button>
                   <span>Page {Math.min(teamPage, teamPageCount)} / {teamPageCount}</span>
+                  <div className="page-jump">
+                    <input
+                      aria-label="Go to team page"
+                      type="number"
+                      min={1}
+                      max={teamPageCount}
+                      value={teamPage}
+                      onChange={(event) => setTeamPage(Math.max(1, Math.min(teamPageCount, Number(event.target.value) || 1)))}
+                    />
+                  </div>
                   <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.min(teamPageCount, prev + 1))} disabled={teamPage >= teamPageCount}>Next</button>
                 </div>
               </section>

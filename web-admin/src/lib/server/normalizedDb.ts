@@ -717,6 +717,9 @@ export async function listOrdersPageFromDb(options?: {
   search?: string;
   paymentType?: string;
   status?: string;
+  fulfillmentStatus?: string;
+  dateFrom?: string;
+  dateTo?: string;
   page?: number;
   pageSize?: number;
 }) {
@@ -725,6 +728,9 @@ export async function listOrdersPageFromDb(options?: {
   const search = normalizeText(options?.search);
   const paymentType = normalizeText(options?.paymentType).toLowerCase();
   const status = normalizeText(options?.status);
+  const fulfillmentStatus = normalizeText(options?.fulfillmentStatus);
+  const dateFrom = normalizeText(options?.dateFrom);
+  const dateTo = normalizeText(options?.dateTo);
   const page = Math.max(1, Number(options?.page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(options?.pageSize || 50)));
   const from = (page - 1) * pageSize;
@@ -748,6 +754,9 @@ export async function listOrdersPageFromDb(options?: {
 
   if (paymentType) query = query.eq('payment_type', paymentType);
   if (status) query = query.eq('status', status);
+  if (fulfillmentStatus) query = query.eq('fulfillment_status', fulfillmentStatus);
+  if (dateFrom) query = query.gte('created_at', dateFrom);
+  if (dateTo) query = query.lte('created_at', dateTo);
   if (search) {
     const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%,customer_email.ilike.%${search}%`;
     query = matchingOrderIds?.length
@@ -848,7 +857,6 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   if (action === 'confirm') {
     orderPatch.status = 'confirmed';
-    orderPatch.cancelled_at = null;
     itemPatch = {
       workflow_status: 'confirmed',
       inventory_status: 'pending',
@@ -906,10 +914,28 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       .update(orderPatch, { count: 'exact' })
       .eq('id', id);
     if (error) {
-      if (okTableMissing(error)) return null;
-      throw new Error(error.message);
+      const message = String(error.message || '');
+      if (orderPatch.cancelled_at !== undefined && /cancelled_at|schema cache/i.test(message)) {
+        const retryPatch = { ...orderPatch };
+        delete retryPatch.cancelled_at;
+        const retry = await supabase
+          .from('indubindu_orders')
+          .update(retryPatch, { count: 'exact' })
+          .eq('id', id);
+        if (!retry.error) {
+          if (retry.count === 0) throw new Error('Order not found');
+        } else if (!okTableMissing(retry.error)) {
+          throw new Error(retry.error.message);
+        } else {
+          return null;
+        }
+      } else {
+        if (okTableMissing(error)) return null;
+        throw new Error(error.message);
+      }
+    } else {
+      if (count === 0) throw new Error('Order not found');
     }
-    if (!count) throw new Error('Order not found');
   }
 
   if (itemPatch) {
@@ -917,10 +943,26 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     if (action === 'confirm') query = query.eq('workflow_status', 'pendingConfirmation');
     const { error } = await query;
     if (error) {
+      const message = String(error.message || '');
+      if (itemPatch.inventory_status !== undefined && /inventory_status|schema cache/i.test(message)) {
+        const retryPatch = { ...itemPatch };
+        delete retryPatch.inventory_status;
+        let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', id);
+        if (action === 'confirm') retryQuery = retryQuery.eq('workflow_status', 'pendingConfirmation');
+        const retry = await retryQuery;
+        if (!retry.error) {
+          const updatedDetails = await getOrderDetailsFromDb(id);
+          if (updatedDetails) return updatedDetails;
+        }
+        if (retry.error && !okTableMissing(retry.error)) throw new Error(retry.error.message);
+      }
       if (okTableMissing(error)) return null;
       throw new Error(error.message);
     }
   }
+
+  const updatedDetails = await getOrderDetailsFromDb(id);
+  if (updatedDetails) return updatedDetails;
 
   const { data: order, error: orderError } = await supabase
     .from('indubindu_orders')

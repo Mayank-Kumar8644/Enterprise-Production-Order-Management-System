@@ -203,6 +203,19 @@ export default function OrderDetailsPage() {
     setTimeout(() => setNotice(null), 2400);
   }, []);
 
+  const applyOrderPayload = useCallback((payload: OrderDetailsPayload) => {
+    const found = payload.order;
+    setOrder(found);
+    setReadyInventory(payload.readyInventory || []);
+    writeCachedJson(`${ORDER_CACHE_PREFIX}${orderId}`, {
+      order: found,
+      readyInventory: payload.readyInventory || [],
+      savedAt: new Date().toISOString(),
+    });
+    setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
+    setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
+  }, [orderId]);
+
   const loadOrder = useCallback(async (options?: { background?: boolean }) => {
     if (!orderId) return;
     if (!options?.background) {
@@ -214,17 +227,7 @@ export default function OrderDetailsPage() {
     }
     try {
       const payload = await apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId);
-      const found = payload.order;
-
-      setOrder(found);
-      setReadyInventory(payload.readyInventory || []);
-      writeCachedJson(`${ORDER_CACHE_PREFIX}${orderId}`, {
-        order: found,
-        readyInventory: payload.readyInventory || [],
-        savedAt: new Date().toISOString(),
-      });
-      setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
-      setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
+      applyOrderPayload(payload);
     } catch (err) {
       if (!options?.background) {
         setError((err as Error).message || 'Unable to load order details.');
@@ -235,7 +238,7 @@ export default function OrderDetailsPage() {
         setLoading(false);
       }
     }
-  }, [orderId, stateId]);
+  }, [orderId, stateId, applyOrderPayload]);
 
   useEffect(() => {
     void loadOrder({ background: Boolean(cachedOrder?.order) });
@@ -360,14 +363,15 @@ export default function OrderDetailsPage() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch(`/api/orders/${order.id}`, { action: 'confirm' }, stateId);
-      await loadOrder();
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, { action: 'confirm' }, stateId);
+      applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      setInfo('Order confirmed.');
     } catch (err) {
       setError((err as Error).message || 'Unable to confirm order.');
     } finally {
       setSaving(false);
     }
-  }, [order, stateId, loadOrder]);
+  }, [order, stateId, applyOrderPayload, readyInventory, setInfo]);
 
   const saveTimelineComment = useCallback(async () => {
     if (!order) return;

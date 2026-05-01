@@ -14,6 +14,9 @@ export async function GET(request: Request) {
     const search = String(url.searchParams.get('search') || '').trim();
     const paymentType = String(url.searchParams.get('paymentType') || '').trim();
     const status = String(url.searchParams.get('status') || '').trim();
+    const fulfillmentStatus = String(url.searchParams.get('fulfillmentStatus') || '').trim();
+    const dateFrom = String(url.searchParams.get('dateFrom') || '').trim();
+    const dateTo = String(url.searchParams.get('dateTo') || '').trim();
     const page = Math.max(1, Number(url.searchParams.get('page') || 1));
     const pageSize = Math.max(1, Number(url.searchParams.get('pageSize') || 50));
 
@@ -22,6 +25,9 @@ export async function GET(request: Request) {
       search,
       paymentType: paymentType || undefined,
       status: status || undefined,
+      fulfillmentStatus: fulfillmentStatus || undefined,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
       page,
       pageSize,
     });
