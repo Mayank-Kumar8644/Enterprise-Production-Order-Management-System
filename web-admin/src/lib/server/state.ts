@@ -371,6 +371,8 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     })(),
     qrGeneratedAt: String(entry?.qrGeneratedAt || '').trim() || undefined,
     qrGeneratedBy: entry?.qrGeneratedBy ? Number(entry.qrGeneratedBy) : undefined,
+    qrDownloadedAt: String(entry?.qrDownloadedAt || '').trim() || undefined,
+    qrQueueRemovedAt: String(entry?.qrQueueRemovedAt || '').trim() || undefined,
     itemNotes: String(entry?.itemNotes || entry?.sharedInstructions || '').trim() || undefined,
     customer: String(entry?.customer || '').trim() || undefined,
     customerPhone: String(entry?.customerPhone || '').trim() || undefined,

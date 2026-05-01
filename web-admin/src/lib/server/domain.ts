@@ -149,6 +149,8 @@ export type OrderItem = {
   inventoryStatus?: InventoryStatus;
   qrGeneratedAt?: string;
   qrGeneratedBy?: number;
+  qrDownloadedAt?: string;
+  qrQueueRemovedAt?: string;
   itemNotes?: string;
   customer?: string;
   customerPhone?: string;

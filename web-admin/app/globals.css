@@ -1868,6 +1868,14 @@ textarea {
   background: #fff8f9;
 }
 
+.shopify-table tbody tr.qr-downloaded-row td {
+  background: #edfdf3;
+}
+
+.shopify-table tbody tr.qr-downloaded-row:hover td {
+  background: #e1faec;
+}
+
 .clickable-row {
   cursor: pointer;
 }

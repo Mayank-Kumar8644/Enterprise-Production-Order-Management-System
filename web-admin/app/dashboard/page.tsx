@@ -76,6 +76,8 @@ type ItemRow = {
   inventoryStatus?: 'pending' | 'in_stock' | 'out_of_stock';
   qrGeneratedAt?: string;
   qrGeneratedBy?: number;
+  qrDownloadedAt?: string;
+  qrQueueRemovedAt?: string;
   createdAt?: string;
   qcDecision?: QcDecision;
   stageTimeline?: StageTimelineEntry[];
@@ -1121,22 +1123,14 @@ export default function DashboardPage() {
       const exactCandidate = candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(item.size));
       let updatedItem: ItemRow | null = null;
 
-      if (exactCandidate) {
-        updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
-          action: 'inventory-decision',
-          useInventory: true,
-          inventoryId: exactCandidate.id,
-          inventoryQuantityUsed: Math.max(1, Math.min(Math.floor(Number(item.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0)))),
-        }, stateId);
-      } else {
-        updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
-          action: 'inventory-decision',
-          useInventory: false,
-        }, stateId);
-      }
-
       updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'generate-qr',
+        inventoryDecision: true,
+        useInventory: !!exactCandidate,
+        inventoryId: exactCandidate?.id,
+        inventoryQuantityUsed: exactCandidate
+          ? Math.max(1, Math.min(Math.floor(Number(item.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
+          : 0,
         workerId: currentUser?.id,
       }, stateId);
 
@@ -1759,7 +1753,7 @@ export default function DashboardPage() {
       .filter((row) => String(row.value || '').trim());
     if (!rows.length) {
       setError('No barcodes available to export.');
-      return;
+      return false;
     }
 
     setExportingCodes(true);
@@ -1873,8 +1867,10 @@ export default function DashboardPage() {
       } else {
         showNotice('success', `Exported ${totalRendered} rows in ${savedFiles} file(s).`);
       }
+      return true;
     } catch (err) {
       setError((err as Error).message || 'Could not generate the PDF file.');
+      return false;
     } finally {
       setExportProgressLabel('');
       setExportingCodes(false);
@@ -2465,7 +2461,7 @@ export default function DashboardPage() {
       setSelectedOrderRows({});
       await loadOrdersPage();
       setViewTab('manufacturing');
-      setManufacturingTab('pending');
+      setManufacturingTab('qr');
       showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
     } catch (err) {
       const message = (err as Error).message || 'Bulk confirmation failed.';
@@ -2508,13 +2504,11 @@ export default function DashboardPage() {
   const manufacturingRows = useMemo(() => {
     const rows = manufacturingItems.filter((entry) => {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
-      const orderStatus = String(entry.order.status || '').toLowerCase();
-      const workflowStatus = String(entry.workflowStatus || '').toLowerCase();
-      const isConfirmedForInventory = !['cancelled', 'shipped', 'delivered'].includes(orderStatus)
-        && !['cancelled', 'shipped', 'delivered'].includes(workflowStatus);
-      const needsInventoryCheck = !entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') !== 'out_of_stock';
-      if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && ['readyForQc', 'readyForCutting'].includes(stage);
-      if (manufacturingTab === 'qr') return isConfirmedForInventory && needsInventoryCheck;
+      const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
+      const isLocallyConfirmedForInventory = stage === 'confirmed' && inventoryStatus === 'pending';
+      const needsInventoryCheck = !entry.qrGeneratedAt && isLocallyConfirmedForInventory;
+      if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt && ['readyForQc', 'readyForCutting'].includes(stage);
+      if (manufacturingTab === 'qr') return needsInventoryCheck;
       if (manufacturingTab === 'master-cutter') return (entry.inventoryStatus === 'out_of_stock') && ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
@@ -2546,7 +2540,7 @@ export default function DashboardPage() {
     return manufacturingRows.filter((entry) => selectedPendingItems[entry.id]).map((entry) => entry.id);
   }, [manufacturingRows, selectedPendingItems, manufacturingTab]);
 
-  const prepareSelectedQrCodes = () => {
+  const prepareSelectedQrCodes = async () => {
     if (!selectedPendingItemIds.length) {
       showNotice('info', 'Select QR generated items first.');
       return;
@@ -2559,7 +2553,39 @@ export default function DashboardPage() {
     setRecentGeneratedCodeIds(selectedPendingItemIds);
     setSelectedCodes(Object.fromEntries(selectedPendingItemIds.map((id) => [id, true] as const)));
     setCodeMode('qr');
-    void exportCodesPdf({ rows, mode: 'qr' });
+    const exported = await exportCodesPdf({ rows, mode: 'qr' });
+    if (!exported) return;
+    try {
+      const updatedItems = await Promise.all(selectedPendingItemIds.map((id) => apiPatch<ItemRow>(`/api/items/${id}`, {
+        action: 'mark-qr-downloaded',
+      }, stateId)));
+      updatedItems.forEach((item) => applyItemPatch(item));
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'QR exported, but download status was not saved.', { durationMs: 5000 });
+    }
+  };
+
+  const removeSelectedQrRows = async () => {
+    if (!selectedPendingItemIds.length) {
+      showNotice('info', 'Select QR generated items first.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const updatedItems = await Promise.all(selectedPendingItemIds.map((id) => apiPatch<ItemRow>(`/api/items/${id}`, {
+        action: 'remove-from-qr-queue',
+      }, stateId)));
+      updatedItems.forEach((item) => applyItemPatch(item));
+      setSelectedPendingItems({});
+      showNotice('success', `${updatedItems.length} item(s) removed from QR Generated.`);
+    } catch (err) {
+      const message = (err as Error).message || 'Could not remove selected QR rows.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const toggleAllPendingItems = useCallback(() => {
@@ -2976,7 +3002,8 @@ export default function DashboardPage() {
                 {manufacturingTab === 'pending' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
                     <button className="ghost-btn" onClick={toggleAllPendingItems}>Toggle Selection</button>
-                    <button className="solid-btn" onClick={prepareSelectedQrCodes} disabled={saving || !selectedPendingItemIds.length}>Download QR Codes ({selectedPendingItemIds.length})</button>
+                    <button className="solid-btn" onClick={() => void prepareSelectedQrCodes()} disabled={saving || exportingCodes || !selectedPendingItemIds.length}>Download QR Codes ({selectedPendingItemIds.length})</button>
+                    <button className="ghost-btn" onClick={() => void removeSelectedQrRows()} disabled={saving || !selectedPendingItemIds.length}>Remove Selected</button>
                   </div>
                 ) : null}
 
@@ -2997,7 +3024,7 @@ export default function DashboardPage() {
                       {manufacturingRows.map((entry) => {
                         const stage = String(entry.currentStage || entry.workflowStatus || '');
                         return (
-                          <tr key={entry.id}>
+                          <tr key={entry.id} className={manufacturingTab === 'pending' && entry.qrDownloadedAt ? 'qr-downloaded-row' : undefined}>
                             {manufacturingTab === 'pending' ? (
                               <td>
                                 <input
@@ -3008,7 +3035,12 @@ export default function DashboardPage() {
                               </td>
                             ) : null}
                             <td><button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button></td>
-                            <td>{entry.productName}</td>
+                            <td>
+                              {entry.productName}
+                              {manufacturingTab === 'pending' && entry.qrDownloadedAt ? (
+                                <span className="status-pill status-confirmed" style={{ marginLeft: 8 }}>Downloaded</span>
+                              ) : null}
+                            </td>
                             <td>{entry.sku} • {entry.size}</td>
                             <td>
                               {Array.isArray(renderInventorySummary(entry)) ? (

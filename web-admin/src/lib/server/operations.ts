@@ -501,6 +501,16 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     return item;
   }
 
+  if (action === 'mark-qr-downloaded') {
+    item.qrDownloadedAt = new Date().toISOString();
+    return item;
+  }
+
+  if (action === 'remove-from-qr-queue') {
+    item.qrQueueRemovedAt = new Date().toISOString();
+    return item;
+  }
+
   const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
   const stageForDecision = String(item.currentStage || item.workflowStatus || '');
   const shouldRequireInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(stageForDecision);

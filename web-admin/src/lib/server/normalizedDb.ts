@@ -1002,6 +1002,8 @@ const mapDbItem = (item: any, fallbackOrderId = '') => {
     assignedWorkerName: normalizeText(raw.assignedWorkerName) || undefined,
     qrGeneratedAt: normalizeText(raw.qrGeneratedAt) || undefined,
     qrGeneratedBy: raw.qrGeneratedBy ? Number(raw.qrGeneratedBy) : undefined,
+    qrDownloadedAt: normalizeText(raw.qrDownloadedAt) || undefined,
+    qrQueueRemovedAt: normalizeText(raw.qrQueueRemovedAt) || undefined,
     qcDecision: raw.qcDecision || undefined,
     stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
   };
@@ -1066,7 +1068,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     rawPatch.assignedWorkerName = undefined;
   }
 
-  if (action === 'inventory-decision') {
+  if (action === 'inventory-decision' || (action === 'generate-qr' && payload.inventoryDecision === true)) {
     const useInventory = !!payload.useInventory;
     if (useInventory) {
       patch.inventory_used = true;
@@ -1093,6 +1095,14 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   if (action === 'generate-qr') {
     rawPatch.qrGeneratedAt = now;
     rawPatch.qrGeneratedBy = payload.workerId ? Number(payload.workerId) : undefined;
+  }
+
+  if (action === 'mark-qr-downloaded') {
+    rawPatch.qrDownloadedAt = now;
+  }
+
+  if (action === 'remove-from-qr-queue') {
+    rawPatch.qrQueueRemovedAt = now;
   }
 
   if (action === 'qc') {
