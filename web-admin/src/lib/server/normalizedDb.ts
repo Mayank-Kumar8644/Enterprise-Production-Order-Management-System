@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
-import type { AppState, Order, ReadyInventory, User } from './domain';
+import type { AppState, DashboardStats, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, removeTeamUser, updateTeamUser } from './operations';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
@@ -783,6 +783,57 @@ export async function listOrdersPageFromDb(options?: {
     pageSize,
     pageCount: Math.max(1, Math.ceil(Number(count || 0) / pageSize)),
   };
+}
+
+export async function getDashboardStatsFromDb() {
+  if (!supabase) return null;
+
+  const [
+    totalResult,
+    codPendingResult,
+    prepaidPendingResult,
+    manufacturingResult,
+    readyToShipResult,
+    shippedResult,
+    deliveredResult,
+    cancelledResult,
+  ] = await Promise.all([
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'cod').eq('status', 'pendingConfirmation'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'prepaid').eq('status', 'pendingConfirmation'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'inManufacturing'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'readyForShipping'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'shipped'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'delivered'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'cancelled'),
+  ]);
+
+  const results = [
+    totalResult,
+    codPendingResult,
+    prepaidPendingResult,
+    manufacturingResult,
+    readyToShipResult,
+    shippedResult,
+    deliveredResult,
+    cancelledResult,
+  ];
+  const error = results.find((result) => result.error)?.error;
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+
+  return {
+    totalOrders: Number(totalResult.count || 0),
+    codPending: Number(codPendingResult.count || 0),
+    prepaidPending: Number(prepaidPendingResult.count || 0),
+    inManufacturing: Number(manufacturingResult.count || 0),
+    readyToShip: Number(readyToShipResult.count || 0),
+    shipped: Number(shippedResult.count || 0),
+    delivered: Number(deliveredResult.count || 0),
+    cancelled: Number(cancelledResult.count || 0),
+  } satisfies Partial<DashboardStats>;
 }
 
 export async function updateOrderInDb(orderId: string, payload: Record<string, any>) {

@@ -155,7 +155,6 @@ const getPublicProductUrl = (productName?: string) => {
 };
 
 const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
-const CUSTOMER_HISTORY_CACHE_PREFIX = 'indubindu:web-admin:customer-history:';
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
 
 const readCachedJson = <T,>(key: string): T | null => {
@@ -260,7 +259,6 @@ export default function OrderDetailsPage() {
       const encoded = encodeURIComponent(customerHistoryKey);
       const response = await apiGet<CustomerHistoryPayload>(`/api/customers/history?q=${encoded}`, stateId);
       setCustomerHistory(response);
-      writeCachedJson(`${CUSTOMER_HISTORY_CACHE_PREFIX}${customerHistoryKey}`, response);
     } catch (err) {
       setHistoryError((err as Error).message || 'Unable to load customer history.');
     } finally {
@@ -272,11 +270,8 @@ export default function OrderDetailsPage() {
 
   useEffect(() => {
     if (!customerHistoryKey) return;
-    const cachedHistory = readCachedJson<CustomerHistoryPayload>(`${CUSTOMER_HISTORY_CACHE_PREFIX}${customerHistoryKey}`);
-    if (cachedHistory) {
-      setCustomerHistory(cachedHistory);
-    }
-    void loadCustomerHistory({ background: Boolean(cachedHistory) });
+    setCustomerHistory(null);
+    void loadCustomerHistory();
   }, [customerHistoryKey, loadCustomerHistory]);
 
   const openHistoryOrder = useCallback((historyOrder: CustomerHistoryOrder) => {
@@ -592,11 +587,6 @@ export default function OrderDetailsPage() {
                           <h3>Customer</h3>
                           <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
                         </div>
-                        <div className="action-row">
-                          <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>
-                            {historyLoading ? 'Loading...' : 'Refresh History'}
-                          </button>
-                        </div>
                       </div>
                       <div className="customer-detail-grid">
                         <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
@@ -609,10 +599,10 @@ export default function OrderDetailsPage() {
                     <section className="order-detail-card">
                       <div className="shopify-section-head">
                         <h3>Customer History</h3>
-                        <span className="field-hint">{customerHistory ? `${customerHistory.totalOrders} total orders • showing latest 5` : 'Fetched live from Shopify'}</span>
+                        <span className="field-hint">{customerHistory ? `${customerHistory.totalOrders} total orders • showing latest 5` : 'Loading customer history'}</span>
                       </div>
                       {historyLoading && !customerHistory ? (
-                        <p className="field-hint">Loading customer history from Shopify...</p>
+                        <p className="field-hint">Loading customer history...</p>
                       ) : historyError ? (
                         <p className="field-hint">{historyError}</p>
                       ) : customerHistory ? (
@@ -643,7 +633,7 @@ export default function OrderDetailsPage() {
                                 <p>{historyOrder.productNames.join(', ')}</p>
                               </button>
                             )) : (
-                              <p className="field-hint">No recent Shopify orders found for this customer.</p>
+                              <p className="field-hint">No recent orders found for this customer.</p>
                             )}
                           </div>
                         </>
