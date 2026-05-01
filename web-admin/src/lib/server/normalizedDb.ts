@@ -1146,8 +1146,39 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
   }
-  const row = rows?.[0];
-  if (!row) throw new Error('Inventory row not found.');
+  let row = rows?.[0];
+  if (!row) {
+    const productCode = sku || normalizeText(payload.productCode) || inventoryId;
+    const { data: productRow, error: productError } = await supabase
+      .from('indubindu_inventory_products')
+      .select('id, product_code, title')
+      .or(`product_code.eq.${productCode},id.eq.${productCode}`)
+      .limit(1);
+    if (productError && !okTableMissing(productError)) throw new Error(productError.message);
+    const resolvedProductRow = Array.isArray(productRow) ? productRow[0] : productRow;
+    const variantId = inventoryId || `${normalizeText(resolvedProductRow?.id || productCode || 'inventory')}-${size}`;
+    const fallbackRow = {
+      id: variantId,
+      product_id: normalizeText(resolvedProductRow?.id) || normalizeText(productCode) || variantId,
+      product_code: normalizeText(resolvedProductRow?.product_code) || normalizeText(productCode) || variantId,
+      size,
+      quantity: 0,
+      source: 'shopify',
+      is_manual_quantity: true,
+      updated_at: new Date().toISOString(),
+    };
+    const { error: insertError } = await supabase
+      .from('indubindu_inventory_variants')
+      .upsert(fallbackRow, { onConflict: 'id' });
+    if (insertError) throw new Error(insertError.message);
+    const { data: insertedRows, error: fetchError } = await supabase
+      .from('indubindu_inventory_variants')
+      .select('*')
+      .eq('id', variantId)
+      .limit(1);
+    if (fetchError) throw new Error(fetchError.message);
+    row = insertedRows?.[0] || fallbackRow;
+  }
   const current = Math.max(0, Math.floor(Number(row.quantity || 0)));
   const nextQuantity = action === 'set-quantity'
     ? Math.max(0, Math.floor(Number(payload.quantity || 0)))
@@ -1155,8 +1186,16 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
   if (!Number.isFinite(nextQuantity) || nextQuantity < 0) throw new Error('Inventory quantity cannot go below 0.');
   const { data: updated, error: updateError } = await supabase
     .from('indubindu_inventory_variants')
-    .update({ quantity: nextQuantity, is_manual_quantity: true, source: 'manual', updated_at: new Date().toISOString() })
-    .eq('id', row.id)
+    .upsert({
+      id: row.id,
+      product_id: normalizeText(row.product_id) || normalizeText(payload.productCode) || row.id,
+      product_code: normalizeText(row.product_code) || sku || row.id,
+      size: size || normalizeText(row.size) || 'NA',
+      quantity: nextQuantity,
+      is_manual_quantity: true,
+      source: 'shopify',
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' })
     .select('*')
     .maybeSingle();
   if (updateError) throw new Error(updateError.message);

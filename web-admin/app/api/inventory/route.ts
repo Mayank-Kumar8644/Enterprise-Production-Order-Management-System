@@ -50,12 +50,20 @@ export async function PATCH(request: Request) {
     if (normalizedRow) return ok(normalizedRow);
 
     const nextState = await mutateState((state) => {
-      const entry = inventoryId
+      let entry = inventoryId
         ? state.inventory.find((row) => row.id === inventoryId)
         : state.inventory.find((row) => row.sku === sku && row.size === size);
 
       if (!entry) {
-        throw new Error('Inventory row not found.');
+        entry = {
+          id: inventoryId || `${sku || 'inventory'}-${size || 'NA'}`,
+          sku: sku || 'inventory',
+          size: size || 'NA',
+          quantity: 0,
+          source: 'shopify',
+          isManualQuantity: true,
+        } as typeof state.inventory[number];
+        state.inventory.push(entry);
       }
 
       if (action === 'set-quantity') {

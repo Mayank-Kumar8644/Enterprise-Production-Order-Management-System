@@ -390,7 +390,7 @@ const renderCodeDataUrl = async (
 
 const MANAGER_TEAM_ROLES = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
-const TEAM_PAGE_SIZE = 8;
+const TEAM_PAGE_SIZE = 6;
 const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 50;
 const READY_INVENTORY_PAGE_SIZE = 12;
@@ -452,7 +452,7 @@ export default function DashboardPage() {
   const [stateId] = useState<WebStateId>('shopify-cache');
   const [viewTab, setViewTab] = useState<ViewTab>(cachedDashboard?.viewTab || 'home');
   const [ordersTab, setOrdersTab] = useState<OrdersTab>('all');
-  const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('pending');
+  const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('qr');
   const [selectedOrderRows, setSelectedOrderRows] = useState<Record<string, boolean>>({});
   const [selectedPendingItems, setSelectedPendingItems] = useState<Record<string, boolean>>({});
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('queue');
@@ -2087,7 +2087,6 @@ export default function DashboardPage() {
         phone: hasValidPhone ? cleanPhone : '',
         email: hasValidEmail ? cleanEmail : '',
         role: userForm.role,
-        employeeId: String(userForm.employeeId || '').trim() || undefined,
         isActive: userForm.isActive,
       };
 
@@ -2509,8 +2508,13 @@ export default function DashboardPage() {
   const manufacturingRows = useMemo(() => {
     const rows = manufacturingItems.filter((entry) => {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
+      const orderStatus = String(entry.order.status || '').toLowerCase();
+      const workflowStatus = String(entry.workflowStatus || '').toLowerCase();
+      const isConfirmedForInventory = !['cancelled', 'shipped', 'delivered'].includes(orderStatus)
+        && !['cancelled', 'shipped', 'delivered'].includes(workflowStatus);
+      const needsInventoryCheck = !entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') !== 'out_of_stock';
       if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && ['readyForQc', 'readyForCutting'].includes(stage);
-      if (manufacturingTab === 'qr') return entry.order.status === 'confirmed' && !entry.qrGeneratedAt && (entry.inventoryStatus || 'pending') === 'pending';
+      if (manufacturingTab === 'qr') return isConfirmedForInventory && needsInventoryCheck;
       if (manufacturingTab === 'master-cutter') return (entry.inventoryStatus === 'out_of_stock') && ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
@@ -3314,7 +3318,6 @@ export default function DashboardPage() {
                   ))}
                 </select>
               </label>
-              <label>Employee ID<input value={userForm.employeeId} onChange={(e) => setUserForm((prev) => ({ ...prev, employeeId: e.target.value }))} /></label>
               <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
               <div className="action-row">
                 <button type="button" className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
@@ -4205,7 +4208,6 @@ export default function DashboardPage() {
                 ))}
               </select>
             </label>
-            <label>Employee ID<input value={userForm.employeeId} onChange={(e) => setUserForm((prev) => ({ ...prev, employeeId: e.target.value }))} /></label>
             <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
             <div className="action-row">
               <button type="button" className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
