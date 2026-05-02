@@ -488,6 +488,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     }
 
     const now = new Date().toISOString();
+    const nextStage = String(payload.nextStage || '').trim();
     const useInventory = !!payload.useInventory;
     const inventoryId = String(payload.inventoryId || '').trim();
     const inventoryQuantityRequested = Math.max(0, Math.floor(Number(payload.inventoryQuantityUsed || 0)));
@@ -518,6 +519,11 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     }
     item.qrGeneratedAt = now;
     item.qrGeneratedBy = payload.workerId ? Number(payload.workerId) : undefined;
+    if (nextStage === 'readyForCutting' || nextStage === 'readyForQc') {
+      item.currentStage = nextStage as any;
+      item.workflowStatus = nextStage as any;
+      pushStageTimeline(item, nextStage as any);
+    }
     if (!item.inventoryStatus) {
       item.inventoryStatus = 'pending';
     }

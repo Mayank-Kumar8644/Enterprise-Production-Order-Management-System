@@ -1132,7 +1132,7 @@ export default function DashboardPage() {
     }
   };
 
-  const generateQrFromInventoryCheck = useCallback(async (item: ItemRow) => {
+  const routeFromInventoryCheck = useCallback(async (item: ItemRow, nextStage: 'readyForCutting' | 'readyForQc') => {
     if (!payload) return;
     if (!ensureWritableState()) return;
 
@@ -1153,6 +1153,7 @@ export default function DashboardPage() {
       updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
         action: 'generate-qr',
         inventoryDecision: true,
+        nextStage,
         useInventory: !!exactCandidate,
         inventoryId: exactCandidate?.id,
         inventoryQuantityUsed: exactCandidate
@@ -1163,11 +1164,10 @@ export default function DashboardPage() {
 
       applyItemPatch(updatedItem);
       setFocusedItemId(item.id);
-      setManufacturingTab('pending');
-      setRecentGeneratedCodeIds((prev) => Array.from(new Set([item.id, ...prev])));
-      showNotice('success', exactCandidate ? 'QR generated and inventory matched.' : 'QR generated. No matching inventory size was available.');
+      setManufacturingTab(nextStage === 'readyForCutting' ? 'master-cutter' : 'qc');
+      showNotice('success', exactCandidate ? `Routed to ${nextStage === 'readyForCutting' ? 'cutting' : 'QC'} and inventory matched.` : `Routed to ${nextStage === 'readyForCutting' ? 'cutting' : 'QC'}. No matching inventory size was available.`);
     } catch (err) {
-      const message = (err as Error).message || 'QR generation failed.';
+      const message = (err as Error).message || 'Routing failed.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
     } finally {
@@ -3102,7 +3102,10 @@ export default function DashboardPage() {
                             {manufacturingTab !== 'qr' ? <td><span className={`status-pill status-${stage}`}>{stage}</span></td> : null}
                             <td>
                               {manufacturingTab === 'qr' ? (
-                                <button className="solid-btn" onClick={() => void generateQrFromInventoryCheck(entry)} disabled={saving}>Generate QR</button>
+                                <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                                  <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={saving}>Send for Cutting</button>
+                                  <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={saving}>Send for QC</button>
+                                </div>
                               ) : null}
                               {manufacturingTab === 'master-cutter' ? (
                                 <button className="ghost-btn" onClick={() => void transitionManufacturingItem(entry.id, stage === 'readyForCutting' ? 'inCutting' : 'readyForStitching')} disabled={saving}>
