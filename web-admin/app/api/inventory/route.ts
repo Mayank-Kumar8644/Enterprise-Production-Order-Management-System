@@ -17,7 +17,7 @@ export async function GET(request: Request) {
     const sku = String(url.searchParams.get('sku') || '').trim();
     const size = String(url.searchParams.get('size') || '').trim();
 
-    const normalizedRows = await getReadyInventoryFromDb(false);
+    const normalizedRows = await getReadyInventoryFromDb(true);
     const state = normalizedRows ? null : await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
     const baseRows = normalizedRows ? [...normalizedRows] : [...(state?.inventory || [])];
     const deduped = new Map<string, any>();

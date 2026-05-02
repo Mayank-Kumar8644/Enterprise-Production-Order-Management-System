@@ -1283,7 +1283,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
 
   const orders = activeOrders.map((order) => mapDbOrderRow(order, itemsByOrder.get(normalizeText(order.id)) || []));
   const stats = await getDashboardStatsFromDb();
-  const readyInventory = await getReadyInventoryFromDb();
+  const readyInventory = await getReadyInventoryFromDb(true);
   const dbTeamUsers = await listTeamUsersFromDb().catch(() => null);
   const workerSourceState = {
     ...fallbackState,
@@ -1291,6 +1291,36 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     orders,
     items: orders.flatMap((order) => order.items || []),
   } as AppState;
+  const orderDerivedInventory = new Map<string, any>();
+  orders.forEach((order) => {
+    order.items.forEach((item: any) => {
+      const sku = normalizeText(item.sku);
+      if (!sku) return;
+      const key = `${sku}::${normalizeSize(item.size)}`;
+      const existing = orderDerivedInventory.get(key);
+      const row = {
+        id: `${sku}-${normalizeSize(item.size)}`,
+        sku,
+        size: normalizeSize(item.size),
+        quantity: Math.max(0, Number(existing?.quantity || 0)) + Math.max(1, Number(item.quantity || 1)),
+        source: 'shopify' as const,
+        isManualQuantity: false,
+        productTitle: normalizeText(item.productName) || sku,
+        productVendor: undefined,
+        productType: undefined,
+        imageUrl: normalizeText(item.productImage) || undefined,
+        onlineStoreUrl: undefined,
+      };
+      orderDerivedInventory.set(key, row);
+    });
+  });
+  const mergedReadyInventory = new Map<string, any>();
+  [...(readyInventory || []), ...Array.from(orderDerivedInventory.values())].forEach((row) => {
+    const key = `${normalizeText(row.sku)}::${normalizeSize(row.size)}`;
+    if (!mergedReadyInventory.has(key) || Number(row.quantity || 0) > Number(mergedReadyInventory.get(key).quantity || 0)) {
+      mergedReadyInventory.set(key, row);
+    }
+  });
 
   return {
     stats: {
@@ -1311,7 +1341,9 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     workers: listWorkers(workerSourceState),
     fabricInventory: fallbackState.fabricInventory || [],
     productFabricRules: fallbackState.productFabricRules || [],
-    readyInventory: readyInventory || fallbackState.inventory || [],
+    readyInventory: Array.from(mergedReadyInventory.values()).length
+      ? Array.from(mergedReadyInventory.values())
+      : fallbackState.inventory || [],
     archivedMetrics: fallbackState.archivedMetrics || {
       archivedOrderCount: 0,
       archivedShippedCount: 0,
