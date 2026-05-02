@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
 import type { AppState, DashboardStats, Order, ReadyInventory, User } from './domain';
-import { createTeamUser, removeTeamUser, updateTeamUser } from './operations';
+import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 const supabase: SupabaseClient | null = SUPABASE_URL && supabaseKey
@@ -481,7 +481,6 @@ export async function syncNormalizedState(state: AppState) {
   await safeUpsert('indubindu_orders', mergedOrders, 'id');
   await safeUpsert('indubindu_order_items', mergedItems, 'id');
   await safeUpsert('indubindu_inventory_products', products, 'id');
-  await safeUpsert('indubindu_team_users', users, 'id');
   await safeUpsert('indubindu_timeline_comments', comments, 'id');
   return true;
 }
@@ -1064,7 +1063,83 @@ const dedupeDbItems = (items: any[] = []) => {
   });
 };
 
-export async function getReadyInventoryFromDb() {
+const collectOrderDerivedInventoryRows = async () => {
+  if (!supabase) return [];
+  const grouped = new Map<string, any>();
+  let from = 0;
+  const pageSize = 1000;
+
+  while (true) {
+    const { data, error } = await supabase
+      .from('indubindu_order_items')
+      .select('sku, size, product_name, product_code, image_url, variant_id, product_id, product_type, product_vendor')
+      .not('sku', 'is', null)
+      .range(from, from + pageSize - 1);
+    if (error) {
+      if (okTableMissing(error)) return [];
+      throw new Error(error.message);
+    }
+    for (const row of data || []) {
+      const sku = normalizeText(row.sku);
+      if (!sku) continue;
+      const code = extractCatalogCode(row.product_code) || extractCatalogCode(sku) || sku;
+      const entry = grouped.get(code) || {
+        id: `derived-${code}`,
+        sku: code,
+        sizeRows: new Map<string, number>(),
+        productId: normalizeText(row.product_id) || undefined,
+        productHandle: undefined,
+        productTitle: normalizeText(row.product_name) || code,
+        productVendor: normalizeText(row.product_vendor) || undefined,
+        productType: normalizeText(row.product_type) || undefined,
+        imageUrl: normalizeText(row.image_url) || undefined,
+        onlineStoreUrl: undefined,
+      };
+      const size = normalizeSize(row.size);
+      entry.sizeRows.set(size, Math.max(0, Number(entry.sizeRows.get(size) || 0)) + 1);
+      grouped.set(code, entry);
+    }
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return Array.from(grouped.values()).flatMap((entry) => {
+    const sizes = Array.from(entry.sizeRows.entries() as IterableIterator<[string, number]>).map(([size, quantity]) => ({
+      id: `${entry.id}-${size}`,
+      sku: entry.sku,
+      size,
+      quantity,
+      source: 'shopify' as const,
+      isManualQuantity: false,
+      productId: entry.productId,
+      productHandle: entry.productHandle,
+      productTitle: entry.productTitle,
+      productVendor: entry.productVendor,
+      productType: entry.productType,
+      imageUrl: entry.imageUrl,
+      onlineStoreUrl: entry.onlineStoreUrl,
+    }));
+    return sizes.length ? sizes : [{
+      id: `${entry.id}-NA`,
+      sku: entry.sku,
+      size: 'NA',
+      quantity: 0,
+      source: 'shopify' as const,
+      isManualQuantity: false,
+      productId: entry.productId,
+      productHandle: entry.productHandle,
+      productTitle: entry.productTitle,
+      productVendor: entry.productVendor,
+      productType: entry.productType,
+      imageUrl: entry.imageUrl,
+      onlineStoreUrl: entry.onlineStoreUrl,
+    }];
+  });
+};
+
+export const getOrderDerivedInventoryRowsFromDb = collectOrderDerivedInventoryRows;
+
+export async function getReadyInventoryFromDb(includeOrderDerived = false) {
   if (!supabase) return null;
 
   const [{ data: products, error: productsError }, { data: variants, error: variantsError }] = await Promise.all([
@@ -1079,13 +1154,19 @@ export async function getReadyInventoryFromDb() {
     if (okTableMissing(variantsError)) return null;
     throw new Error(variantsError.message);
   }
+  const orderDerivedRows = includeOrderDerived
+    ? await collectOrderDerivedInventoryRows().catch((error) => {
+      console.warn('[inventory] order-derived inventory skipped:', (error as Error).message);
+      return [];
+    })
+    : [];
 
   const variantsByProductSize = new Map<string, any>();
   (variants || []).forEach((variant: any) => {
     variantsByProductSize.set(`${normalizeText(variant.product_id)}::${normalizeSize(variant.size)}`, variant);
   });
 
-  return (products || []).flatMap((product: any) => {
+  const productRows = (products || []).flatMap((product: any) => {
     const productId = normalizeText(product.id);
     const productCode = extractCatalogCode(product.product_code) || extractCatalogCode(product.title) || normalizeText(product.product_code) || productId;
     return inventorySizeListForProduct(product).map((size) => {
@@ -1107,6 +1188,16 @@ export async function getReadyInventoryFromDb() {
       };
     });
   });
+
+  const mergedByKey = new Map<string, any>();
+  [...productRows, ...orderDerivedRows].forEach((row) => {
+    const key = `${normalizeText(row.sku)}::${normalizeSize(row.size)}`;
+    if (!mergedByKey.has(key) || Number(row.quantity || 0) > Number(mergedByKey.get(key).quantity || 0)) {
+      mergedByKey.set(key, row);
+    }
+  });
+
+  return Array.from(mergedByKey.values());
 }
 
 export async function getDashboardPayloadFromDb(fallbackState: AppState) {
@@ -1193,6 +1284,13 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   const orders = activeOrders.map((order) => mapDbOrderRow(order, itemsByOrder.get(normalizeText(order.id)) || []));
   const stats = await getDashboardStatsFromDb();
   const readyInventory = await getReadyInventoryFromDb();
+  const dbTeamUsers = await listTeamUsersFromDb().catch(() => null);
+  const workerSourceState = {
+    ...fallbackState,
+    users: dbTeamUsers || fallbackState.users || [],
+    orders,
+    items: orders.flatMap((order) => order.items || []),
+  } as AppState;
 
   return {
     stats: {
@@ -1210,7 +1308,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     codPendingOrders: orders.filter((order) => order.paymentType === 'cod' && order.status === 'pendingConfirmation'),
     prepaidPendingOrders: orders.filter((order) => order.paymentType === 'prepaid' && order.status === 'pendingConfirmation'),
     allOrders: orders,
-    workers: fallbackState.users || [],
+    workers: listWorkers(workerSourceState),
     fabricInventory: fallbackState.fabricInventory || [],
     productFabricRules: fallbackState.productFabricRules || [],
     readyInventory: readyInventory || fallbackState.inventory || [],

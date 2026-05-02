@@ -2,6 +2,11 @@ import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { getReadyInventoryFromDb, updateInventoryInDb } from '@/lib/server/normalizedDb';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
+import { createClient } from '@supabase/supabase-js';
+import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from '@/lib/server/env';
+
+const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
+const supabase = SUPABASE_URL && supabaseKey ? createClient(SUPABASE_URL, supabaseKey, { auth: { persistSession: false } }) : null;
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -12,12 +17,50 @@ export async function GET(request: Request) {
     const sku = String(url.searchParams.get('sku') || '').trim();
     const size = String(url.searchParams.get('size') || '').trim();
 
-    const normalizedRows = await getReadyInventoryFromDb();
+    const normalizedRows = await getReadyInventoryFromDb(false);
     const state = normalizedRows ? null : await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
-    let rows: any[] = normalizedRows ? [...normalizedRows] : [...(state?.inventory || [])];
+    const baseRows = normalizedRows ? [...normalizedRows] : [...(state?.inventory || [])];
+    const deduped = new Map<string, any>();
+    baseRows.forEach((row) => {
+      const key = `${String(row.sku || '').trim().toLowerCase()}::${String(row.size || '').trim().toLowerCase()}`;
+      if (!deduped.has(key) || Number(row.quantity || 0) > Number(deduped.get(key).quantity || 0)) {
+        deduped.set(key, row);
+      }
+    });
+    let rows: any[] = Array.from(deduped.values());
 
     if (sku) {
-      rows = rows.filter((entry) => entry.sku === sku);
+      const skuToken = sku.toLowerCase();
+      rows = rows.filter((entry) => String(entry.sku || '').trim().toLowerCase() === skuToken || String(entry.productTitle || '').toLowerCase().includes(skuToken));
+      if (!rows.length && supabase) {
+        const { data: orderItems, error } = await supabase
+          .from('indubindu_order_items')
+          .select('sku,size,product_name,product_code,product_id,product_type,product_vendor,image_url,online_store_url,inventory_status,workflow_status')
+          .or(`sku.eq.${sku},product_code.eq.${sku}`)
+          .limit(1000);
+        if (error) throw error;
+        const bySize = new Map<string, any>();
+        (orderItems || []).forEach((item) => {
+          const key = `${String(item.sku || sku).trim().toLowerCase()}::${String(item.size || 'NA').trim().toLowerCase()}`;
+          const existing = bySize.get(key);
+          const row = {
+            id: `${String(item.product_id || item.product_code || sku)}-${String(item.size || 'NA')}`,
+            sku: String(item.sku || item.product_code || sku).trim(),
+            size: String(item.size || 'NA').trim() || 'NA',
+            quantity: Math.max(0, Number(existing?.quantity || 0)) + 1,
+            source: 'shopify',
+            isManualQuantity: false,
+            productId: String(item.product_id || '') || undefined,
+            productTitle: String(item.product_name || sku),
+            productVendor: String(item.product_vendor || '') || undefined,
+            productType: String(item.product_type || '') || undefined,
+            imageUrl: String(item.image_url || '') || undefined,
+            onlineStoreUrl: String(item.online_store_url || '') || undefined,
+          };
+          bySize.set(key, row);
+        });
+        rows = Array.from(bySize.values());
+      }
     }
     if (size) {
       rows = rows.filter((entry) => entry.size === size);

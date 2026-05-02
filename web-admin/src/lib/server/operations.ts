@@ -1032,7 +1032,7 @@ export function createTeamUser(state: AppState, payload: Record<string, any>) {
     role,
     phone: phone || undefined,
     email: email || undefined,
-    employeeId: String(payload.employeeId || '').trim().toUpperCase() || generateEmployeeId(state, role),
+    employeeId: generateEmployeeId(state, role),
     isActive: payload.isActive === undefined ? true : !!payload.isActive,
   };
 
@@ -1069,11 +1069,7 @@ export function updateTeamUser(state: AppState, userId: number, payload: Record<
   const roleChanged = nextRole !== user.role;
   user.role = nextRole;
 
-  if (payload.employeeId !== undefined) {
-    user.employeeId = String(payload.employeeId || '').trim().toUpperCase() || generateEmployeeId(state, nextRole);
-  } else if (!user.employeeId) {
-    user.employeeId = generateEmployeeId(state, nextRole);
-  } else if (roleChanged) {
+  if (!user.employeeId || roleChanged) {
     user.employeeId = generateEmployeeId(state, nextRole);
   }
 
