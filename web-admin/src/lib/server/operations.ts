@@ -488,6 +488,34 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     }
 
     const now = new Date().toISOString();
+    const useInventory = !!payload.useInventory;
+    const inventoryId = String(payload.inventoryId || '').trim();
+    const inventoryQuantityRequested = Math.max(0, Math.floor(Number(payload.inventoryQuantityUsed || 0)));
+    if (useInventory) {
+      const preferredInventory = inventoryId
+        ? state.inventory.find((entry) => entry.id === inventoryId)
+        : undefined;
+      const fallbackInventory = state.inventory.find(
+        (entry) => entry.sku === item.sku && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size) && Number(entry.quantity || 0) > 0
+      );
+      const inventoryItem = preferredInventory && Number(preferredInventory.quantity || 0) > 0
+        ? preferredInventory
+        : fallbackInventory;
+      if (!inventoryItem || Number(inventoryItem.quantity || 0) <= 0) {
+        throw new Error('No matching ready inventory is available for this SKU/size.');
+      }
+      const availableQuantity = Math.max(0, Math.floor(Number(inventoryItem.quantity || 0)));
+      const totalQuantity = Math.max(1, Math.floor(Number(item.quantity || 1)));
+      const usedQuantity = Math.min(totalQuantity, availableQuantity, inventoryQuantityRequested || totalQuantity);
+      if (usedQuantity <= 0) {
+        throw new Error('Requested inventory quantity is not available.');
+      }
+      inventoryItem.quantity = Math.max(0, availableQuantity - usedQuantity);
+      item.inventoryUsed = true;
+      item.inventoryQuantityUsed = usedQuantity;
+      item.inventorySource = inventoryItem.source;
+      item.inventoryStatus = 'in_stock';
+    }
     item.qrGeneratedAt = now;
     item.qrGeneratedBy = payload.workerId ? Number(payload.workerId) : undefined;
     if (!item.inventoryStatus) {

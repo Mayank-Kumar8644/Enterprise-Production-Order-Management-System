@@ -3053,7 +3053,7 @@ export default function DashboardPage() {
                         <th>Order</th>
                         <th>Product</th>
                         <th>SKU / Size</th>
-                        <th>Inventory</th>
+                        {manufacturingTab === 'qr' ? <th>Inventory</th> : null}
                         {manufacturingTab !== 'qr' ? <th>Stage</th> : null}
                         <th>Action</th>
                       </tr>
@@ -3080,23 +3080,25 @@ export default function DashboardPage() {
                               ) : null}
                             </td>
                             <td>{entry.sku} • {entry.size}</td>
-                            <td>
-                              {Array.isArray(renderInventorySummary(entry)) ? (
-                                <div className="action-row" style={{ flexWrap: 'wrap', gap: 6 }}>
-                                  {(renderInventorySummary(entry) as Array<{ key: string; label: string; active: boolean }>).map((row) => (
-                                    <span
-                                      key={row.key}
-                                      className={`status-pill ${row.active ? 'status-confirmed' : 'status-pending'}`}
-                                      style={row.active ? undefined : { opacity: 0.8 }}
-                                    >
-                                      {row.label}
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : (
-                                <span>NA</span>
-                              )}
-                            </td>
+                            {manufacturingTab === 'qr' ? (
+                              <td>
+                                {Array.isArray(renderInventorySummary(entry)) ? (
+                                  <div className="action-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                                    {(renderInventorySummary(entry) as Array<{ key: string; label: string; active: boolean }>).map((row) => (
+                                      <span
+                                        key={row.key}
+                                        className={`status-pill ${row.active ? 'status-confirmed' : 'status-pending'}`}
+                                        style={row.active ? undefined : { opacity: 0.8 }}
+                                      >
+                                        {row.label}
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <span>NA</span>
+                                )}
+                              </td>
+                            ) : null}
                             {manufacturingTab !== 'qr' ? <td><span className={`status-pill status-${stage}`}>{stage}</span></td> : null}
                             <td>
                               {manufacturingTab === 'qr' ? (
