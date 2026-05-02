@@ -114,6 +114,28 @@ const previewMoney = (...values: unknown[]) => {
   return 0;
 };
 
+const previewLineItemUnitPrice = (lineItem: any) => previewMoney(
+  lineItem?.discountedUnitPriceSet?.shopMoney?.amount,
+  lineItem?.originalUnitPriceSet?.shopMoney?.amount,
+  lineItem?.variant?.price,
+  lineItem?.priceSet?.shopMoney?.amount,
+  lineItem?.price
+);
+
+const previewLineItemLinePrice = (lineItem: any) => previewMoney(
+  lineItem?.discountedTotalSet?.shopMoney?.amount,
+  lineItem?.currentTotalPriceSet?.shopMoney?.amount,
+  lineItem?.currentTotalPrice,
+  lineItem?.originalTotalSet?.shopMoney?.amount,
+  previewLineItemUnitPrice(lineItem) * Math.max(1, Number(lineItem?.quantity || 1))
+);
+
+const stableManufacturingItemId = (orderId: string, rawOrderId: string, lineItemId: string, quantityIndex: number) => {
+  const rawLineItemId = normalizeText(lineItemId).replace(/^gid:\/\/shopify\/LineItem\//, '');
+  const rawId = rawLineItemId || `${orderId}-${quantityIndex + 1}`;
+  return `MI-SH-${rawOrderId || orderId.replace(/^O-/, '')}-${rawId}-${quantityIndex + 1}`;
+};
+
 const orderStatusForCounts = (order: Order) => {
   const status = normalizeText(order.status).toLowerCase();
   const fulfillment = normalizeText(order.fulfillmentStatus).toLowerCase();
@@ -123,6 +145,22 @@ const orderStatusForCounts = (order: Order) => {
 };
 
 const TERMINAL_SYNC_STATUSES = new Set(['cancelled', 'shipped', 'delivered']);
+const LOCAL_MANUFACTURING_STAGES = [
+  'confirmed',
+  'readyForQc',
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForRework',
+  'inRework',
+  'rework',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+];
 const LOCAL_WORKFLOW_FIELDS = [
   'workflow_status',
   'inventory_status',
@@ -145,7 +183,7 @@ const shouldPreserveLocalWorkflow = (existingStatus: unknown, incomingStatus: un
 const selectRowsByIds = async (table: string, ids: string[], columns: string) => {
   if (!supabase || !ids.length) return [];
   const rows: any[] = [];
-  for (const idChunk of chunk(ids, 500)) {
+  for (const idChunk of chunk(ids, 100)) {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         const { data, error } = await supabase
@@ -195,7 +233,16 @@ const mergeOrderRowsForShopifySync = async (orders: Record<string, any>[]) => {
 
 const mergeItemRowsForShopifySync = async (items: Record<string, any>[]) => {
   if (!supabase || !items.length) return items;
-  const ids = items.map((item) => normalizeText(item.id)).filter(Boolean);
+  const legacyIdForItem = (id: unknown) => {
+    const token = normalizeText(id);
+    const match = token.match(/^MI-SH-(\d+)-(\d+)-(\d+)$/);
+    return match ? `O-${match[1]}-${match[2]}-${match[3]}` : '';
+  };
+  const ids = Array.from(new Set(items.flatMap((item) => {
+    const id = normalizeText(item.id);
+    const legacyId = legacyIdForItem(id);
+    return [id, legacyId].filter(Boolean);
+  })));
   const existingById = new Map<string, any>();
   const existingRows = await selectRowsByIds(
     'indubindu_order_items',
@@ -205,7 +252,8 @@ const mergeItemRowsForShopifySync = async (items: Record<string, any>[]) => {
   existingRows.forEach((row: any) => existingById.set(normalizeText(row.id), row));
 
   return items.map((item) => {
-    const existing = existingById.get(normalizeText(item.id));
+    const itemId = normalizeText(item.id);
+    const existing = existingById.get(itemId) || existingById.get(legacyIdForItem(itemId));
     if (!existing || !shouldPreserveLocalWorkflow(existing.workflow_status, item.workflow_status)) return item;
     const next: Record<string, any> = {
       ...item,
@@ -470,7 +518,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
       order?.totalPrice,
       lineItems.reduce((sum: number, item: any) => {
         const qty = Math.max(1, Number(item?.quantity || 1));
-        return sum + previewMoney(item?.currentTotalPrice, item?.priceSet?.shopMoney?.amount, item?.variant?.price) * qty;
+        const linePrice = previewLineItemLinePrice(item) || (previewLineItemUnitPrice(item) * qty);
+        return sum + linePrice;
       }, 0)
     );
 
@@ -536,8 +585,11 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
       const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
       for (let qtyIndex = 0; qtyIndex < quantity; qtyIndex += 1) {
         const itemId = normalizeText(lineItem?.id).replace(/^gid:\/\/shopify\/LineItem\//, '') || `${orderId}-${lineIndex + 1}`;
+        const stableItemId = stableManufacturingItemId(orderId, rawId, itemId, qtyIndex);
+        const unitPrice = previewLineItemUnitPrice(lineItem);
+        const linePrice = quantity > 1 ? unitPrice : previewLineItemLinePrice(lineItem);
         items.push({
-          id: `${orderId}-${itemId}-${qtyIndex + 1}`,
+          id: stableItemId,
           order_id: orderId,
           order_number: normalizeText(order?.name) || `#${rawId || orderIndex + 1}`,
           product_name: normalizeText(lineItem?.title) || 'Shopify Item',
@@ -546,11 +598,11 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
           sku: normalizeText(lineItem?.sku) || null,
           size: normalizeSize(lineItem?.variantTitle || lineItem?.variant?.title),
           quantity: 1,
-          unit_price: previewMoney(lineItem?.variant?.price, lineItem?.priceSet?.shopMoney?.amount),
-          line_price: previewMoney(lineItem?.currentTotalPrice, lineItem?.priceSet?.shopMoney?.amount, lineItem?.variant?.price),
+          unit_price: unitPrice,
+          line_price: linePrice,
           image_url: normalizeText(lineItem?.imageUrl) || null,
           variant_id: normalizeText(lineItem?.variantId).replace(/^gid:\/\/shopify\/ProductVariant\//, '') || null,
-          barcode: `${orderId}-${itemId}-${qtyIndex + 1}`,
+          barcode: `${orderId}-${stableItemId}`,
           workflow_status: status,
           inventory_status: null,
           inventory_used: null,
@@ -768,7 +820,7 @@ export async function getOrderDetailsFromDb(orderId: string) {
     .order('created_at', { ascending: true });
   if (commentsError && !okTableMissing(commentsError)) throw new Error(commentsError.message);
 
-  const mappedItems = (items || []).map((item: any) => ({
+  const mappedItems = dedupeDbItems(items || []).map((item: any) => ({
     ...mapDbItem(item, id),
     orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
     createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
@@ -965,13 +1017,52 @@ const mapDbOrderRow = (order: any, items: any[] = []) => ({
   shippingMethod: normalizeText(order.shipping_method) || undefined,
   awbNumber: normalizeText(order.awb_number) || undefined,
   cancelledAt: normalizeText(order.cancelled_at) || undefined,
-  items: items.map((item) => ({
+  items: dedupeDbItems(items).map((item) => ({
     ...mapDbItem(item, String(order.id || '')),
     orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
     createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
     dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
   })),
 });
+
+const lineItemDedupeKey = (item: any) => {
+  const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
+  const itemId = normalizeText(item.id);
+  const rawId = normalizeText(raw.id);
+  const rawLineId = (rawId.startsWith('gid://shopify/LineItem/') ? rawId.replace(/^gid:\/\/shopify\/LineItem\//, '') : '')
+    || rawId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
+    || itemId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
+    || '';
+  if (rawLineId) return `${normalizeText(item.order_id)}:${rawLineId}:${normalizeSize(item.size)}`;
+  return `${normalizeText(item.order_id)}:${normalizeText(item.variant_id)}:${normalizeText(item.sku)}:${normalizeSize(item.size)}:${normalizeText(item.product_name)}`;
+};
+
+const itemRank = (item: any) => {
+  let score = 0;
+  const id = normalizeText(item.id);
+  const stage = normalizeText(item.workflow_status);
+  if (id.startsWith('MI-SH-')) score += 20;
+  if (stage && stage !== 'pendingConfirmation') score += 100;
+  if (normalizeText(item.inventory_status)) score += 50;
+  if (Number(item.unit_price || 0) > 0 || Number(item.line_price || 0) > 0) score += 10;
+  return score;
+};
+
+const dedupeDbItems = (items: any[] = []) => {
+  const bestByKey = new Map<string, any>();
+  for (const item of items) {
+    const key = lineItemDedupeKey(item);
+    const existing = bestByKey.get(key);
+    if (!existing || itemRank(item) > itemRank(existing)) {
+      bestByKey.set(key, item);
+    }
+  }
+  return Array.from(bestByKey.values()).sort((a, b) => {
+    const timeDiff = (Date.parse(normalizeText(a.created_at)) || 0) - (Date.parse(normalizeText(b.created_at)) || 0);
+    if (timeDiff) return timeDiff;
+    return normalizeText(a.id).localeCompare(normalizeText(b.id));
+  });
+};
 
 export async function getReadyInventoryFromDb() {
   if (!supabase) return null;
@@ -1023,16 +1114,27 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
 
   const { data: manufacturingItems, error: manufacturingItemsError } = await supabase
     .from('indubindu_order_items')
-    .select('order_id')
-    .not('workflow_status', 'in', '(pendingConfirmation,shipped,delivered,cancelled)')
-    .limit(5000);
+    .select('order_id, created_at')
+    .in('workflow_status', LOCAL_MANUFACTURING_STAGES)
+    .order('created_at', { ascending: false })
+    .limit(10000);
   if (manufacturingItemsError) {
     if (okTableMissing(manufacturingItemsError)) return null;
     throw new Error(manufacturingItemsError.message);
   }
 
-  const manufacturingOrderIds = Array.from(new Set((manufacturingItems || [])
-    .map((item: any) => normalizeText(item.order_id))
+  const { data: locallyConfirmedOrders, error: locallyConfirmedOrdersError } = await supabase
+    .from('indubindu_orders')
+    .select('id')
+    .in('status', ['confirmed', 'inManufacturing'])
+    .order('created_at', { ascending: false })
+    .limit(2000);
+  if (locallyConfirmedOrdersError) throw new Error(locallyConfirmedOrdersError.message);
+
+  const manufacturingOrderIds = Array.from(new Set([
+    ...(manufacturingItems || []).map((item: any) => normalizeText(item.order_id)),
+    ...(locallyConfirmedOrders || []).map((order: any) => normalizeText(order.id)),
+  ]
     .filter(Boolean)));
 
   const { data: pendingOrders, error: pendingOrdersError } = await supabase
@@ -1067,18 +1169,25 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   const orderIds = activeOrders.map((order) => normalizeText(order.id)).filter(Boolean);
   const itemsByOrder = new Map<string, any[]>();
   for (const idChunk of chunk(orderIds, 500)) {
-    const { data: items, error } = await supabase
-      .from('indubindu_order_items')
-      .select('*')
-      .in('order_id', idChunk)
-      .order('created_at', { ascending: true });
-    if (error) throw new Error(error.message);
-    (items || []).forEach((item: any) => {
-      const orderId = normalizeText(item.order_id);
-      const bucket = itemsByOrder.get(orderId) || [];
-      bucket.push(item);
-      itemsByOrder.set(orderId, bucket);
-    });
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data: items, error } = await supabase
+        .from('indubindu_order_items')
+        .select('*')
+        .in('order_id', idChunk)
+        .order('created_at', { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (error) throw new Error(error.message);
+      (items || []).forEach((item: any) => {
+        const orderId = normalizeText(item.order_id);
+        const bucket = itemsByOrder.get(orderId) || [];
+        bucket.push(item);
+        itemsByOrder.set(orderId, bucket);
+      });
+      if (!items || items.length < pageSize) break;
+      from += pageSize;
+    }
   }
 
   const orders = activeOrders.map((order) => mapDbOrderRow(order, itemsByOrder.get(normalizeText(order.id)) || []));
@@ -1276,8 +1385,8 @@ const mapDbItem = (item: any, fallbackOrderId = '') => {
     inventorySource: normalizeText(raw.inventorySource) || undefined,
     itemNotes: normalizeText(item.item_notes) || normalizeText(raw.itemNotes) || undefined,
     adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || undefined,
-    unitPrice: Number(item.unit_price || 0),
-    linePrice: Number(item.line_price || 0),
+    unitPrice: Number(item.unit_price || 0) || previewLineItemUnitPrice(raw),
+    linePrice: Number(item.line_price || 0) || previewLineItemLinePrice(raw),
     createdAt: normalizeText(item.created_at),
     dueDate: normalizeText(item.due_date),
     productImage: normalizeText(item.image_url) || undefined,

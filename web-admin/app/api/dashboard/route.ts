@@ -13,20 +13,24 @@ export async function GET(request: Request) {
 
   try {
     if (syncRequested) {
-      const updatedSince = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
-      const previewPayload = await fetchShopifyPreviewPayload({
-        orderQuery: `updated_at:>=${updatedSince} status:any`,
-        timeoutMs: 15_000,
-        allowSlowFallback: false,
-        ordersFirst: 200,
-        ordersPageSize: 100,
-        lineItemsFirst: 80,
-        includeProducts: false,
-        includeCustomerDetails: false,
-        excludeTerminal: false,
-      });
-      if (previewPayload) {
-        await syncShopifyPreviewPayloadToNormalized(previewPayload);
+      try {
+        const updatedSince = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+        const previewPayload = await fetchShopifyPreviewPayload({
+          orderQuery: `updated_at:>=${updatedSince} status:any`,
+          timeoutMs: 15_000,
+          allowSlowFallback: false,
+          ordersFirst: 200,
+          ordersPageSize: 100,
+          lineItemsFirst: 80,
+          includeProducts: false,
+          includeCustomerDetails: false,
+          excludeTerminal: false,
+        });
+        if (previewPayload) {
+          await syncShopifyPreviewPayloadToNormalized(previewPayload);
+        }
+      } catch (syncError) {
+        console.warn('[dashboard] fast Shopify sync skipped:', (syncError as Error).message);
       }
     }
 
