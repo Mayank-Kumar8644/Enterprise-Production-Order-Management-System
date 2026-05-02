@@ -13,7 +13,9 @@ export async function GET(request: Request) {
 
   try {
     if (syncRequested) {
+      const updatedSince = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
       const previewPayload = await fetchShopifyPreviewPayload({
+        orderQuery: `updated_at:>=${updatedSince} status:any`,
         timeoutMs: 15_000,
         allowSlowFallback: false,
         ordersFirst: 200,
