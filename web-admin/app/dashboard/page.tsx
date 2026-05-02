@@ -692,6 +692,9 @@ export default function DashboardPage() {
   const summarizeOrderSync = useCallback((before: DashboardPayload | null, after: DashboardPayload) => {
     const beforeTotal = Number(before?.stats.totalOrders || 0);
     const afterTotal = Number(after.stats.totalOrders || 0);
+    if (!before || beforeTotal <= 0) {
+      return `Sync complete. Current total orders: ${afterTotal}.`;
+    }
     const delta = afterTotal - beforeTotal;
     if (delta > 0) return `Sync complete. ${delta} new total orders.`;
     if (delta < 0) return `Sync complete. Total active order count changed by ${delta}.`;
