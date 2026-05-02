@@ -1,8 +1,8 @@
 import { requireRoles } from '@/lib/server/auth';
 import { getDashboardPayload } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
-import { getDashboardPayloadFromDb, getDashboardStatsFromDb } from '@/lib/server/normalizedDb';
-import { getStateIdFromRequest, loadState } from '@/lib/server/state';
+import { getDashboardPayloadFromDb, getDashboardStatsFromDb, syncShopifyPreviewPayloadToNormalized } from '@/lib/server/normalizedDb';
+import { fetchShopifyPreviewPayload, getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
@@ -12,10 +12,25 @@ export async function GET(request: Request) {
   const syncRequested = new URL(request.url).searchParams.get('sync') === '1';
 
   try {
+    if (syncRequested) {
+      const previewPayload = await fetchShopifyPreviewPayload({
+        timeoutMs: 15_000,
+        allowSlowFallback: false,
+        ordersFirst: 200,
+        ordersPageSize: 100,
+        lineItemsFirst: 80,
+        includeProducts: false,
+        includeCustomerDetails: false,
+        excludeTerminal: false,
+      });
+      if (previewPayload) {
+        await syncShopifyPreviewPayloadToNormalized(previewPayload);
+      }
+    }
+
     const state = await loadState({
       stateId: requestedStateId,
-      forceSync: syncRequested,
-      skipSync: !syncRequested,
+      skipSync: true,
     });
     const payload = await getDashboardPayloadFromDb(state) || getDashboardPayload(state);
     const dbStats = await getDashboardStatsFromDb();

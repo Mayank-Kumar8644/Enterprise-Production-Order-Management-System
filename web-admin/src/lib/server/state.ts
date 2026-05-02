@@ -1699,6 +1699,7 @@ export const fetchShopifyPreviewPayload = async (options?: {
   lineItemsFirst?: number;
   includeProducts?: boolean;
   includeCustomerDetails?: boolean;
+  excludeTerminal?: boolean;
 }): Promise<any | null> => {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
@@ -1726,6 +1727,9 @@ export const fetchShopifyPreviewPayload = async (options?: {
       url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
       if (!url.searchParams.get('excludeTerminal')) {
         url.searchParams.set('excludeTerminal', '1');
+      }
+      if (options?.excludeTerminal !== undefined) {
+        url.searchParams.set('excludeTerminal', options.excludeTerminal ? '1' : '0');
       }
       if (!url.searchParams.get('activeOnly')) {
         // Created-at bounded sync queries avoid edge timeout spikes on large stores.

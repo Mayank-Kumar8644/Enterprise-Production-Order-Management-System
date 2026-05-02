@@ -122,6 +122,102 @@ const orderStatusForCounts = (order: Order) => {
   return status || 'unknown';
 };
 
+const TERMINAL_SYNC_STATUSES = new Set(['cancelled', 'shipped', 'delivered']);
+const LOCAL_WORKFLOW_FIELDS = [
+  'workflow_status',
+  'inventory_status',
+  'inventory_used',
+  'inventory_quantity_used',
+  'item_notes',
+] as const;
+
+const shouldPreserveLocalWorkflow = (existingStatus: unknown, incomingStatus: unknown) => {
+  const existing = normalizeText(existingStatus);
+  const incoming = normalizeText(incomingStatus);
+  const existingKey = existing.toLowerCase();
+  const incomingKey = incoming.toLowerCase();
+  return existing
+    && existing !== 'pendingConfirmation'
+    && !TERMINAL_SYNC_STATUSES.has(existingKey)
+    && !TERMINAL_SYNC_STATUSES.has(incomingKey);
+};
+
+const selectRowsByIds = async (table: string, ids: string[], columns: string) => {
+  if (!supabase || !ids.length) return [];
+  const rows: any[] = [];
+  for (const idChunk of chunk(ids, 500)) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        const { data, error } = await supabase
+          .from(table)
+          .select(columns)
+          .in('id', idChunk);
+        if (!error) {
+          rows.push(...(data || []));
+          break;
+        }
+        if (okTableMissing(error)) return [];
+        if (isTransientNetworkError(error) && attempt < 4) {
+          await sleep(500 * (attempt + 1));
+          continue;
+        }
+        throw new Error(error.message);
+      } catch (error) {
+        if (isTransientNetworkError(error) && attempt < 4) {
+          await sleep(500 * (attempt + 1));
+          continue;
+        }
+        throw error;
+      }
+    }
+  }
+  return rows;
+};
+
+const mergeOrderRowsForShopifySync = async (orders: Record<string, any>[]) => {
+  if (!supabase || !orders.length) return orders;
+  const ids = orders.map((order) => normalizeText(order.id)).filter(Boolean);
+  const existingById = new Map<string, any>();
+  const existingRows = await selectRowsByIds('indubindu_orders', ids, 'id, status, updated_at');
+  existingRows.forEach((row: any) => existingById.set(normalizeText(row.id), row));
+
+  return orders.map((order) => {
+    const existing = existingById.get(normalizeText(order.id));
+    if (!existing) return order;
+    if (!shouldPreserveLocalWorkflow(existing.status, order.status)) return order;
+    return {
+      ...order,
+      status: existing.status,
+      updated_at: existing.updated_at || order.updated_at,
+    };
+  });
+};
+
+const mergeItemRowsForShopifySync = async (items: Record<string, any>[]) => {
+  if (!supabase || !items.length) return items;
+  const ids = items.map((item) => normalizeText(item.id)).filter(Boolean);
+  const existingById = new Map<string, any>();
+  const existingRows = await selectRowsByIds(
+    'indubindu_order_items',
+    ids,
+    'id, workflow_status, inventory_status, inventory_used, inventory_quantity_used, item_notes, raw'
+  );
+  existingRows.forEach((row: any) => existingById.set(normalizeText(row.id), row));
+
+  return items.map((item) => {
+    const existing = existingById.get(normalizeText(item.id));
+    if (!existing || !shouldPreserveLocalWorkflow(existing.workflow_status, item.workflow_status)) return item;
+    const next: Record<string, any> = {
+      ...item,
+      raw: mergeRaw(item.raw, existing.raw || {}),
+    };
+    LOCAL_WORKFLOW_FIELDS.forEach((field) => {
+      next[field] = existing[field];
+    });
+    return next;
+  });
+};
+
 const okTableMissing = (error: any) => {
   const message = String(error?.message || '');
   return error?.code === '42P01' || /does not exist|schema cache/i.test(message);
@@ -332,8 +428,10 @@ export async function syncNormalizedState(state: AppState) {
 
   const syncedCustomers = await safeInsertIgnore('indubindu_customers', Array.from(customers.values()));
   if (!syncedCustomers) return false;
-  await safeUpsert('indubindu_orders', orders, 'id');
-  await safeUpsert('indubindu_order_items', items, 'id');
+  const mergedOrders = await mergeOrderRowsForShopifySync(orders);
+  const mergedItems = await mergeItemRowsForShopifySync(items);
+  await safeUpsert('indubindu_orders', mergedOrders, 'id');
+  await safeUpsert('indubindu_order_items', mergedItems, 'id');
   await safeUpsert('indubindu_inventory_products', products, 'id');
   await safeUpsert('indubindu_team_users', users, 'id');
   await safeUpsert('indubindu_timeline_comments', comments, 'id');
@@ -468,8 +566,10 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
 
   const syncedCustomers = await safeUpsert('indubindu_customers', Array.from(customers.values()), 'id');
   if (!syncedCustomers) return false;
-  await safeUpsert('indubindu_orders', orders, 'id');
-  await safeUpsert('indubindu_order_items', items, 'id');
+  const mergedOrders = await mergeOrderRowsForShopifySync(orders);
+  const mergedItems = await mergeItemRowsForShopifySync(items);
+  await safeUpsert('indubindu_orders', mergedOrders, 'id');
+  await safeUpsert('indubindu_order_items', mergedItems, 'id');
   return true;
 }
 

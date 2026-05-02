@@ -343,20 +343,6 @@ const PDF_PAGE_MARGIN_MM = 10;
 const CODES_PAGE_SIZE = 60;
 const PDF_EXPORT_BATCH_SIZE = 350;
 
-const orderSyncSignature = (order: OrderRow) => {
-  return [
-    String(order.customer || ''),
-    String(order.phone || ''),
-    String(order.customerEmail || ''),
-    String(order.address || ''),
-    String(order.status || ''),
-    String(order.items?.length || 0),
-    String(order.orderValue || 0),
-    String(order.createdAt || ''),
-    String(order.dueDate || ''),
-  ].join('|');
-};
-
 const renderCodeDataUrl = async (
   canvas: HTMLCanvasElement,
   mode: CodeMode,
@@ -537,6 +523,7 @@ export default function DashboardPage() {
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(cachedDashboard?.activeOrderId || null);
+  const autoSyncStartedRef = useRef(false);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
@@ -703,26 +690,12 @@ export default function DashboardPage() {
   }, [redirectToLogin, showNotice, canManageTeamUsers]);
 
   const summarizeOrderSync = useCallback((before: DashboardPayload | null, after: DashboardPayload) => {
-    const beforeById = new Map((before?.allOrders || []).map((order) => [order.id, order] as const));
-    let added = 0;
-    let updated = 0;
-
-    after.allOrders.forEach((order) => {
-      const previous = beforeById.get(order.id);
-      if (!previous) {
-        added += 1;
-        return;
-      }
-      if (orderSyncSignature(previous) !== orderSyncSignature(order)) {
-        updated += 1;
-      }
-    });
-
-    if (!added && !updated) return 'Sync complete. No new order changes.';
-    const parts = [];
-    if (added) parts.push(`${added} new`);
-    if (updated) parts.push(`${updated} updated`);
-    return `Sync complete. ${parts.join(' • ')} orders.`;
+    const beforeTotal = Number(before?.stats.totalOrders || 0);
+    const afterTotal = Number(after.stats.totalOrders || 0);
+    const delta = afterTotal - beforeTotal;
+    if (delta > 0) return `Sync complete. ${delta} new total orders.`;
+    if (delta < 0) return `Sync complete. Total active order count changed by ${delta}.`;
+    return 'Sync complete. Total order count unchanged; status updates were checked.';
   }, []);
 
   const syncLatestOrders = useCallback(async () => {
@@ -744,8 +717,24 @@ export default function DashboardPage() {
   }, [syncingOrders, payload, loadDashboard, stateId, showNotice, summarizeOrderSync]);
 
   useEffect(() => {
-    void loadDashboard();
-  }, [loadDashboard]);
+    void (async () => {
+      await loadDashboard();
+      if (autoSyncStartedRef.current) return;
+      autoSyncStartedRef.current = true;
+      setSyncingOrders(true);
+      showNotice('info', 'Auto syncing latest Shopify orders...', { persist: true });
+      try {
+        const data = await loadDashboard(stateId, true, true);
+        if (data) {
+          showNotice('success', summarizeOrderSync(null, data), { durationMs: 4200 });
+        } else {
+          showNotice('error', 'Auto sync failed. Showing last cached dashboard state.', { durationMs: 5200 });
+        }
+      } finally {
+        setSyncingOrders(false);
+      }
+    })();
+  }, [loadDashboard, showNotice, stateId, summarizeOrderSync]);
 
   useEffect(() => {
     activeOrderIdRef.current = activeOrderId;
