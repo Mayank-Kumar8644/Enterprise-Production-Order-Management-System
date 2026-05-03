@@ -436,52 +436,6 @@ export default function OrderDetailsPage() {
     }
   }, [itemSizeDraft, itemNoteDraft, stateId, applyItemPatch, setInfo]);
 
-  const runQc = useCallback(async (item: ItemRow, approved: boolean) => {
-    setSaving(true);
-    setError(null);
-    try {
-      const rejectionReason = approved
-        ? undefined
-        : window.prompt('Enter QC rejection reason', 'Quality issue') || 'QC rejection';
-
-      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
-        action: 'qc',
-        approved,
-        rejectionReason,
-      }, stateId);
-      applyItemPatch(updatedItem);
-      setInfo(approved ? 'QC approved.' : 'QC rejected.');
-    } catch (err) {
-      setError((err as Error).message || 'QC update failed.');
-    } finally {
-      setSaving(false);
-    }
-  }, [stateId, applyItemPatch, setInfo]);
-
-  const advanceItem = useCallback(async (item: ItemRow) => {
-    const current = String(item.currentStage || item.workflowStatus || '');
-    let nextStage = 'readyForPackaging';
-    if (current === 'readyForPackaging') nextStage = 'inPackaging';
-    else if (current === 'inPackaging') nextStage = 'readyForShipping';
-    else if (current === 'readyForShipping') nextStage = 'shipped';
-    else if (current === 'shipped') nextStage = 'delivered';
-
-    setSaving(true);
-    setError(null);
-    try {
-      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
-        action: 'transition',
-        nextStage,
-      }, stateId);
-      applyItemPatch(updatedItem);
-      setInfo('Item advanced successfully.');
-    } catch (err) {
-      setError((err as Error).message || 'Unable to advance item stage.');
-    } finally {
-      setSaving(false);
-    }
-  }, [stateId, applyItemPatch, setInfo]);
-
   return (
     <main className="page-shell">
       <header className="page-header">
@@ -778,15 +732,6 @@ export default function OrderDetailsPage() {
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>
                         <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={saving}>Save Item</button>
-                        {item.currentStage === 'readyForQc' ? (
-                          <>
-                            <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving}>QC Approve</button>
-                            <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving}>QC Reject</button>
-                          </>
-                        ) : null}
-                        {['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped'].includes(item.currentStage) ? (
-                          <button className="ghost-btn" onClick={() => void advanceItem(item)} disabled={saving}>Advance</button>
-                        ) : null}
                       </div>
                     </td>
                   </tr>
