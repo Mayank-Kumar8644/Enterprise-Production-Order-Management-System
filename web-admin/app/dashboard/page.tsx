@@ -2819,15 +2819,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!payload) return;
-    setInventoryQtyDraft((prev) => {
-      const next = { ...prev };
-      payload.readyInventory.forEach((row) => {
-        if (next[row.id] === undefined) {
-          next[row.id] = String(Math.max(0, Math.floor(Number(row.quantity || 0))));
-        }
-      });
-      return next;
-    });
+    setInventoryQtyDraft(Object.fromEntries(payload.readyInventory.map((row) => [row.id, ''] as const)));
   }, [payload]);
 
   if (loading && !payload) {
