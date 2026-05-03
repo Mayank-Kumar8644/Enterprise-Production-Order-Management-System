@@ -1096,7 +1096,7 @@ const collectOrderDerivedInventoryRows = async () => {
         onlineStoreUrl: undefined,
       };
       const size = normalizeSize(row.size);
-      entry.sizeRows.set(size, Math.max(0, Number(entry.sizeRows.get(size) || 0)) + 1);
+      entry.sizeRows.set(size, 0);
       grouped.set(code, entry);
     }
     if (!data || data.length < pageSize) break;
@@ -1109,7 +1109,7 @@ const collectOrderDerivedInventoryRows = async () => {
       sku: entry.sku,
       size,
       quantity,
-      source: 'shopify' as const,
+      source: 'orders' as const,
       isManualQuantity: false,
       productId: entry.productId,
       productHandle: entry.productHandle,
@@ -1124,7 +1124,7 @@ const collectOrderDerivedInventoryRows = async () => {
       sku: entry.sku,
       size: 'NA',
       quantity: 0,
-      source: 'shopify' as const,
+      source: 'orders' as const,
       isManualQuantity: false,
       productId: entry.productId,
       productHandle: entry.productHandle,
@@ -1192,7 +1192,8 @@ export async function getReadyInventoryFromDb(includeOrderDerived = false) {
   const mergedByKey = new Map<string, any>();
   [...productRows, ...orderDerivedRows].forEach((row) => {
     const key = `${normalizeText(row.sku)}::${normalizeSize(row.size)}`;
-    if (!mergedByKey.has(key) || Number(row.quantity || 0) > Number(mergedByKey.get(key).quantity || 0)) {
+    const existing = mergedByKey.get(key);
+    if (!existing || (existing.source === 'orders' && row.source !== 'orders') || Number(row.quantity || 0) > Number(existing.quantity || 0)) {
       mergedByKey.set(key, row);
     }
   });
@@ -1297,13 +1298,12 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
       const sku = normalizeText(item.sku);
       if (!sku) return;
       const key = `${sku}::${normalizeSize(item.size)}`;
-      const existing = orderDerivedInventory.get(key);
       const row = {
         id: `${sku}-${normalizeSize(item.size)}`,
         sku,
         size: normalizeSize(item.size),
-        quantity: Math.max(0, Number(existing?.quantity || 0)) + Math.max(1, Number(item.quantity || 1)),
-        source: 'shopify' as const,
+        quantity: 0,
+        source: 'orders' as const,
         isManualQuantity: false,
         productTitle: normalizeText(item.productName) || sku,
         productVendor: undefined,
@@ -1317,7 +1317,8 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   const mergedReadyInventory = new Map<string, any>();
   [...(readyInventory || []), ...Array.from(orderDerivedInventory.values())].forEach((row) => {
     const key = `${normalizeText(row.sku)}::${normalizeSize(row.size)}`;
-    if (!mergedReadyInventory.has(key) || Number(row.quantity || 0) > Number(mergedReadyInventory.get(key).quantity || 0)) {
+    const existing = mergedReadyInventory.get(key);
+    if (!existing || (existing.source === 'orders' && row.source !== 'orders') || Number(row.quantity || 0) > Number(existing.quantity || 0)) {
       mergedReadyInventory.set(key, row);
     }
   });
@@ -1557,6 +1558,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   const patch: Record<string, any> = {};
   const rawPatch: Record<string, any> = {};
   const currentRaw = existing.raw && typeof existing.raw === 'object' ? existing.raw as Record<string, any> : {};
+  let inventoryDeduction: { id: string; quantity: number } | null = null;
 
   if (source.size !== undefined) patch.size = normalizeSize(source.size);
   if (source.itemNotes !== undefined) patch.item_notes = normalizeText(source.itemNotes) || null;
@@ -1593,22 +1595,65 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
 
   if (action === 'inventory-decision' || (action === 'generate-qr' && payload.inventoryDecision === true)) {
     const useInventory = !!payload.useInventory;
+    const requestedNextStage = normalizeText(payload.nextStage);
     if (useInventory) {
+      const alreadyUsedInventory = existing.inventory_used === true
+        && Math.max(0, Number(existing.inventory_quantity_used || 0)) > 0;
+      const inventoryId = normalizeText(payload.inventoryId);
+      let inventoryRow: any = null;
+      if (inventoryId && !alreadyUsedInventory) {
+        const { data: rows, error: inventoryError } = await supabase
+          .from('indubindu_inventory_variants')
+          .select('*')
+          .eq('id', inventoryId)
+          .limit(1);
+        if (inventoryError && !okTableMissing(inventoryError)) throw new Error(inventoryError.message);
+        inventoryRow = rows?.[0] || null;
+      }
+      if (!inventoryRow && !alreadyUsedInventory) {
+        const itemSku = normalizeText(existing.product_code) || extractCatalogCode(existing.product_name) || normalizeText(existing.sku);
+        const itemSize = normalizeSize(existing.size);
+        const { data: rows, error: inventoryError } = await supabase
+          .from('indubindu_inventory_variants')
+          .select('*')
+          .eq('product_code', itemSku)
+          .eq('size', itemSize)
+          .limit(1);
+        if (inventoryError && !okTableMissing(inventoryError)) throw new Error(inventoryError.message);
+        inventoryRow = rows?.[0] || null;
+      }
+      if (!alreadyUsedInventory && (!inventoryRow || Number(inventoryRow.quantity || 0) <= 0)) {
+        throw new Error('No matching ready inventory is available for this SKU/size.');
+      }
+      const availableQuantity = alreadyUsedInventory
+        ? Math.max(0, Math.floor(Number(existing.inventory_quantity_used || 0)))
+        : Math.max(0, Math.floor(Number(inventoryRow.quantity || 0)));
+      const requestedQuantity = Math.max(1, Math.floor(Number(payload.inventoryQuantityUsed || payload.quantityUsed || existing.quantity || 1)));
+      const usedQuantity = Math.min(Math.max(1, Math.floor(Number(existing.quantity || 1))), availableQuantity, requestedQuantity);
+      if (usedQuantity <= 0) throw new Error('Requested inventory quantity is not available.');
+      inventoryDeduction = alreadyUsedInventory ? null : { id: normalizeText(inventoryRow.id), quantity: usedQuantity };
       patch.inventory_used = true;
       patch.inventory_status = 'in_stock';
-      patch.inventory_quantity_used = Math.max(1, Math.floor(Number(payload.inventoryQuantityUsed || payload.quantityUsed || existing.quantity || 1)));
-      rawPatch.inventorySource = normalizeText(payload.inventoryId) || undefined;
-      patch.workflow_status = 'readyForQc';
-      rawPatch.currentStage = 'readyForQc';
-      rawPatch.workflowStatus = 'readyForQc';
+      patch.inventory_quantity_used = usedQuantity;
+      rawPatch.inventorySource = alreadyUsedInventory
+        ? normalizeText(currentRaw.inventorySource) || undefined
+        : normalizeText(inventoryRow.source) || normalizeText(payload.inventoryId) || undefined;
+      patch.workflow_status = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
+        ? requestedNextStage
+        : 'readyForQc';
+      rawPatch.currentStage = patch.workflow_status;
+      rawPatch.workflowStatus = patch.workflow_status;
     } else {
       patch.inventory_used = false;
       patch.inventory_status = 'out_of_stock';
       patch.inventory_quantity_used = 0;
-      patch.workflow_status = 'readyForCutting';
+      patch.workflow_status = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
+        ? requestedNextStage
+        : 'readyForCutting';
       rawPatch.currentStage = 'readyForCutting';
-      rawPatch.workflowStatus = 'readyForCutting';
+      rawPatch.workflowStatus = patch.workflow_status;
     }
+    rawPatch.currentStage = patch.workflow_status;
     rawPatch.stageTimeline = [
       ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
       { stage: patch.workflow_status, startedAt: now },
@@ -1653,12 +1698,45 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   patch.raw = mergeRaw(existing.raw, rawPatch);
 
   if (!Object.keys(patch).length) return mapDbItem(existing);
-  const { data, error } = await supabase
+  let data: any = null;
+  let error: any = null;
+  if (inventoryDeduction) {
+    const { error: inventoryError } = await supabase.rpc('decrement_indubindu_inventory_variant', {
+      variant_id: inventoryDeduction.id,
+      decrement_by: inventoryDeduction.quantity,
+    });
+    if (inventoryError) {
+      if (!/function .* does not exist|schema cache/i.test(inventoryError.message || '')) {
+        throw new Error(inventoryError.message);
+      }
+      const { data: currentRows, error: currentError } = await supabase
+        .from('indubindu_inventory_variants')
+        .select('quantity')
+        .eq('id', inventoryDeduction.id)
+        .limit(1);
+      if (currentError) throw new Error(currentError.message);
+      const currentQuantity = Math.max(0, Math.floor(Number(currentRows?.[0]?.quantity || 0)));
+      if (currentQuantity < inventoryDeduction.quantity) {
+        throw new Error('Requested inventory quantity is not available.');
+      }
+      const { error: updateInventoryError } = await supabase
+        .from('indubindu_inventory_variants')
+        .update({
+          quantity: currentQuantity - inventoryDeduction.quantity,
+          is_manual_quantity: true,
+          updated_at: now,
+        })
+        .eq('id', inventoryDeduction.id);
+      if (updateInventoryError) throw new Error(updateInventoryError.message);
+    }
+  }
+
+  ({ data, error } = await supabase
     .from('indubindu_order_items')
     .update(patch)
     .eq('id', existing.id)
     .select('*')
-    .maybeSingle();
+    .maybeSingle());
   if (error) {
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
@@ -1713,10 +1791,10 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
     const fallbackRow = {
       id: variantId,
       product_id: productId,
-      product_code: normalizeText(resolvedProductRow?.product_code) || normalizeText(productCode) || productId,
-      size,
-      quantity: 0,
-      source: 'shopify',
+        product_code: normalizeText(resolvedProductRow?.product_code) || normalizeText(productCode) || productId,
+        size,
+        quantity: 0,
+      source: 'manual',
       is_manual_quantity: true,
       updated_at: new Date().toISOString(),
     };
@@ -1741,12 +1819,12 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
       .from('indubindu_inventory_variants')
       .upsert({
         id: row.id,
-        product_id: normalizeText(row.product_id) || normalizeText(payload.productCode) || row.id,
+        product_id: normalizeText(row.product_id) || normalizeText(payload.productId) || normalizeText(payload.productCode) || row.id,
         product_code: normalizeText(row.product_code) || sku || row.id,
         size: size || normalizeText(row.size) || 'NA',
         quantity: nextQuantity,
       is_manual_quantity: true,
-      source: 'shopify',
+      source: 'manual',
       updated_at: new Date().toISOString(),
     }, { onConflict: 'id' })
     .select('*')

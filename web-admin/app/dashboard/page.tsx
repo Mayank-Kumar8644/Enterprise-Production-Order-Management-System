@@ -912,10 +912,6 @@ export default function DashboardPage() {
         ? prev.readyInventory.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row)
         : [...prev.readyInventory, updatedRow as InventoryRow],
     } : prev);
-    setInventoryQtyDraft((prev) => ({
-      ...prev,
-      [updatedRow.id as string]: String(Math.max(0, Math.floor(Number(updatedRow.quantity || 0)))),
-    }));
   }, []);
 
   const applyOrderPatch = useCallback((updatedOrder: OrderRow | null | undefined) => {
@@ -1166,6 +1162,17 @@ export default function DashboardPage() {
       }, stateId);
 
       applyItemPatch(updatedItem);
+      if (exactCandidate) {
+        applyInventoryPatch({
+          ...exactCandidate,
+          quantity: Math.max(
+            0,
+            Math.floor(Number(exactCandidate.quantity || 0))
+              - Math.max(1, Math.min(Math.floor(Number(item.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
+          ),
+          isManualQuantity: true,
+        });
+      }
       setFocusedItemId(item.id);
       setManufacturingTab(nextStage === 'readyForCutting' ? 'master-cutter' : 'qc');
       showNotice('success', exactCandidate ? `Routed to ${nextStage === 'readyForCutting' ? 'cutting' : 'QC'} and inventory matched.` : `Routed to ${nextStage === 'readyForCutting' ? 'cutting' : 'QC'}. No matching inventory size was available.`);
@@ -1176,7 +1183,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [payload, stateId, currentUser?.id, applyItemPatch, showNotice]);
+  }, [payload, stateId, currentUser?.id, applyItemPatch, applyInventoryPatch, showNotice]);
 
   const runQc = async (item: ItemRow, approved: boolean) => {
     if (!ensureWritableState()) return;
@@ -3239,14 +3246,14 @@ export default function DashboardPage() {
                             <td>
                               <div className="action-row">
                                 <input
-                                  value={inventoryQtyDraft[row.id] ?? String(row.quantity)}
+                                  value={inventoryQtyDraft[row.id] ?? '0'}
                                   onChange={(event) => setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: event.target.value.replace(/[^0-9]/g, '') }))}
                                   style={{ maxWidth: 120 }}
                                 />
                               <button
                                   className="solid-btn"
                                   onClick={() => {
-                                    const value = Math.floor(Number(inventoryQtyDraft[row.id] || row.quantity || 0));
+                                    const value = Math.floor(Number(inventoryQtyDraft[row.id] || 0));
                                     void setInventoryQuantity(row, value);
                                   }}
                                   disabled={saving}
