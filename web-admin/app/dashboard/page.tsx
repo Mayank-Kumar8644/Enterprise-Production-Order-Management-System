@@ -2706,7 +2706,7 @@ export default function DashboardPage() {
         quantity: Math.floor(quantity),
       }, stateId);
       applyInventoryPatch(updatedRow);
-      setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: '0' }));
+      setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: '' }));
       showNotice('success', 'Inventory quantity saved.');
     } catch (err) {
       const message = (err as Error).message || 'Could not save quantity.';
@@ -2757,7 +2757,7 @@ export default function DashboardPage() {
       setInventoryQtyDraft((prev) => {
         const next = { ...prev };
         uniqueTargets.forEach(({ row }) => {
-          next[row.id] = '0';
+          next[row.id] = '';
         });
         return next;
       });
@@ -3214,7 +3214,7 @@ export default function DashboardPage() {
                     value={inventorySearch}
                     onChange={(event) => setInventorySearch(event.target.value)}
                   />
-                  <button className="solid-btn" onClick={() => void saveAllInventoryQuantities()} disabled={saving || !Object.keys(inventoryQtyDraft).length}>Save All</button>
+                  <button className="solid-btn" onClick={() => void saveAllInventoryQuantities()} disabled={saving || !Object.values(inventoryQtyDraft).some((value) => String(value || '').trim())}>Save All</button>
                 </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
@@ -3246,14 +3246,19 @@ export default function DashboardPage() {
                             <td>
                               <div className="action-row">
                                 <input
-                                  value={inventoryQtyDraft[row.id] ?? '0'}
+                                  value={inventoryQtyDraft[row.id] ?? ''}
                                   onChange={(event) => setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: event.target.value.replace(/[^0-9]/g, '') }))}
                                   style={{ maxWidth: 120 }}
                                 />
                               <button
                                   className="solid-btn"
                                   onClick={() => {
-                                    const value = Math.floor(Number(inventoryQtyDraft[row.id] || 0));
+                                    const draft = String(inventoryQtyDraft[row.id] || '').trim();
+                                    if (!draft) {
+                                      showNotice('info', 'Enter a quantity before saving.');
+                                      return;
+                                    }
+                                    const value = Math.floor(Number(draft));
                                     void setInventoryQuantity(row, value);
                                   }}
                                   disabled={saving}
