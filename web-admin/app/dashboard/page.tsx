@@ -3108,20 +3108,13 @@ export default function DashboardPage() {
                                 </div>
                               ) : null}
                               {manufacturingTab === 'master-cutter' ? (
-                                <button className="ghost-btn" onClick={() => void transitionManufacturingItem(entry.id, stage === 'readyForCutting' ? 'inCutting' : 'readyForStitching')} disabled={saving}>
-                                  {stage === 'readyForCutting' ? 'Start Cutting' : 'Cut Complete'}
-                                </button>
+                                <span className="field-hint">Worker action only.</span>
                               ) : null}
                               {manufacturingTab === 'tailor' ? (
-                                <button className="ghost-btn" onClick={() => void transitionManufacturingItem(entry.id, (stage === 'readyForStitching' || stage === 'readyForRework') ? 'inStitching' : 'readyForQc')} disabled={saving}>
-                                  {(stage === 'readyForStitching' || stage === 'readyForRework') ? 'Start Stitching' : 'Stitched'}
-                                </button>
+                                <span className="field-hint">Worker action only.</span>
                               ) : null}
                               {manufacturingTab === 'qc' ? (
-                                <div className="action-row">
-                                  <button className="ghost-btn" onClick={() => void runQc(entry, true)} disabled={saving}>Approve</button>
-                                  <button className="ghost-btn" onClick={() => void runQc(entry, false)} disabled={saving}>Reject</button>
-                                </div>
+                                <span className="field-hint">Worker action only.</span>
                               ) : null}
                               {manufacturingTab === 'ready' ? (
                                 <button className="ghost-btn" onClick={() => void advancePacking(entry)} disabled={saving}>Advance</button>
@@ -3770,21 +3763,6 @@ export default function DashboardPage() {
 
                     <div className="action-row">
                       <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving || isShopifyReadOnly}>Save Item</button>
-                      {['confirmed', 'readyForCutting'].includes(item.currentStage) ? (
-                        <>
-                          <button className="ghost-btn" onClick={() => void decideInventory(item, true)} disabled={saving || isShopifyReadOnly}>Use Inventory</button>
-                          <button className="ghost-btn" onClick={() => void decideInventory(item, false)} disabled={saving || isShopifyReadOnly}>Ignore Inventory</button>
-                        </>
-                      ) : null}
-                      {item.currentStage === 'readyForQc' ? (
-                        <>
-                          <button className="ghost-btn" onClick={() => void runQc(item, true)} disabled={saving || isShopifyReadOnly}>QC Approve</button>
-                          <button className="ghost-btn" onClick={() => void runQc(item, false)} disabled={saving || isShopifyReadOnly}>QC Reject</button>
-                        </>
-                      ) : null}
-                      {['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped'].includes(item.currentStage) ? (
-                        <button className="ghost-btn" onClick={() => void advancePacking(item)} disabled={saving || isShopifyReadOnly}>Advance Packing/Shipping</button>
-                      ) : null}
                     </div>
                   </article>
                 );})}

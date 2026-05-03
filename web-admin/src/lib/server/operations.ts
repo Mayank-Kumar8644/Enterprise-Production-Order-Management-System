@@ -522,6 +522,9 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     if (nextStage === 'readyForCutting' || nextStage === 'readyForQc') {
       item.currentStage = nextStage as any;
       item.workflowStatus = nextStage as any;
+      if (nextStage === 'readyForCutting' && item.inventoryStatus !== 'in_stock') {
+        item.inventoryStatus = 'out_of_stock';
+      }
       pushStageTimeline(item, nextStage as any);
     }
     if (!item.inventoryStatus) {
