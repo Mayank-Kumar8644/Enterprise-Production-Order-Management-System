@@ -2539,7 +2539,7 @@ export default function DashboardPage() {
       const needsInventoryCheck = !entry.qrGeneratedAt && isLocallyConfirmedForInventory;
       if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt && ['readyForQc', 'readyForCutting'].includes(stage);
       if (manufacturingTab === 'qr') return needsInventoryCheck;
-      if (manufacturingTab === 'master-cutter') return (entry.inventoryStatus === 'out_of_stock') && ['readyForCutting', 'inCutting'].includes(stage);
+      if (manufacturingTab === 'master-cutter') return ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
       }
