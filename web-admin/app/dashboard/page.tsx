@@ -1148,6 +1148,9 @@ export default function DashboardPage() {
           return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
         });
       const exactCandidate = candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(item.size));
+      if (nextStage === 'readyForQc' && !exactCandidate) {
+        throw new Error('QC routing is only available when the exact size exists in inventory.');
+      }
       let updatedItem: ItemRow | null = null;
 
       updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
@@ -2696,6 +2699,7 @@ export default function DashboardPage() {
         quantity: Math.floor(quantity),
       }, stateId);
       applyInventoryPatch(updatedRow);
+      setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: '0' }));
       showNotice('success', 'Inventory quantity saved.');
     } catch (err) {
       const message = (err as Error).message || 'Could not save quantity.';
@@ -2705,6 +2709,60 @@ export default function DashboardPage() {
       setSaving(false);
     }
   }, [stateId, applyInventoryPatch, showNotice]);
+
+  const saveAllInventoryQuantities = useCallback(async () => {
+    if (!payload) return;
+    const rowsById = new Map(payload.readyInventory.map((row) => [row.id, row] as const));
+    const targets = Object.entries(inventoryQtyDraft)
+      .map(([id, draft]) => ({
+        row: rowsById.get(id),
+        value: Math.floor(Number(draft)),
+      }))
+      .filter((entry): entry is { row: InventoryRow; value: number } => !!entry.row && Number.isFinite(entry.value) && entry.value >= 0);
+
+    if (!targets.length) {
+      showNotice('info', 'No inventory quantity changes to save.');
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    try {
+      const uniqueTargets = Array.from(new Map(targets.map((entry) => [entry.row.id, entry])).values());
+      const updatedRows = await Promise.all(uniqueTargets.map(({ row, value }) => apiPatch<InventoryRow>('/api/inventory', {
+        action: 'set-quantity',
+        inventoryId: row.id,
+        sku: displayCatalogCode(row),
+        size: row.size,
+        productId: row.productId,
+        productTitle: row.productTitle,
+        productHandle: row.productHandle,
+        productType: row.productType,
+        productVendor: row.productVendor,
+        imageUrl: row.imageUrl,
+        onlineStoreUrl: row.onlineStoreUrl,
+        quantity: value,
+      }, stateId)));
+
+      updatedRows.forEach((row) => {
+        applyInventoryPatch(row);
+      });
+      setInventoryQtyDraft((prev) => {
+        const next = { ...prev };
+        uniqueTargets.forEach(({ row }) => {
+          next[row.id] = '0';
+        });
+        return next;
+      });
+      showNotice('success', `${updatedRows.length} inventory rows saved.`);
+    } catch (err) {
+      const message = (err as Error).message || 'Could not save all inventory quantities.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  }, [applyInventoryPatch, inventoryQtyDraft, payload, showNotice, stateId]);
 
   const filteredInventoryRows = useMemo(() => {
     if (!payload) return [] as InventoryRow[];
@@ -3061,6 +3119,11 @@ export default function DashboardPage() {
                     <tbody>
                       {manufacturingRows.map((entry) => {
                         const stage = String(entry.currentStage || entry.workflowStatus || '');
+                        const exactInventoryMatch = (payload?.readyInventory || []).some((inv) =>
+                          String(inv.sku || '').trim() === String(entry.sku || '').trim()
+                          && normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(entry.size)
+                          && Number(inv.quantity || 0) > 0
+                        );
                         return (
                           <tr key={entry.id} className={manufacturingTab === 'pending' && entry.qrDownloadedAt ? 'qr-downloaded-row' : undefined}>
                             {manufacturingTab === 'pending' ? (
@@ -3104,7 +3167,9 @@ export default function DashboardPage() {
                               {manufacturingTab === 'qr' ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                                   <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={saving}>Send for Cutting</button>
-                                  <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={saving}>Send for QC</button>
+                                  {exactInventoryMatch ? (
+                                    <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={saving}>Send for QC</button>
+                                  ) : null}
                                 </div>
                               ) : null}
                               {manufacturingTab === 'master-cutter' ? (
@@ -3142,6 +3207,7 @@ export default function DashboardPage() {
                     value={inventorySearch}
                     onChange={(event) => setInventorySearch(event.target.value)}
                   />
+                  <button className="solid-btn" onClick={() => void saveAllInventoryQuantities()} disabled={saving || !Object.keys(inventoryQtyDraft).length}>Save All</button>
                 </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
@@ -3177,7 +3243,7 @@ export default function DashboardPage() {
                                   onChange={(event) => setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: event.target.value.replace(/[^0-9]/g, '') }))}
                                   style={{ maxWidth: 120 }}
                                 />
-                                <button
+                              <button
                                   className="solid-btn"
                                   onClick={() => {
                                     const value = Math.floor(Number(inventoryQtyDraft[row.id] || row.quantity || 0));
@@ -3192,8 +3258,8 @@ export default function DashboardPage() {
                             <td>{row.isManualQuantity ? 'manual' : row.source}</td>
                             <td>
                               <div className="action-row">
-                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row, -1)} disabled={saving || row.quantity <= 0}>-1</button>
-                                <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row, 1)} disabled={saving}>+1</button>
+                                  <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row, -1)} disabled={saving || row.quantity <= 0}>-1</button>
+                                  <button className="ghost-btn" onClick={() => void adjustInventoryQuantity(row, 1)} disabled={saving}>+1</button>
                                 <button
                                   className="solid-btn"
                                   onClick={() => {
