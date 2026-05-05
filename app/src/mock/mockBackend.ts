@@ -87,6 +87,8 @@ const DAILY_EARNING_RATE: Record<string, number> = {
 const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   admin: [],
   manager: [],
+  manufacturing_manager: [],
+  customer_support: [],
   cutting: ['readyForCutting', 'inCutting'],
   tailor: ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
@@ -1196,6 +1198,8 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
       stageTimeline: Array.isArray(previous.stageTimeline) && previous.stageTimeline.length
         ? previous.stageTimeline
         : item.stageTimeline,
+      qrQueueRemovedAt: previous.qrQueueRemovedAt ?? item.qrQueueRemovedAt,
+      qcQueueRemovedAt: previous.qcQueueRemovedAt ?? item.qcQueueRemovedAt,
       qcDecision: previous.qcDecision ?? item.qcDecision,
       rejectionReason: previous.rejectionReason ?? item.rejectionReason,
     };
@@ -1830,6 +1834,18 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
   return item;
 };
 
+const applyQueueRemoval = (db: MockDatabase, itemId: string, queue: 'qr' | 'qc') => {
+  const item = getItemByIdOrBarcode(db, itemId);
+  if (!item) throw new Error('Item not found');
+  const removedAt = new Date().toISOString();
+  if (queue === 'qr') {
+    item.qrQueueRemovedAt = removedAt;
+  } else {
+    item.qcQueueRemovedAt = removedAt;
+  }
+  return item;
+};
+
 const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
@@ -2268,6 +2284,12 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
   }
   if (parts[0] === 'items' && parts[2] === 'qc') {
     return createResponse(config, 200, normalizeItem(db, applyQc(db, config, parts[1], body)));
+  }
+  if (parts[0] === 'items' && parts[2] === 'remove-from-qr-queue') {
+    return createResponse(config, 200, normalizeItem(db, applyQueueRemoval(db, parts[1], 'qr')));
+  }
+  if (parts[0] === 'items' && parts[2] === 'remove-from-qc-queue') {
+    return createResponse(config, 200, normalizeItem(db, applyQueueRemoval(db, parts[1], 'qc')));
   }
   if (parts[0] === 'items' && parts[2] === 'inventory-decision') {
     return createResponse(config, 200, normalizeItem(db, applyInventoryDecision(db, config, parts[1], body)));

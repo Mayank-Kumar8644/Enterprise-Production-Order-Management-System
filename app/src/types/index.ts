@@ -5,6 +5,8 @@
 export type UserRole =
   | 'admin'
   | 'manager'
+  | 'manufacturing_manager'
+  | 'customer_support'
   | 'cutting'
   | 'tailor'
   | 'handwork'
@@ -116,6 +118,8 @@ export interface ManufacturingItem {
   dueDate: string;
   createdAt: string;
   stageTimeline: StageTimestamp[];
+  qrQueueRemovedAt?: string;
+  qcQueueRemovedAt?: string;
   qcDecision?: QcDecision;
   rejectionReason?: string;
 }
