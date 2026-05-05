@@ -691,7 +691,7 @@ export async function recomputeCustomerSummariesFromOrders() {
   return ok;
 }
 
-export async function getCustomerHistoryFromDb(customerKey: string) {
+export async function getCustomerHistoryFromDb(customerKey: string, options?: { page?: number; pageSize?: number }) {
   if (!supabase) return null;
   const token = normalizeText(customerKey);
   const email = token.match(/[^\s,|]+@[^\s,|]+/)?.[0]?.toLowerCase() || '';
@@ -704,6 +704,11 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
     .filter((part) => part.length >= 3)
     .join(' ');
 
+  const page = Math.max(1, Math.floor(Number(options?.page || 1)));
+  const pageSize = Math.max(1, Math.min(100, Math.floor(Number(options?.pageSize || 20))));
+  const from = (page - 1) * pageSize;
+  const to = from + pageSize - 1;
+
   let query = supabase.from('indubindu_customers').select('*').limit(1);
   if (email) query = query.eq('email', email);
   else if (phone.length >= 8) query = query.eq('phone_digits', phone);
@@ -715,34 +720,53 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
   }
-  if (!customer) return null;
+  const orderMatchFilters: string[] = [];
+  const customerIds = new Set<string>();
+  if (customer?.id) customerIds.add(normalizeText(customer.id));
+  if (email) {
+    orderMatchFilters.push(`customer_email.eq.${email}`);
+    customerIds.add(`email:${email}`);
+  }
+  if (phone.length >= 8) {
+    orderMatchFilters.push(`customer_phone_digits.eq.${phone}`);
+    customerIds.add(`phone:${phone}`);
+  }
+  if (name) {
+    orderMatchFilters.push(`customer_name.ilike.%${name}%`);
+  }
+  customerIds.forEach((id) => {
+    if (id) orderMatchFilters.push(`customer_id.eq.${id}`);
+  });
+  if (!orderMatchFilters.length) return null;
 
-  const { data: allOrders, error: allOrdersError } = await supabase
+  const baseOrderSelect = 'id, order_number, created_at, status, fulfillment_status, order_value, total_items, customer_name, customer_email, customer_phone, customer_phone_digits, customer_id';
+  const { data: allOrders, error: allOrdersError, count } = await supabase
     .from('indubindu_orders')
-    .select('id, order_number, created_at, status, fulfillment_status, order_value, total_items')
-    .eq('customer_id', customer.id)
-    .order('created_at', { ascending: false });
+    .select(baseOrderSelect, { count: 'exact' })
+    .or(orderMatchFilters.join(','))
+    .order('created_at', { ascending: false })
+    .range(from, to);
   if (allOrdersError) throw new Error(allOrdersError.message);
 
-  const orders = (allOrders || []).slice(0, 5);
-  const totalOrders = (allOrders || []).length;
-  const deliveredOrders = (allOrders || []).filter((order: any) => {
+  const { data: allMatchedOrders, error: matchedOrdersError } = await supabase
+    .from('indubindu_orders')
+    .select(baseOrderSelect)
+    .or(orderMatchFilters.join(','))
+    .order('created_at', { ascending: false });
+  if (matchedOrdersError) throw new Error(matchedOrdersError.message);
+
+  const orders = allOrders || [];
+  const matchedOrders = allMatchedOrders || [];
+  const totalOrders = Number(count ?? matchedOrders.length);
+  const deliveredOrders = matchedOrders.filter((order: any) => {
     const status = normalizeText(order.status).toLowerCase();
     const fulfillment = normalizeText(order.fulfillment_status).toLowerCase();
     return status === 'delivered' || fulfillment === 'fulfilled';
   }).length;
-  const cancelledOrders = (allOrders || []).filter((order: any) => normalizeText(order.status).toLowerCase() === 'cancelled').length;
-
-  const { data: recentProducts, error: recentProductsError } = await supabase
-    .from('indubindu_orders')
-    .select('id')
-    .eq('customer_id', customer.id)
-    .order('created_at', { ascending: false })
-    .limit(25);
-  if (recentProductsError) throw new Error(recentProductsError.message);
+  const cancelledOrders = matchedOrders.filter((order: any) => normalizeText(order.status).toLowerCase() === 'cancelled').length;
 
   const orderIds = (orders || []).map((order: any) => String(order.id || '')).filter(Boolean);
-  const recentOrderIds = (recentProducts || []).map((order: any) => String(order.id || '')).filter(Boolean);
+  const recentOrderIds = matchedOrders.slice(0, 25).map((order: any) => String(order.id || '')).filter(Boolean);
   let productNamesByOrderId = new Map<string, string[]>();
   let previousProducts: string[] = [];
   if (orderIds.length || recentOrderIds.length) {
@@ -778,13 +802,22 @@ export async function getCustomerHistoryFromDb(customerKey: string) {
   }));
 
   return {
+    customer: {
+      id: normalizeText(customer?.id) || normalizeText(matchedOrders[0]?.customer_id),
+      name: normalizeText(customer?.name) || normalizeText(matchedOrders[0]?.customer_name),
+      email: normalizeEmail(customer?.email) || normalizeEmail(matchedOrders[0]?.customer_email) || undefined,
+      phone: normalizeText(customer?.phone) || normalizeText(matchedOrders[0]?.customer_phone) || undefined,
+    },
     totalOrders,
     deliveredOrders,
     rtoOrders: cancelledOrders,
     cancelledOrders,
-    totalSpent: Number(customer.total_spent || 0),
+    totalSpent: matchedOrders.reduce((sum: number, order: any) => sum + Number(order.order_value || 0), 0),
     orders: orderRows,
     previousProducts,
+    page,
+    pageSize,
+    pageCount: Math.max(1, Math.ceil(totalOrders / pageSize)),
     source: 'supabase',
   };
 }

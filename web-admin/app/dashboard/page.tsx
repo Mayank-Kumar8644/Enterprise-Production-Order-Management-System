@@ -158,10 +158,20 @@ type SessionUser = {
 };
 
 type CustomerHistory = {
+  customer?: {
+    id?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+  };
   totalOrders: number;
   deliveredOrders: number;
   rtoOrders: number;
   cancelledOrders: number;
+  totalSpent?: number;
+  page?: number;
+  pageSize?: number;
+  pageCount?: number;
   previousProducts: string[];
   orders: Array<{
     id: string;
@@ -483,7 +493,7 @@ export default function DashboardPage() {
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(cachedDashboard?.currentUser || null);
   const [stateId] = useState<WebStateId>('shopify-cache');
   const [viewTab, setViewTab] = useState<ViewTab>(cachedDashboard?.viewTab || 'home');
-  const [ordersTab, setOrdersTab] = useState<OrdersTab>('all');
+  const [ordersTab, setOrdersTab] = useState<OrdersTab>('cod');
   const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('qr');
   const [selectedOrderRows, setSelectedOrderRows] = useState<Record<string, boolean>>({});
   const [selectedPendingItems, setSelectedPendingItems] = useState<Record<string, boolean>>({});
@@ -515,6 +525,8 @@ export default function DashboardPage() {
   const [savingItemNoteIds, setSavingItemNoteIds] = useState<Record<string, boolean>>({});
   const [customerHistory, setCustomerHistory] = useState<CustomerHistory | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [customerHistoryPage, setCustomerHistoryPage] = useState(1);
+  const [customerHistoryPageDraft, setCustomerHistoryPageDraft] = useState('1');
   const [barcodeSearch, setBarcodeSearch] = useState('');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
@@ -1001,6 +1013,8 @@ export default function DashboardPage() {
     setItemNoteDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.itemNotes || ''])));
     setItemWorkerDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.assignedWorkerId ? String(item.assignedWorkerId) : ''])));
     setCustomerHistory(null);
+    setCustomerHistoryPage(1);
+    setCustomerHistoryPageDraft('1');
     setFocusedItemId(activeOrder.items[0]?.id || null);
   }, [activeOrder]);
 
@@ -1410,7 +1424,7 @@ export default function DashboardPage() {
     }
   };
 
-  const loadCustomerHistory = async () => {
+  const loadCustomerHistory = async (page = customerHistoryPage) => {
     if (!activeOrder) return;
     const key = activeOrder.customerEmail || activeOrder.customer || activeOrder.phone;
     if (!key) return;
@@ -1419,13 +1433,22 @@ export default function DashboardPage() {
     setError(null);
     try {
       const encoded = encodeURIComponent(key);
-      const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}`, stateId);
+      const safePage = Math.max(1, Math.floor(Number(page) || 1));
+      const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}&page=${safePage}&pageSize=20`, stateId);
       setCustomerHistory(response);
+      setCustomerHistoryPage(Number(response.page || safePage));
+      setCustomerHistoryPageDraft(String(response.page || safePage));
     } catch (err) {
       setError((err as Error).message || 'Unable to load customer history');
     } finally {
       setHistoryLoading(false);
     }
+  };
+
+  const goToCustomerHistoryPage = () => {
+    const maxPage = Math.max(1, Number(customerHistory?.pageCount || 1));
+    const target = Math.max(1, Math.min(maxPage, Number(customerHistoryPageDraft) || 1));
+    void loadCustomerHistory(target);
   };
 
   const onBarcodeJump = () => {
@@ -3873,7 +3896,7 @@ export default function DashboardPage() {
 
               <div className="action-row">
                 <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving || isShopifyReadOnly}>Save Order Details</button>
-                <button className="ghost-btn" onClick={() => void loadCustomerHistory()} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'Refresh History'}</button>
+                <button className="ghost-btn" onClick={() => void loadCustomerHistory(1)} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'View Customer History'}</button>
               </div>
 
               <div className="barcode-row">
@@ -3893,17 +3916,22 @@ export default function DashboardPage() {
 
               {customerHistory ? (
                 <section className="history-grid">
+                  <div className="mini-row history-products">
+                    <strong>Customer</strong>
+                    <span>{customerHistory.customer?.name || activeOrder.customer} • {customerHistory.customer?.email || activeOrder.customerEmail || 'No email'} • {customerHistory.customer?.phone || activeOrder.phone || 'No phone'}</span>
+                  </div>
                   <div className="mini-row"><strong>Total Orders</strong><span>{customerHistory.totalOrders}</span></div>
                   <div className="mini-row"><strong>Delivered Orders</strong><span>{customerHistory.deliveredOrders}</span></div>
                   <div className="mini-row"><strong>RTO Orders</strong><span>{customerHistory.rtoOrders}</span></div>
                   <div className="mini-row"><strong>Cancelled Orders</strong><span>{customerHistory.cancelledOrders}</span></div>
+                  <div className="mini-row"><strong>Total Spent</strong><span>Rs {Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}</span></div>
                   <div className="mini-row history-products">
                     <strong>Previous Products</strong>
                     <span>{customerHistory.previousProducts.join(', ') || 'None'}</span>
                   </div>
                   <div className="mini-row history-products">
-                    <strong>Recent Orders</strong>
-                    <span>{customerHistory.orders.length ? `${customerHistory.orders.length} shown latest orders` : 'None'}</span>
+                    <strong>Orders Page</strong>
+                    <span>Page {Number(customerHistory.page || customerHistoryPage)} / {Number(customerHistory.pageCount || 1)} • {customerHistory.orders.length} shown</span>
                   </div>
                 </section>
               ) : null}
@@ -3932,7 +3960,28 @@ export default function DashboardPage() {
                         </div>
                       ) : null}
                     </button>
-                  )) : <p className="empty-text">No recent Shopify orders found for this customer.</p>}
+                  )) : <p className="empty-text">No Shopify orders found for this customer.</p>}
+                  {Number(customerHistory.pageCount || 1) > 1 ? (
+                    <div className="pager-row">
+                      <button className="ghost-btn" onClick={() => void loadCustomerHistory(Math.max(1, customerHistoryPage - 1))} disabled={historyLoading || customerHistoryPage <= 1}>Previous</button>
+                      <span>Page {customerHistoryPage} / {Number(customerHistory.pageCount || 1)}</span>
+                      <div className="page-jump">
+                        <input
+                          aria-label="Go to customer history page"
+                          type="number"
+                          min={1}
+                          max={Number(customerHistory.pageCount || 1)}
+                          value={customerHistoryPageDraft}
+                          onChange={(event) => setCustomerHistoryPageDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter') goToCustomerHistoryPage();
+                          }}
+                        />
+                        <button className="ghost-btn" onClick={goToCustomerHistoryPage} disabled={historyLoading}>Go</button>
+                      </div>
+                      <button className="ghost-btn" onClick={() => void loadCustomerHistory(Math.min(Number(customerHistory.pageCount || 1), customerHistoryPage + 1))} disabled={historyLoading || customerHistoryPage >= Number(customerHistory.pageCount || 1)}>Next</button>
+                    </div>
+                  ) : null}
                 </section>
               ) : null}
 

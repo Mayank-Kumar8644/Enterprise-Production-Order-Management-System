@@ -9,11 +9,13 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const customerKey = String(url.searchParams.get('q') || '').trim();
+    const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+    const pageSize = Math.max(1, Number(url.searchParams.get('pageSize') || 20));
     if (!customerKey) {
       return fail('Query parameter q is required.', 400);
     }
 
-    const dbHistory = await getCustomerHistoryFromDb(customerKey);
+    const dbHistory = await getCustomerHistoryFromDb(customerKey, { page, pageSize });
     if (dbHistory && Number(dbHistory.totalOrders || 0) > 0) return ok(dbHistory);
     return fail('Customer history not found in Supabase.', 404);
   } catch (error) {
