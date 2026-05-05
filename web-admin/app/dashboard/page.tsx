@@ -78,6 +78,7 @@ type ItemRow = {
   qrGeneratedBy?: number;
   qrDownloadedAt?: string;
   qrQueueRemovedAt?: string;
+  qcQueueRemovedAt?: string;
   createdAt?: string;
   qcDecision?: QcDecision;
   stageTimeline?: StageTimelineEntry[];
@@ -189,7 +190,7 @@ type ViewTab =
 
 type OrdersTab = 'all' | 'cod' | 'prepaid';
 
-type ManufacturingTab = 'pending' | 'qr' | 'master-cutter' | 'tailor' | 'qc' | 'ready';
+type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'qc' | 'ready';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -434,6 +435,25 @@ const workflowBuckets = {
   packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
 };
 
+const MANUFACTURING_ALL_STAGES = new Set([
+  'confirmed',
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForRework',
+  'inRework',
+  'rework',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+  'shipped',
+  'delivered',
+]);
+
 const getCutterNameForItem = (item: ItemRow) => {
   const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
   const cutterStage = [...timeline].reverse().find((entry) => String(entry.stage || '') === 'inCutting' && String(entry.workerName || '').trim());
@@ -446,6 +466,11 @@ const getCutterNameForItem = (item: ItemRow) => {
 
 const getAssignedNameForStage = (item: ItemRow) => {
   return String(item.assignedWorkerName || '').trim() || 'Unassigned';
+};
+
+const getQcStatusLabel = (item: ItemRow) => {
+  if (!item.qcDecision) return 'To be checked';
+  return item.qcDecision.approved ? 'Accepted' : 'Rejected';
 };
 
 export default function DashboardPage() {
@@ -1214,7 +1239,6 @@ export default function DashboardPage() {
         isManualQuantity: true,
       });
     }
-    setFocusedItemId(item.id);
     return { updatedItem, matchedInventory: exactCandidate };
   }, [payload, stateId, currentUser?.id, applyItemPatch, applyInventoryPatch]);
 
@@ -1225,7 +1249,6 @@ export default function DashboardPage() {
     setError(null);
     try {
       const result = await routeManufacturingItem(item, nextStage);
-      setManufacturingTab(nextStage === 'readyForCutting' ? 'master-cutter' : 'qc');
       showNotice(
         'success',
         result?.matchedInventory
@@ -2552,8 +2575,6 @@ export default function DashboardPage() {
       )));
       updates.forEach((update) => applyOrderPatch(update?.order));
       setSelectedOrderRows({});
-      setViewTab('manufacturing');
-      setManufacturingTab('qr');
       showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
     } catch (err) {
       const message = (err as Error).message || 'Bulk confirmation failed.';
@@ -2599,13 +2620,14 @@ export default function DashboardPage() {
       const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
       const isLocallyConfirmedForInventory = stage === 'confirmed' && inventoryStatus === 'pending';
       const needsInventoryCheck = !entry.qrGeneratedAt && isLocallyConfirmedForInventory;
-      if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt && ['readyForQc', 'readyForCutting'].includes(stage);
+      if (manufacturingTab === 'all') return MANUFACTURING_ALL_STAGES.has(stage) || needsInventoryCheck || !!entry.qrGeneratedAt;
+      if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt;
       if (manufacturingTab === 'qr') return needsInventoryCheck;
       if (manufacturingTab === 'master-cutter') return ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
       }
-      if (manufacturingTab === 'qc') return stage === 'readyForQc';
+      if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && (stage === 'readyForQc' || !!entry.qcDecision);
       return ['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
 
@@ -2661,7 +2683,7 @@ export default function DashboardPage() {
   }, [visibleManufacturingRows, selectedPendingItems, manufacturingTab]);
 
   const selectedManufacturingItemIds = useMemo(() => {
-    if (!['qr', 'master-cutter', 'tailor', 'qc'].includes(manufacturingTab)) return [] as string[];
+    if (!['qr', 'master-cutter', 'tailor', 'qc', 'all'].includes(manufacturingTab)) return [] as string[];
     return visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]).map((entry) => entry.id);
   }, [visibleManufacturingRows, selectedManufacturingItems, manufacturingTab]);
 
@@ -2713,6 +2735,30 @@ export default function DashboardPage() {
     }
   };
 
+  const removeSelectedQcRows = async () => {
+    const selectedIds = selectedManufacturingItemIds;
+    if (!selectedIds.length) {
+      showNotice('info', 'Select QC rows first.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const updatedItems = await Promise.all(selectedIds.map((id) => apiPatch<ItemRow>(`/api/items/${id}`, {
+        action: 'remove-from-qc-queue',
+      }, stateId)));
+      updatedItems.forEach((item) => applyItemPatch(item));
+      setSelectedManufacturingItems({});
+      showNotice('success', `${updatedItems.length} item(s) removed from Quality Check.`);
+    } catch (err) {
+      const message = (err as Error).message || 'Could not remove selected QC rows.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000 });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const toggleAllPendingItems = useCallback(() => {
     if (manufacturingTab !== 'pending') return;
     if (!visibleManufacturingRows.length) {
@@ -2730,7 +2776,7 @@ export default function DashboardPage() {
   }, [visibleManufacturingRows, manufacturingTab, selectedPendingItems, showNotice]);
 
   const toggleAllManufacturingItems = useCallback(() => {
-    if (!['qr', 'master-cutter', 'tailor', 'qc'].includes(manufacturingTab)) return;
+    if (!['qr', 'master-cutter', 'tailor', 'qc', 'all'].includes(manufacturingTab)) return;
     if (!visibleManufacturingRows.length) {
       showNotice('info', 'No rows available in this manufacturing stage.');
       return;
@@ -2769,9 +2815,6 @@ export default function DashboardPage() {
       }
 
       setSelectedManufacturingItems({});
-      if (completed) {
-        setManufacturingTab(nextStage === 'readyForCutting' ? 'master-cutter' : 'qc');
-      }
       if (failures.length) {
         showNotice('error', `Bulk routing partially completed (${completed} updated). First issue: ${failures[0]}`, { durationMs: 8000 });
       } else {
@@ -2784,7 +2827,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [routeManufacturingItem, selectedManufacturingItemIds, selectedManufacturingItems, setManufacturingTab, showNotice, visibleManufacturingRows]);
+  }, [routeManufacturingItem, selectedManufacturingItemIds, selectedManufacturingItems, showNotice, visibleManufacturingRows]);
 
   const bulkQcDecision = useCallback(async (approved: boolean) => {
     const selectedIds = selectedManufacturingItemIds;
@@ -3255,6 +3298,7 @@ export default function DashboardPage() {
                   <div className="action-row">
                     <button className={manufacturingTab === 'qr' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qr')}>Inventory Check</button>
                     <button className={manufacturingTab === 'pending' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('pending')}>QR Generated</button>
+                    <button className={manufacturingTab === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('all')}>All</button>
                     <button className={manufacturingTab === 'master-cutter' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('master-cutter')}>Master Cutter</button>
                     <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
                     <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>
@@ -3290,8 +3334,7 @@ export default function DashboardPage() {
                 {manufacturingTab === 'qc' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
                     <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
-                    <button className="solid-btn" onClick={() => void bulkQcDecision(true)} disabled={saving || !selectedManufacturingItemIds.length}>Approve Selected ({selectedManufacturingItemIds.length})</button>
-                    <button className="ghost-btn" onClick={() => void bulkQcDecision(false)} disabled={saving || !selectedManufacturingItemIds.length}>Reject Selected ({selectedManufacturingItemIds.length})</button>
+                    <button className="ghost-btn" onClick={() => void removeSelectedQcRows()} disabled={saving || !selectedManufacturingItemIds.length}>Remove Selected ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
 
@@ -3306,7 +3349,9 @@ export default function DashboardPage() {
                         {manufacturingTab === 'qr' ? <th>Inventory</th> : null}
                         {manufacturingTab !== 'qr' ? <th>Stage</th> : null}
                         {manufacturingTab === 'tailor' ? <th>Cutter</th> : null}
-                        {manufacturingTab === 'master-cutter' || manufacturingTab === 'tailor' ? <th>Assigned To</th> : <th>Action</th>}
+                        {manufacturingTab === 'all' || manufacturingTab === 'master-cutter' || manufacturingTab === 'tailor' ? <th>Assigned To</th> : null}
+                        {manufacturingTab === 'qc' ? <th>Status</th> : null}
+                        {['qr', 'pending', 'ready'].includes(manufacturingTab) ? <th>Action</th> : null}
                       </tr>
                     </thead>
                     <tbody>
@@ -3365,25 +3410,20 @@ export default function DashboardPage() {
                             {manufacturingTab === 'tailor' ? (
                               <td>{getCutterNameForItem(entry)}</td>
                             ) : null}
-                            <td>
+                            {manufacturingTab === 'all' || manufacturingTab === 'master-cutter' || manufacturingTab === 'tailor' ? (
+                              <td>{getAssignedNameForStage(entry)}</td>
+                            ) : null}
+                            {manufacturingTab === 'qc' ? (
+                              <td><span className={`status-pill ${entry.qcDecision ? (entry.qcDecision.approved ? 'status-confirmed' : 'status-cancelled') : 'status-pending'}`}>{getQcStatusLabel(entry)}</span></td>
+                            ) : null}
+                            {['qr', 'pending', 'ready'].includes(manufacturingTab) ? (
+                              <td>
                               {manufacturingTab === 'qr' ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                                   <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={saving}>Send for Cutting</button>
                                   {exactInventoryMatch ? (
                                     <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={saving}>Send for QC</button>
                                   ) : null}
-                                </div>
-                              ) : null}
-                              {manufacturingTab === 'master-cutter' ? (
-                                <span>{getAssignedNameForStage(entry)}</span>
-                              ) : null}
-                              {manufacturingTab === 'tailor' ? (
-                                <span>{getAssignedNameForStage(entry)}</span>
-                              ) : null}
-                              {manufacturingTab === 'qc' ? (
-                                <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                                  <button className="solid-btn" onClick={() => void runQc(entry, true)} disabled={saving}>Approve</button>
-                                  <button className="ghost-btn" onClick={() => void runQc(entry, false)} disabled={saving}>Reject</button>
                                 </div>
                               ) : null}
                               {manufacturingTab === 'ready' ? (
@@ -3393,6 +3433,7 @@ export default function DashboardPage() {
                                 <span className="field-hint">Select rows to export QR.</span>
                               ) : null}
                             </td>
+                            ) : null}
                           </tr>
                         );
                       })}

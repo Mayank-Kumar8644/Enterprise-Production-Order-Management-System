@@ -151,6 +151,7 @@ export type OrderItem = {
   qrGeneratedBy?: number;
   qrDownloadedAt?: string;
   qrQueueRemovedAt?: string;
+  qcQueueRemovedAt?: string;
   itemNotes?: string;
   customer?: string;
   customerPhone?: string;

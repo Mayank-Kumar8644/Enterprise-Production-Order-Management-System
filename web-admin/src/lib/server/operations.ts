@@ -548,6 +548,11 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     return item;
   }
 
+  if (action === 'remove-from-qc-queue') {
+    item.qcQueueRemovedAt = new Date().toISOString();
+    return item;
+  }
+
   const inventoryDecisionPending = typeof item.inventoryUsed !== 'boolean';
   const stageForDecision = String(item.currentStage || item.workflowStatus || '');
   const shouldRequireInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(stageForDecision);

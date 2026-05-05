@@ -1528,6 +1528,7 @@ const mapDbItem = (item: any, fallbackOrderId = '') => {
     qrGeneratedBy: raw.qrGeneratedBy ? Number(raw.qrGeneratedBy) : undefined,
     qrDownloadedAt: normalizeText(raw.qrDownloadedAt) || undefined,
     qrQueueRemovedAt: normalizeText(raw.qrQueueRemovedAt) || undefined,
+    qcQueueRemovedAt: normalizeText(raw.qcQueueRemovedAt) || undefined,
     qcDecision: raw.qcDecision || undefined,
     stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
   };
@@ -1671,6 +1672,10 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
 
   if (action === 'remove-from-qr-queue') {
     rawPatch.qrQueueRemovedAt = now;
+  }
+
+  if (action === 'remove-from-qc-queue') {
+    rawPatch.qcQueueRemovedAt = now;
   }
 
   if (action === 'qc') {
