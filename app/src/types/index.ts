@@ -249,6 +249,7 @@ export interface Worker {
   completedToday: number;
   earningsToday?: number;
   earningsWeek?: number;
+  earningsMonth?: number;
   productivityScore?: number;
   totalCompleted?: number;
   averageLeadHours?: number;

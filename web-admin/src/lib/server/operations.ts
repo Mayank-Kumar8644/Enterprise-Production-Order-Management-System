@@ -895,9 +895,11 @@ export function listWorkers(state: AppState) {
       .filter((value) => Number.isFinite(value) && value > 0);
     const averageLeadHours = leadHours.length ? Math.round((leadHours.reduce((sum, value) => sum + value, 0) / leadHours.length) * 10) / 10 : 0;
 
-    const dailySeries = buildDailySeries(worker, 7);
+    const monthlySeries = buildDailySeries(worker, 30);
+    const dailySeries = monthlySeries.slice(-7);
     const earningsToday = dailySeries[dailySeries.length - 1]?.earnings || 0;
     const earningsWeek = dailySeries.reduce((sum, row) => sum + row.earnings, 0);
+    const earningsMonth = monthlySeries.reduce((sum, row) => sum + row.earnings, 0);
 
     return {
       ...worker,
@@ -905,6 +907,7 @@ export function listWorkers(state: AppState) {
       completedToday,
       earningsToday,
       earningsWeek,
+      earningsMonth,
       productivityScore,
       totalCompleted: completedItems,
       averageLeadHours,
@@ -977,6 +980,7 @@ export function listTeamUsers(state: AppState) {
     return keys;
   };
   const keys = buildDateKeys(7);
+  const monthKeys = buildDateKeys(30);
 
   return users
     .map((user) => {
@@ -1036,8 +1040,26 @@ export function listTeamUsers(state: AppState) {
       });
 
       const dailySeries = keys.map((date) => seed[date]);
+      const monthlySeed = Object.fromEntries(monthKeys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
+      monthKeys.forEach((date) => {
+        const row = archivedDaily[date];
+        if (!row) return;
+        monthlySeed[date].completedItems += Math.max(0, Number(row.completedItems || 0));
+        monthlySeed[date].earnings += Math.max(0, Number(row.earnings || 0));
+      });
+      state.items.forEach((item) => {
+        item.stageTimeline.forEach((stage) => {
+          if (stage.workerId !== user.id || !stage.completedAt) return;
+          const day = String(stage.completedAt).slice(0, 10);
+          const row = monthlySeed[day];
+          if (!row) return;
+          row.completedItems += 1;
+          row.earnings += ROLE_EARNING_RATE[user.role] || 0;
+        });
+      });
       const earningsToday = dailySeries[dailySeries.length - 1]?.earnings || 0;
       const earningsWeek = dailySeries.reduce((sum, row) => sum + row.earnings, 0);
+      const earningsMonth = monthKeys.reduce((sum, date) => sum + monthlySeed[date].earnings, 0);
 
       return {
         ...user,
@@ -1045,6 +1067,7 @@ export function listTeamUsers(state: AppState) {
         completedToday,
         earningsToday,
         earningsWeek,
+        earningsMonth,
         productivityScore,
         totalCompleted: completedItems,
         averageLeadHours,

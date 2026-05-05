@@ -114,6 +114,31 @@ const previewMoney = (...values: unknown[]) => {
   return 0;
 };
 
+const getRawObject = (row: any) => (row?.raw && typeof row.raw === 'object' && !Array.isArray(row.raw) ? row.raw : {});
+
+const getShippingAddressObject = (row: any) => {
+  const raw = getRawObject(row);
+  const nested = raw.shippingAddress || raw.shipping_address || row.shippingAddress || row.shipping_address || {};
+  return nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : {};
+};
+
+const getOrderAddress = (row: any) => {
+  const shipping = getShippingAddressObject(row);
+  return normalizeText(row.address || row.shipping_address || [
+    shipping.address1,
+    shipping.address2,
+    shipping.city,
+    shipping.province,
+    shipping.zip || shipping.postalCode || shipping.postal_code,
+    shipping.country,
+  ].filter(Boolean).join(', ')) || undefined;
+};
+
+const getOrderPincode = (row: any) => {
+  const shipping = getShippingAddressObject(row);
+  return normalizeText(row.pincode || row.postal_code || shipping.zip || shipping.postalCode || shipping.postal_code) || undefined;
+};
+
 const previewLineItemUnitPrice = (lineItem: any) => previewMoney(
   lineItem?.discountedUnitPriceSet?.shopMoney?.amount,
   lineItem?.originalUnitPriceSet?.shopMoney?.amount,
@@ -867,8 +892,8 @@ export async function getOrderDetailsFromDb(orderId: string) {
       customer: normalizeText(order.customer_name),
       phone: normalizeText(order.customer_phone) || undefined,
       customerEmail: normalizeEmail(order.customer_email) || undefined,
-      address: normalizeText(order.address) || undefined,
-      pincode: normalizeText(order.pincode) || undefined,
+      address: getOrderAddress(order),
+      pincode: getOrderPincode(order),
       paymentType: normalizeText(order.payment_type) as 'cod' | 'prepaid',
       financialStatus: normalizeText(order.financial_status) || undefined,
       fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
@@ -1034,8 +1059,8 @@ const mapDbOrderRow = (order: any, items: any[] = []) => ({
   customer: normalizeText(order.customer_name),
   phone: normalizeText(order.customer_phone) || undefined,
   customerEmail: normalizeEmail(order.customer_email) || undefined,
-  address: normalizeText(order.address) || undefined,
-  pincode: normalizeText(order.pincode) || undefined,
+  address: getOrderAddress(order),
+  pincode: getOrderPincode(order),
   paymentType: normalizeText(order.payment_type) as any,
   financialStatus: normalizeText(order.financial_status) || undefined,
   fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,

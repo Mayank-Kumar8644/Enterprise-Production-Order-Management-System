@@ -86,6 +86,15 @@ type OrderDetailsPayload = {
   readyInventory: ReadyInventoryRow[];
 };
 
+type CustomerHistoryPayload = {
+  totalOrders: number;
+  deliveredOrders: number;
+  rtoOrders: number;
+  cancelledOrders: number;
+  totalSpent?: number;
+  previousProducts: string[];
+};
+
 const formatShopifyDateTime = (value?: string) => {
   if (!value) return 'N/A';
   const stamp = new Date(value);
@@ -174,6 +183,9 @@ export default function OrderDetailsPage() {
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
   const [timelineDraft, setTimelineDraft] = useState('');
+  const [customerHistory, setCustomerHistory] = useState<CustomerHistoryPayload | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
 
   const setInfo = useCallback((message: string) => {
@@ -234,6 +246,29 @@ export default function OrderDetailsPage() {
     if (!order) return '';
     return order.customerEmail || order.phone || order.customer || '';
   }, [order]);
+
+  const loadCustomerHistory = useCallback(async () => {
+    if (!customerHistoryKey) return;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const response = await apiGet<CustomerHistoryPayload>(
+        `/api/customers/history?q=${encodeURIComponent(customerHistoryKey)}&page=1&pageSize=1`,
+        stateId
+      );
+      setCustomerHistory(response);
+    } catch (err) {
+      setHistoryError((err as Error).message || 'Unable to load customer history.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [customerHistoryKey, stateId]);
+
+  useEffect(() => {
+    setCustomerHistory(null);
+    setHistoryError(null);
+    if (customerHistoryKey) void loadCustomerHistory();
+  }, [customerHistoryKey, loadCustomerHistory]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
   const subtotal = useMemo(
@@ -509,7 +544,18 @@ export default function OrderDetailsPage() {
                         <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
+                        <div className="mini-row"><strong>Orders</strong><span>{historyLoading && !customerHistory ? 'Loading...' : customerHistory?.totalOrders ?? 'N/A'}</span></div>
                       </div>
+                      {historyError ? <p className="field-hint">{historyError}</p> : null}
+                      {customerHistory ? (
+                        <div className="history-grid customer-history-metrics compact-history-metrics">
+                          <div className="mini-row"><strong>Delivered</strong><span>{customerHistory.deliveredOrders}</span></div>
+                          <div className="mini-row"><strong>RTO</strong><span>{customerHistory.rtoOrders}</span></div>
+                          <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory.cancelledOrders}</span></div>
+                          <div className="mini-row"><strong>Total Spent</strong><span>Rs {Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}</span></div>
+                          <div className="mini-row history-products"><strong>Previous Products</strong><span>{customerHistory.previousProducts.join(', ') || 'None'}</span></div>
+                        </div>
+                      ) : null}
                       {customerHistoryKey ? (
                         <Link className="ghost-btn" href={`/dashboard/customers/${encodeURIComponent(customerHistoryKey)}`}>
                           View Customer History

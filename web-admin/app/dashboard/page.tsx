@@ -40,6 +40,7 @@ type TeamUser = User & {
   completedToday?: number;
   earningsToday?: number;
   earningsWeek?: number;
+  earningsMonth?: number;
   productivityScore?: number;
   totalCompleted?: number;
   averageLeadHours?: number;
@@ -663,6 +664,7 @@ export default function DashboardPage() {
       completedToday: Number(worker.completedToday || teamMatch?.completedToday || 0),
       earningsToday: Number(worker.earningsToday || teamMatch?.earningsToday || 0),
       earningsWeek: Number(worker.earningsWeek || teamMatch?.earningsWeek || 0),
+      earningsMonth: Number(worker.earningsMonth || teamMatch?.earningsMonth || 0),
       productivityScore: Number(worker.productivityScore || teamMatch?.productivityScore || 0),
       totalCompleted: Number(worker.totalCompleted || teamMatch?.totalCompleted || 0),
       averageLeadHours: Number(worker.averageLeadHours || teamMatch?.averageLeadHours || 0),
@@ -1450,6 +1452,13 @@ export default function DashboardPage() {
     const target = Math.max(1, Math.min(maxPage, Number(customerHistoryPageDraft) || 1));
     void loadCustomerHistory(target);
   };
+
+  useEffect(() => {
+    if (!activeOrder) return;
+    void loadCustomerHistory(1);
+    // The modal should show only summary counts; full order rows live on the customer page.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeOrder?.id]);
 
   const onBarcodeJump = () => {
     if (!payload) return;
@@ -3607,7 +3616,7 @@ export default function DashboardPage() {
                       <p>Employee ID: {member.employeeId || 'N/A'}</p>
                       <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
                       <p>
-                        Earnings today Rs {member.earningsToday || 0} • Weekly Rs {member.earningsWeek || 0}
+                        Earnings: Today Rs {member.earningsToday || 0} • Week Rs {member.earningsWeek || 0} • Month Rs {member.earningsMonth || 0}
                       </p>
                       <p>
                         Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
@@ -3665,6 +3674,7 @@ export default function DashboardPage() {
                 <div><strong>Done Today</strong><span>{workerProfile.completedToday}</span></div>
                 <div><strong>Earnings Today</strong><span>Rs {workerProfile.earningsToday || 0}</span></div>
                 <div><strong>Earnings Week</strong><span>Rs {workerProfile.earningsWeek || 0}</span></div>
+                <div><strong>Earnings Month</strong><span>Rs {workerProfile.earningsMonth || 0}</span></div>
                 <div><strong>Productivity</strong><span>{workerProfile.productivityScore || 0}%</span></div>
                 <div><strong>Avg Lead</strong><span>{workerProfile.averageLeadHours || 0}h</span></div>
               </div>
@@ -3903,6 +3913,15 @@ export default function DashboardPage() {
                   View Customer History
                 </Link>
               </div>
+
+              <section className="history-grid customer-history-metrics compact-history-metrics">
+                <div className="mini-row"><strong>Customer Orders</strong><span>{historyLoading && !customerHistory ? 'Loading...' : customerHistory?.totalOrders ?? 'N/A'}</span></div>
+                <div className="mini-row"><strong>Delivered</strong><span>{customerHistory?.deliveredOrders ?? 'N/A'}</span></div>
+                <div className="mini-row"><strong>RTO</strong><span>{customerHistory?.rtoOrders ?? 'N/A'}</span></div>
+                <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory?.cancelledOrders ?? 'N/A'}</span></div>
+                <div className="mini-row"><strong>Total Spent</strong><span>{customerHistory ? `Rs ${Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}` : 'N/A'}</span></div>
+                <div className="mini-row history-products"><strong>Previous Products</strong><span>{customerHistory?.previousProducts?.join(', ') || 'None'}</span></div>
+              </section>
 
               <div className="barcode-row">
                 <input
@@ -4363,7 +4382,7 @@ export default function DashboardPage() {
                 <p>Employee ID: {member.employeeId || 'N/A'}</p>
                 <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
                 <p>
-                  Earnings today Rs {member.earningsToday || 0} • Weekly Rs {member.earningsWeek || 0}
+                  Earnings: Today Rs {member.earningsToday || 0} • Week Rs {member.earningsWeek || 0} • Month Rs {member.earningsMonth || 0}
                 </p>
                 <p>
                   Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
@@ -4419,7 +4438,7 @@ export default function DashboardPage() {
                 <div key={worker.id} className="mini-row worker-productivity-card clickable" onClick={() => { setViewTab('team'); setTeamSearch(worker.name); }}>
                   <strong>{worker.name}</strong>
                   <span>{worker.role} • active {worker.activeItems} • done {worker.completedToday} • productivity {worker.productivityScore || 0}%</span>
-                  <span>Earnings today Rs {worker.earningsToday || 0} • week Rs {worker.earningsWeek || 0}</span>
+                  <span>Earnings today Rs {worker.earningsToday || 0} • week Rs {worker.earningsWeek || 0} • month Rs {worker.earningsMonth || 0}</span>
                   {renderWorkerTrend(worker.dailySeries)}
                   <button className="ghost-btn" onClick={(event) => { event.stopPropagation(); openWorkerProfile(worker); }}>Open Profile</button>
                 </div>
@@ -4507,6 +4526,7 @@ export default function DashboardPage() {
               <div><strong>Done Today</strong><span>{workerProfile.completedToday}</span></div>
               <div><strong>Earnings Today</strong><span>Rs {workerProfile.earningsToday || 0}</span></div>
               <div><strong>Earnings Week</strong><span>Rs {workerProfile.earningsWeek || 0}</span></div>
+              <div><strong>Earnings Month</strong><span>Rs {workerProfile.earningsMonth || 0}</span></div>
               <div><strong>Productivity</strong><span>{workerProfile.productivityScore || 0}%</span></div>
               <div><strong>Avg Lead</strong><span>{workerProfile.averageLeadHours || 0}h</span></div>
             </div>

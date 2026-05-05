@@ -1688,6 +1688,14 @@ textarea {
   margin-bottom: 10px;
 }
 
+.compact-history-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.compact-history-metrics .history-products {
+  grid-column: 1 / -1;
+}
+
 .customer-history-list {
   display: grid;
   gap: 8px;

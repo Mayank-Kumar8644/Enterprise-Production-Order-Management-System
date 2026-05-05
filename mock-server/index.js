@@ -1577,15 +1577,27 @@ app.delete('/admin/users/:id', (req, res) => {
 
 const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
 const normalizePhoneLast10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
+const normalizeEmail = (value) => String(value || '').trim().toLowerCase();
 
-const findAuthUserByPhone = (rawPhone) => {
+const getAuthUsers = async () => {
+  try {
+    const shopifyState = await loadModeStateFromSupabase('shopify');
+    if (shopifyState?.users?.length) return shopifyState.users;
+  } catch (error) {
+    console.warn('[AUTH] Could not load Shopify users:', error.message);
+  }
+  return users;
+};
+
+const findAuthUserByPhone = async (rawPhone) => {
   const clean = normalizePhoneLast10(rawPhone);
-  const user = users.find((entry) => normalizePhoneLast10(entry.phone) === clean);
+  const authUsers = await getAuthUsers();
+  const user = authUsers.find((entry) => normalizePhoneLast10(entry.phone) === clean);
   return { clean, user };
 };
 
-const validateWorkerAppPhone = (rawPhone, res) => {
-  const { clean, user } = findAuthUserByPhone(rawPhone);
+const validateWorkerAppPhone = async (rawPhone, res) => {
+  const { clean, user } = await findAuthUserByPhone(rawPhone);
   if (!user) {
     res.status(404).json({ message: 'Phone number not registered in the production user list.' });
     return null;
@@ -1597,8 +1609,8 @@ const validateWorkerAppPhone = (rawPhone, res) => {
   return { clean, user };
 };
 
-app.post('/auth/precheck-phone', (req, res) => {
-  const validated = validateWorkerAppPhone(req.body.phone, res);
+app.post('/auth/precheck-phone', async (req, res) => {
+  const validated = await validateWorkerAppPhone(req.body.phone, res);
   if (!validated) return;
   const { clean, user } = validated;
   res.json({
@@ -1612,8 +1624,8 @@ app.post('/auth/precheck-phone', (req, res) => {
   });
 });
 
-app.post('/auth/request-otp', (req, res) => {
-  const validated = validateWorkerAppPhone(req.body.phone, res);
+app.post('/auth/request-otp', async (req, res) => {
+  const validated = await validateWorkerAppPhone(req.body.phone, res);
   if (!validated) return;
   const { clean, user } = validated;
   console.log(`[AUTH] OTP requested for ${clean}. User found: ${!!user}`);
@@ -1621,8 +1633,8 @@ app.post('/auth/request-otp', (req, res) => {
   res.json({ message: 'OTP sent' });
 });
 
-app.post('/auth/verify-otp', (req, res) => {
-  const validated = validateWorkerAppPhone(req.body.phone, res);
+app.post('/auth/verify-otp', async (req, res) => {
+  const validated = await validateWorkerAppPhone(req.body.phone, res);
   if (!validated) return;
   const { clean, user } = validated;
   const otp   = String(req.body.otp || '');
@@ -1632,12 +1644,26 @@ app.post('/auth/verify-otp', (req, res) => {
   res.json({ token: `token-${user.id}`, user });
 });
 
-app.post('/auth/firebase-login', (req, res) => {
-  const validated = validateWorkerAppPhone(req.body.phone, res);
+app.post('/auth/firebase-login', async (req, res) => {
+  const validated = await validateWorkerAppPhone(req.body.phone, res);
   if (!validated) return;
   const { clean, user } = validated;
   console.log(`[AUTH] Firebase verified login for ${clean}. User found: ${!!user}`);
   res.json({ token: `token-${user.id}`, user });
+});
+
+app.post('/auth/google-login', async (req, res) => {
+  const email = normalizeEmail(req.body.email);
+  if (!email) return res.status(400).json({ message: 'Google account email is required.' });
+
+  const authUsers = await getAuthUsers();
+  const user = authUsers.find((entry) => normalizeEmail(entry.email) === email);
+  console.log(`[AUTH] Google login for ${email}. User found: ${!!user}`);
+  if (!user) return res.status(404).json({ message: 'Google account not registered in the production user list.' });
+  if (!APP_ALLOWED_ROLES.has(String(user.role || ''))) {
+    return res.status(403).json({ message: 'This account uses the web dashboard only. Sign in with a production role in the app.' });
+  }
+  return res.json({ token: `token-${user.id}`, user });
 });
 
 // ============================================================
@@ -2355,4 +2381,3 @@ const startServer = async () => {
 };
 
 startServer();
-
