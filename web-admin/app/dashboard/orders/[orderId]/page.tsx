@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
@@ -83,26 +84,6 @@ type ReadyInventoryRow = {
 type OrderDetailsPayload = {
   order: OrderRow;
   readyInventory: ReadyInventoryRow[];
-};
-
-type CustomerHistoryOrder = {
-  id: string;
-  orderNumber: string;
-  createdAt?: string;
-  status: string;
-  fulfillmentStatus?: string;
-  orderValue: number;
-  totalItems: number;
-  productNames: string[];
-};
-
-type CustomerHistoryPayload = {
-  totalOrders: number;
-  deliveredOrders: number;
-  rtoOrders: number;
-  cancelledOrders: number;
-  previousProducts: string[];
-  orders: CustomerHistoryOrder[];
 };
 
 const formatShopifyDateTime = (value?: string) => {
@@ -193,9 +174,6 @@ export default function OrderDetailsPage() {
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
   const [timelineDraft, setTimelineDraft] = useState('');
-  const [customerHistory, setCustomerHistory] = useState<CustomerHistoryPayload | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
 
   const setInfo = useCallback((message: string) => {
@@ -254,41 +232,8 @@ export default function OrderDetailsPage() {
 
   const customerHistoryKey = useMemo(() => {
     if (!order) return '';
-    return [order.customerEmail || '', order.customer || '', order.phone || '']
-      .map((entry) => String(entry || '').trim().toLowerCase())
-      .filter(Boolean)
-      .join(' | ');
+    return order.customerEmail || order.phone || order.customer || '';
   }, [order]);
-
-  const loadCustomerHistory = useCallback(async (options?: { background?: boolean }) => {
-    if (!customerHistoryKey) return;
-    if (!options?.background) {
-      setHistoryLoading(true);
-    }
-    setHistoryError(null);
-    try {
-      const encoded = encodeURIComponent(customerHistoryKey);
-      const response = await apiGet<CustomerHistoryPayload>(`/api/customers/history?q=${encoded}`, stateId);
-      setCustomerHistory(response);
-    } catch (err) {
-      setHistoryError((err as Error).message || 'Unable to load customer history.');
-    } finally {
-      if (!options?.background) {
-        setHistoryLoading(false);
-      }
-    }
-  }, [customerHistoryKey, stateId]);
-
-  useEffect(() => {
-    if (!customerHistoryKey) return;
-    setCustomerHistory(null);
-    void loadCustomerHistory();
-  }, [customerHistoryKey, loadCustomerHistory]);
-
-  const openHistoryOrder = useCallback((historyOrder: CustomerHistoryOrder) => {
-    void router.prefetch(`/dashboard/orders/${encodeURIComponent(historyOrder.id)}`);
-    router.push(`/dashboard/orders/${encodeURIComponent(historyOrder.id)}`);
-  }, [router]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
   const subtotal = useMemo(
@@ -551,61 +496,25 @@ export default function OrderDetailsPage() {
                       <div className="customer-detail-head">
                         <div>
                           <h3>Customer</h3>
-                          <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
+                          {customerHistoryKey ? (
+                            <Link className="customer-name-large" href={`/dashboard/customers/${encodeURIComponent(customerHistoryKey)}`}>
+                              {order.customer || 'N/A'}
+                            </Link>
+                          ) : (
+                            <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
+                          )}
                         </div>
                       </div>
                       <div className="customer-detail-grid">
                         <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
-                        <div className="mini-row"><strong>Orders</strong><span>{customerHistory?.totalOrders ?? 'Loading...'}</span></div>
                       </div>
-                    </section>
-
-                    <section className="order-detail-card">
-                      <div className="shopify-section-head">
-                        <h3>Customer History</h3>
-                        <span className="field-hint">{customerHistory ? `${customerHistory.totalOrders} total orders • showing latest 5` : 'Loading customer history'}</span>
-                      </div>
-                      {historyLoading && !customerHistory ? (
-                        <p className="field-hint">Loading customer history...</p>
-                      ) : historyError ? (
-                        <p className="field-hint">{historyError}</p>
-                      ) : customerHistory ? (
-                        <>
-                          <div className="history-grid customer-history-metrics">
-                            <div className="mini-row"><strong>Total Orders</strong><span>{customerHistory.totalOrders}</span></div>
-                            <div className="mini-row"><strong>Delivered</strong><span>{customerHistory.deliveredOrders}</span></div>
-                            <div className="mini-row"><strong>RTO</strong><span>{customerHistory.rtoOrders}</span></div>
-                            <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory.cancelledOrders}</span></div>
-                          </div>
-                          <div className="customer-history-list">
-                            {customerHistory.orders.length ? customerHistory.orders.map((historyOrder) => (
-                              <button
-                                key={historyOrder.id}
-                                type="button"
-                                className="customer-history-row"
-                                onClick={() => openHistoryOrder(historyOrder)}
-                              >
-                                <div className="customer-history-row-top">
-                                  <strong>{historyOrder.orderNumber}</strong>
-                                  <span className="status-pill status-confirmed">{formatFulfillmentLabel(historyOrder.fulfillmentStatus || historyOrder.status)}</span>
-                                </div>
-                                <div className="customer-history-row-sub">
-                                  <span>{formatShopifyDateTime(historyOrder.createdAt)}</span>
-                                  <span>{historyOrder.totalItems} items</span>
-                                  <span>Rs {historyOrder.orderValue.toLocaleString('en-IN')}</span>
-                                </div>
-                                <p>{historyOrder.productNames.join(', ')}</p>
-                              </button>
-                            )) : (
-                              <p className="field-hint">No recent orders found for this customer.</p>
-                            )}
-                          </div>
-                        </>
-                      ) : (
-                        <p className="field-hint">Customer history has not been loaded yet.</p>
-                      )}
+                      {customerHistoryKey ? (
+                        <Link className="ghost-btn" href={`/dashboard/customers/${encodeURIComponent(customerHistoryKey)}`}>
+                          View Customer History
+                        </Link>
+                      ) : null}
                     </section>
 
                     <section className="order-detail-card">

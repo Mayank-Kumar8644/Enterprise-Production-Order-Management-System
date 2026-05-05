@@ -3896,7 +3896,12 @@ export default function DashboardPage() {
 
               <div className="action-row">
                 <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving || isShopifyReadOnly}>Save Order Details</button>
-                <button className="ghost-btn" onClick={() => void loadCustomerHistory(1)} disabled={historyLoading}>{historyLoading ? 'Loading...' : 'View Customer History'}</button>
+                <Link
+                  className="ghost-btn"
+                  href={`/dashboard/customers/${encodeURIComponent(activeOrder.customerEmail || activeOrder.phone || activeOrder.customer || activeOrder.id)}`}
+                >
+                  View Customer History
+                </Link>
               </div>
 
               <div className="barcode-row">
@@ -3913,77 +3918,6 @@ export default function DashboardPage() {
                 />
                 <button className="ghost-btn" onClick={onBarcodeJump} disabled={saving}>Jump to Item</button>
               </div>
-
-              {customerHistory ? (
-                <section className="history-grid">
-                  <div className="mini-row history-products">
-                    <strong>Customer</strong>
-                    <span>{customerHistory.customer?.name || activeOrder.customer} • {customerHistory.customer?.email || activeOrder.customerEmail || 'No email'} • {customerHistory.customer?.phone || activeOrder.phone || 'No phone'}</span>
-                  </div>
-                  <div className="mini-row"><strong>Total Orders</strong><span>{customerHistory.totalOrders}</span></div>
-                  <div className="mini-row"><strong>Delivered Orders</strong><span>{customerHistory.deliveredOrders}</span></div>
-                  <div className="mini-row"><strong>RTO Orders</strong><span>{customerHistory.rtoOrders}</span></div>
-                  <div className="mini-row"><strong>Cancelled Orders</strong><span>{customerHistory.cancelledOrders}</span></div>
-                  <div className="mini-row"><strong>Total Spent</strong><span>Rs {Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}</span></div>
-                  <div className="mini-row history-products">
-                    <strong>Previous Products</strong>
-                    <span>{customerHistory.previousProducts.join(', ') || 'None'}</span>
-                  </div>
-                  <div className="mini-row history-products">
-                    <strong>Orders Page</strong>
-                    <span>Page {Number(customerHistory.page || customerHistoryPage)} / {Number(customerHistory.pageCount || 1)} • {customerHistory.orders.length} shown</span>
-                  </div>
-                </section>
-              ) : null}
-
-              {customerHistory ? (
-                <section className="history-grid">
-                  {customerHistory.orders.length ? customerHistory.orders.map((entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className="customer-history-row"
-                      onClick={() => openOrderDetails(entry.id)}
-                    >
-                      <div className="customer-history-row-top">
-                        <strong>{entry.orderNumber}</strong>
-                        <span className="status-pill status-confirmed">{formatFulfillmentLabel(entry.fulfillmentStatus || entry.status)}</span>
-                      </div>
-                      <div className="customer-history-row-sub">
-                        <span>{formatShopifyDateTime(entry.createdAt)}</span>
-                        <span>{entry.totalItems} items</span>
-                        <span>Rs {entry.orderValue.toLocaleString('en-IN')}</span>
-                      </div>
-                      {entry.productNames.length ? (
-                        <div className="customer-history-row-sub">
-                          <span>{entry.productNames.join(', ')}</span>
-                        </div>
-                      ) : null}
-                    </button>
-                  )) : <p className="empty-text">No Shopify orders found for this customer.</p>}
-                  {Number(customerHistory.pageCount || 1) > 1 ? (
-                    <div className="pager-row">
-                      <button className="ghost-btn" onClick={() => void loadCustomerHistory(Math.max(1, customerHistoryPage - 1))} disabled={historyLoading || customerHistoryPage <= 1}>Previous</button>
-                      <span>Page {customerHistoryPage} / {Number(customerHistory.pageCount || 1)}</span>
-                      <div className="page-jump">
-                        <input
-                          aria-label="Go to customer history page"
-                          type="number"
-                          min={1}
-                          max={Number(customerHistory.pageCount || 1)}
-                          value={customerHistoryPageDraft}
-                          onChange={(event) => setCustomerHistoryPageDraft(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter') goToCustomerHistoryPage();
-                          }}
-                        />
-                        <button className="ghost-btn" onClick={goToCustomerHistoryPage} disabled={historyLoading}>Go</button>
-                      </div>
-                      <button className="ghost-btn" onClick={() => void loadCustomerHistory(Math.min(Number(customerHistory.pageCount || 1), customerHistoryPage + 1))} disabled={historyLoading || customerHistoryPage >= Number(customerHistory.pageCount || 1)}>Next</button>
-                    </div>
-                  ) : null}
-                </section>
-              ) : null}
 
               <section className="history-grid">
                 <div className="mini-row"><strong>Total Products</strong><span>{activeOrder.items.length}</span></div>

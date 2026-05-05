@@ -12,7 +12,20 @@
           "package_name": "com.indubindu.app"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "910019532940-sqf39t54i2tadi1m4v02u3b81k3akd7c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.indubindu.app",
+            "certificate_hash": "5e8f16062ea3cd2c4a0d547876baa6f38cabf625"
+          }
+        },
+        {
+          "client_id": "910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyDidKUwHe9cJzwenPJMJNKn2KaZulkG_r8"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
