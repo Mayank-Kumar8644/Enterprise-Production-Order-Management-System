@@ -2744,6 +2744,34 @@ export default function DashboardPage() {
     }
   };
 
+  const prepareSelectedManufacturingQrCodes = async () => {
+    if (!selectedManufacturingItemIds.length) {
+      showNotice('info', 'Select manufacturing items first.');
+      return;
+    }
+
+    const rows = codeRows.filter((row) => selectedManufacturingItemIds.includes(row.id));
+    if (!rows.length) {
+      showNotice('error', 'No QR rows available for the selected items.', { durationMs: 5000 });
+      return;
+    }
+
+    setRecentGeneratedCodeIds(selectedManufacturingItemIds);
+    setSelectedCodes(Object.fromEntries(selectedManufacturingItemIds.map((id) => [id, true] as const)));
+    setCodeMode('qr');
+    const exported = await exportCodesPdf({ rows, mode: 'qr' });
+    if (!exported) return;
+
+    try {
+      const updatedItems = await Promise.all(selectedManufacturingItemIds.map((id) => apiPatch<ItemRow>(`/api/items/${id}`, {
+        action: 'mark-qr-downloaded',
+      }, stateId)));
+      updatedItems.forEach((item) => applyItemPatch(item));
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'QR exported, but download status was not saved.', { durationMs: 5000 });
+    }
+  };
+
   const removeSelectedQrRows = async () => {
     if (!selectedPendingItemIds.length) {
       showNotice('info', 'Select QR generated items first.');
@@ -3352,6 +3380,13 @@ export default function DashboardPage() {
                     <button className="ghost-btn" onClick={toggleAllPendingItems}>Toggle Selection</button>
                     <button className="solid-btn" onClick={() => void prepareSelectedQrCodes()} disabled={saving || exportingCodes || !selectedPendingItemIds.length}>Download QR Codes ({selectedPendingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void removeSelectedQrRows()} disabled={saving || !selectedPendingItemIds.length}>Remove Selected</button>
+                  </div>
+                ) : null}
+
+                {manufacturingTab === 'all' ? (
+                  <div className="action-row" style={{ marginBottom: 12 }}>
+                    <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
+                    <button className="solid-btn" onClick={() => void prepareSelectedManufacturingQrCodes()} disabled={saving || exportingCodes || !selectedManufacturingItemIds.length}>Generate QR Codes ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
 
