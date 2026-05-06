@@ -41,7 +41,7 @@ export async function GET(request: Request) {
     });
 
     if (stateId === SHOPIFY_CACHE_STATE_ID && search && orders.length === 0) {
-      const previewPayload = await fetchShopifyPreviewPayload({ search });
+      const previewPayload = await fetchShopifyPreviewPayload({ search, allowSlowFallback: true });
       if (previewPayload?.ok) {
         const temporaryState = buildShopifyPreviewState(previewPayload, state, state);
         orders = listOrders(temporaryState, {

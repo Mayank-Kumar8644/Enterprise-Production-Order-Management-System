@@ -18,7 +18,7 @@ export async function GET(request: Request) {
         const previewPayload = await fetchShopifyPreviewPayload({
           orderQuery: `updated_at:>=${updatedSince} status:any`,
           timeoutMs: 15_000,
-          allowSlowFallback: false,
+          allowSlowFallback: true,
           ordersFirst: 200,
           ordersPageSize: 100,
           lineItemsFirst: 80,
