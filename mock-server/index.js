@@ -1027,9 +1027,10 @@ const getModeState = async (req) => {
   try {
     const supabaseState = await loadModeStateFromSupabase('shopify');
     if (supabaseState) {
+      const stateWithTeam = await mergeTeamUsersIntoState(supabaseState, { persist: true });
       return {
         mode,
-        state: supabaseState,
+        state: stateWithTeam,
         source: 'shopify-supabase',
       };
     }
@@ -1579,7 +1580,62 @@ const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packi
 const normalizePhoneLast10 = (value) => String(value || '').replace(/\D/g, '').slice(-10);
 const normalizeEmail = (value) => String(value || '').trim().toLowerCase();
 
+const loadTeamUsersFromSupabase = async () => {
+  const client = getSupabaseClient();
+  if (!client) return null;
+
+  const { data, error } = await client
+    .from('indubindu_team_users')
+    .select('id, name, role, phone, email, employee_id, is_active')
+    .order('name', { ascending: true });
+
+  if (error) {
+    if (/does not exist|schema cache/i.test(error.message || '')) return null;
+    throw error;
+  }
+
+  return (data || []).map((user) => ({
+    id: Number(user.id),
+    name: String(user.name || '').trim(),
+    role: String(user.role || '').trim(),
+    phone: normalizePhoneLast10(user.phone),
+    email: normalizeEmail(user.email) || undefined,
+    employeeId: String(user.employee_id || '').trim() || undefined,
+    isActive: user.is_active !== false,
+  })).filter((user) => user.id && user.name && user.role);
+};
+
+const mergeTeamUsersIntoState = async (state, { persist = false } = {}) => {
+  const teamUsers = await loadTeamUsersFromSupabase();
+  if (!teamUsers?.length || !isValidStatePayload(state)) return state;
+
+  const currentById = new Map((state.users || []).map((user) => [Number(user.id), user]));
+  const mergedUsers = teamUsers.map((teamUser) => ({
+    ...(currentById.get(Number(teamUser.id)) || {}),
+    ...teamUser,
+  }));
+  const mergedState = {
+    ...state,
+    users: mergedUsers,
+  };
+
+  if (persist) {
+    await persistModeStateToSupabase('shopify', mergedState).catch((error) => {
+      console.warn('[SUPABASE] Could not mirror team users into Shopify cache:', error.message);
+    });
+  }
+
+  return mergedState;
+};
+
 const getAuthUsers = async () => {
+  try {
+    const teamUsers = await loadTeamUsersFromSupabase();
+    if (teamUsers?.length) return teamUsers;
+  } catch (error) {
+    console.warn('[AUTH] Could not load team users:', error.message);
+  }
+
   try {
     const shopifyState = await loadModeStateFromSupabase('shopify');
     if (shopifyState?.users?.length) return shopifyState.users;
@@ -2362,19 +2418,21 @@ app.get('/stats', async (req, res) => {
 const startServer = async () => {
   if (HAS_SUPABASE_CONFIG) {
     try {
-      const loaded = await loadFactoryStateFromSupabase();
-      if (loaded) {
-        console.log('[STORE] Loaded factory state from Supabase');
+      const shopifyState = await loadModeStateFromSupabase('shopify');
+      if (shopifyState) {
+        const stateWithTeam = await mergeTeamUsersIntoState(shopifyState, { persist: true });
+        users = cloneDeep(stateWithTeam.users || []);
+        console.log('[STORE] Loaded Shopify state from Supabase');
       } else {
-        console.warn('[SUPABASE] No factory state row found. Start the server after seeding state in Supabase.');
+        console.warn('[SUPABASE] No Shopify cache row found. Start the server after seeding state in Supabase.');
       }
     } catch (error) {
-      console.warn('[SUPABASE] Could not load factory state:', error.message);
+      console.warn('[SUPABASE] Could not load Shopify state:', error.message);
     }
 
-    console.log('[STORE] Supabase mode enabled');
+    console.log('[STORE] Supabase Shopify mode enabled');
   } else {
-    console.log('[STORE] Running without Supabase factory state');
+    console.log('[STORE] Running without Supabase Shopify state');
   }
 
   app.listen(3000, '0.0.0.0', () => console.log('🚀 Factory API on port 3000 (Multi-mode Optimized)'));
