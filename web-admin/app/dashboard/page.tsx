@@ -954,35 +954,6 @@ export default function DashboardPage() {
     return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
   }, [payload, currentOrders, activeOrderId]);
 
-  const itemStageSummary = useMemo(() => {
-    const groups = new Map<string, ItemRow[]>();
-    (activeOrder?.items || []).forEach((item) => {
-      const stage = String(item.currentStage || 'unknown');
-      const current = groups.get(stage) || [];
-      current.push(item);
-      groups.set(stage, current);
-    });
-
-    return [...groups.entries()]
-      .sort(([stageA], [stageB]) => {
-        const stageOrder = (value: string) => {
-          const index = stageOptions.indexOf(value);
-          return index === -1 ? stageOptions.length : index;
-        };
-        return stageOrder(stageA) - stageOrder(stageB) || stageA.localeCompare(stageB);
-      })
-      .map(([stage, items]) => ({
-        stage,
-        items: [...items].sort((a, b) => {
-          const byName = String(a.productName || '').localeCompare(String(b.productName || ''));
-          if (byName !== 0) return byName;
-          const bySku = String(a.sku || '').localeCompare(String(b.sku || ''));
-          if (bySku !== 0) return bySku;
-          return String(a.size || '').localeCompare(String(b.size || ''));
-        }),
-      }));
-  }, [activeOrder?.items]);
-
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
     if (!updatedItem?.id) return;
     setPayload((prev) => prev ? {
@@ -3132,7 +3103,21 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!payload) return;
-    setInventoryQtyDraft(Object.fromEntries(payload.readyInventory.map((row) => [row.id, ''] as const)));
+    const nextIds = new Set(payload.readyInventory.map((row) => row.id));
+    setInventoryQtyDraft((prev) => {
+      const next = { ...prev };
+      payload.readyInventory.forEach((row) => {
+        if (!(row.id in next)) {
+          next[row.id] = '';
+        }
+      });
+      Object.keys(next).forEach((id) => {
+        if (!nextIds.has(id)) {
+          delete next[id];
+        }
+      });
+      return next;
+    });
   }, [payload]);
 
   if (loading && !payload) {
@@ -4157,38 +4142,6 @@ export default function DashboardPage() {
                 );})}
               </div>
 
-              <section className="order-status-snapshot">
-                <div className="shopify-section-head">
-                  <h3>Item Status Snapshot</h3>
-                  <span className="field-hint">Grouped by current stage so you can see the exact status of every item in this order.</span>
-                </div>
-                <div className="stage-summary-grid">
-                  {itemStageSummary.length ? itemStageSummary.map((group) => (
-                    <article key={group.stage} className="stage-summary-card">
-                      <div className="stage-summary-card-head">
-                        <strong>{formatStageLabel(group.stage)}</strong>
-                        <span className={`status-pill status-${group.stage}`}>{group.items.length}</span>
-                      </div>
-                      <div className="stage-summary-list">
-                        {group.items.map((item) => (
-                          <div key={item.id} className="stage-summary-row">
-                            <div className="stage-summary-copy">
-                              <strong>{item.productName}</strong>
-                              <p>{item.sku} • Size {item.size} • Qty {item.quantity}</p>
-                            </div>
-                            <div className="stage-summary-meta">
-                              <span className={`status-pill status-${item.currentStage}`}>{formatStageLabel(item.currentStage)}</span>
-                              <span>{item.assignedWorkerName || 'Unassigned'}</span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </article>
-                  )) : (
-                    <p className="field-hint">No item stage data available for this order.</p>
-                  )}
-                </div>
-              </section>
             </>
           )}
         </section>

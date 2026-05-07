@@ -360,29 +360,6 @@ export default function OrderDetailsPage() {
     return [...groups.values()];
   }, [order?.items]);
 
-  const itemStageSummary = useMemo(() => {
-    const groups = new Map<string, ItemRow[]>();
-    (order?.items || []).forEach((item) => {
-      const stage = String(item.currentStage || 'unknown');
-      const current = groups.get(stage) || [];
-      current.push(item);
-      groups.set(stage, current);
-    });
-
-    return [...groups.entries()]
-      .sort(([stageA], [stageB]) => getStagePriority(stageA) - getStagePriority(stageB) || stageA.localeCompare(stageB))
-      .map(([stage, items]) => ({
-        stage,
-        items: [...items].sort((a, b) => {
-          const byName = String(a.productName || '').localeCompare(String(b.productName || ''));
-          if (byName !== 0) return byName;
-          const bySku = String(a.sku || '').localeCompare(String(b.sku || ''));
-          if (bySku !== 0) return bySku;
-          return String(a.size || '').localeCompare(String(b.size || ''));
-        }),
-      }));
-  }, [order?.items]);
-
   const goBack = useCallback(() => {
     router.replace('/dashboard?tab=orders');
   }, [router]);
@@ -687,6 +664,7 @@ export default function OrderDetailsPage() {
                 <tr>
                   <th>Product</th>
                   <th>SKU / Size</th>
+                  <th>Status</th>
                   <th>Qty</th>
                   <th>Notes</th>
                   <th>Actions</th>
@@ -743,6 +721,9 @@ export default function OrderDetailsPage() {
                         style={{ marginTop: 6 }}
                       />
                     </td>
+                    <td>
+                      <span className={`status-pill status-${item.currentStage || 'unknown'}`}>{item.currentStage || item.workflowStatus || 'unknown'}</span>
+                    </td>
                     <td>{item.quantity}</td>
                     <td>
                       <textarea
@@ -764,42 +745,6 @@ export default function OrderDetailsPage() {
                 </div>
               </section>
 
-              <section className="panel shopify-orders-panel">
-                <div className="shopify-section-head">
-                  <h3>Item Summary</h3>
-                  <span className="field-hint">Show quantity and notes for each item in this order.</span>
-                </div>
-                {order.items.length ? (
-                  <div className="shopify-table-wrap">
-                    <table className="shopify-table">
-                      <thead>
-                        <tr>
-                          <th>Item</th>
-                          <th>Qty</th>
-                          <th>Notes</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {order.items.map((item) => (
-                          <tr key={item.id}>
-                            <td>
-                              <div>{item.productName}</div>
-                              <div className="field-hint">{item.sku} • Size {item.size}</div>
-                            </td>
-                            <td>{item.quantity}</td>
-                            <td>
-                              <div>{item.customerNote || 'No customer note.'}</div>
-                              <div className="field-hint">{item.adminNote || item.itemNotes || 'No manager note.'}</div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <p className="field-hint">No item data available for this order.</p>
-                )}
-              </section>
             </>
           )}
         </div>
