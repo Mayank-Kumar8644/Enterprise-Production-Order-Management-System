@@ -1,7 +1,7 @@
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, StyleSheet, Animated, Easing, Platform, Image } from 'react-native';
-// import { ResizeMode, Video } from 'expo-av';
+import { View, StyleSheet, Animated, Easing, Platform } from 'react-native';
+import { ResizeMode, Video } from 'expo-av';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Device from 'expo-device';
@@ -47,34 +47,14 @@ type LoadingScreenProps = {
 
 const LOADING_MOTION_MS = 4300;
 const LOADING_BG = '#F7E6E6';
-const ENABLE_ANDROID_LOADING_VIDEO = true;
 
 const LoadingScreen = ({ done, onFadeOutEnd }: LoadingScreenProps) => {
   const stageOpacity = useRef(new Animated.Value(1)).current;
   const startTsRef = useRef<number>(Date.now());
-  const fadeStartedRef = useRef(false);
-  const [videoFailed, setVideoFailed] = useState(false);
-
-  const shouldUseVideo = Platform.OS !== 'android' || ENABLE_ANDROID_LOADING_VIDEO;
-
-  const beginFadeOut = useCallback(() => {
-    if (fadeStartedRef.current) return;
-    fadeStartedRef.current = true;
-    Animated.timing(stageOpacity, {
-      toValue: 0,
-      duration: 420,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start(() => {
-      onFadeOutEnd();
-    });
-  }, [onFadeOutEnd, stageOpacity]);
 
   useEffect(() => {
     startTsRef.current = Date.now();
-    fadeStartedRef.current = false;
     stageOpacity.setValue(1);
-    setVideoFailed(false);
   }, [stageOpacity]);
 
   useEffect(() => {
@@ -84,30 +64,33 @@ const LoadingScreen = ({ done, onFadeOutEnd }: LoadingScreenProps) => {
     const remainingMotion = Math.max(0, LOADING_MOTION_MS - elapsed);
 
     const timer = setTimeout(() => {
-      beginFadeOut();
+      Animated.timing(stageOpacity, {
+        toValue: 0,
+        duration: 420,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start(({ finished }) => {
+        if (finished) {
+          onFadeOutEnd();
+        }
+      });
     }, remainingMotion);
 
     return () => clearTimeout(timer);
-  }, [beginFadeOut, done]);
-
-  useEffect(() => {
-    // If the video pipeline fails on a device, continue with a color-only loader.
-    if (videoFailed && done) {
-      beginFadeOut();
-    }
-  }, [beginFadeOut, done, videoFailed]);
+  }, [done, onFadeOutEnd, stageOpacity]);
 
   return (
     <View style={styles.loadingRoot}>
-      <Animated.View style={[styles.loadingStage, { opacity: stageOpacity }]}>
-        {shouldUseVideo && !videoFailed ? (
-          <Image
-            source={require('./assets/Indubindu.gif')}
-            style={styles.loadingVideo}
-            resizeMode="contain"
-            onError={() => setVideoFailed(true)}
-          />
-        ) : null}
+      <Animated.View style={[styles.loadingStage, { opacity: stageOpacity }]}> 
+        <Video
+          source={require('./assets/Indubindu.mp4')}
+          style={styles.loadingVideo}
+          resizeMode={ResizeMode.CONTAIN}
+          shouldPlay
+          isLooping={false}
+          isMuted
+          useNativeControls={false}
+        />
       </Animated.View>
     </View>
   );
@@ -141,7 +124,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
-        <StatusBar style="dark" />
+        <StatusBar style="light" />
         <RootNavigator />
       </QueryClientProvider>
     </SafeAreaProvider>
@@ -152,15 +135,8 @@ const styles = StyleSheet.create({
   loadingRoot: { flex: 1, backgroundColor: LOADING_BG, alignItems: 'center', justifyContent: 'center' },
   loadingStage: {
     width: '100%',
-    height: '100%',
-    backgroundColor: LOADING_BG,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  loadingVideo: {
-    width: '100%',
     aspectRatio: 16 / 9,
-    maxHeight: '100%',
     backgroundColor: LOADING_BG,
   },
+  loadingVideo: { width: '100%', height: '100%', backgroundColor: LOADING_BG },
 });

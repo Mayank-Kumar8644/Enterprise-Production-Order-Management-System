@@ -484,6 +484,17 @@ const getQcStatusLabel = (item: ItemRow) => {
   return item.qcDecision.approved ? 'Accepted' : 'Rejected';
 };
 
+const formatStageLabel = (value?: string) => {
+  const token = String(value || '').trim();
+  if (!token) return 'Unknown';
+  return token
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^./, (match) => match.toUpperCase());
+};
+
 export default function DashboardPage() {
   const router = useRouter();
   const cachedDashboard = readDashboardCache();
@@ -940,6 +951,35 @@ export default function DashboardPage() {
     const all = currentOrders;
     return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
   }, [payload, currentOrders, activeOrderId]);
+
+  const itemStageSummary = useMemo(() => {
+    const groups = new Map<string, ItemRow[]>();
+    (activeOrder?.items || []).forEach((item) => {
+      const stage = String(item.currentStage || 'unknown');
+      const current = groups.get(stage) || [];
+      current.push(item);
+      groups.set(stage, current);
+    });
+
+    return [...groups.entries()]
+      .sort(([stageA], [stageB]) => {
+        const stageOrder = (value: string) => {
+          const index = stageOptions.indexOf(value);
+          return index === -1 ? stageOptions.length : index;
+        };
+        return stageOrder(stageA) - stageOrder(stageB) || stageA.localeCompare(stageB);
+      })
+      .map(([stage, items]) => ({
+        stage,
+        items: [...items].sort((a, b) => {
+          const byName = String(a.productName || '').localeCompare(String(b.productName || ''));
+          if (byName !== 0) return byName;
+          const bySku = String(a.sku || '').localeCompare(String(b.sku || ''));
+          if (bySku !== 0) return bySku;
+          return String(a.size || '').localeCompare(String(b.size || ''));
+        }),
+      }));
+  }, [activeOrder?.items]);
 
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
     if (!updatedItem?.id) return;
@@ -3409,7 +3449,7 @@ export default function DashboardPage() {
                   <table className="shopify-table">
                     <thead>
                       <tr>
-                        {['pending', 'qr', 'qc'].includes(manufacturingTab) ? <th /> : null}
+                        {['pending', 'qr', 'qc', 'all'].includes(manufacturingTab) ? <th /> : null}
                         <th>Order</th>
                         <th>Product</th>
                         <th>SKU / Size</th>
@@ -3431,7 +3471,7 @@ export default function DashboardPage() {
                         );
                         return (
                           <tr key={entry.id} className={manufacturingTab === 'pending' && entry.qrDownloadedAt ? 'qr-downloaded-row' : undefined}>
-                            {['pending', 'qr', 'qc'].includes(manufacturingTab) ? (
+                            {['pending', 'qr', 'qc', 'all'].includes(manufacturingTab) ? (
                               <td>
                                 <input
                                   type="checkbox"
@@ -4110,6 +4150,39 @@ export default function DashboardPage() {
                   </article>
                 );})}
               </div>
+
+              <section className="order-status-snapshot">
+                <div className="shopify-section-head">
+                  <h3>Item Status Snapshot</h3>
+                  <span className="field-hint">Grouped by current stage so you can see the exact status of every item in this order.</span>
+                </div>
+                <div className="stage-summary-grid">
+                  {itemStageSummary.length ? itemStageSummary.map((group) => (
+                    <article key={group.stage} className="stage-summary-card">
+                      <div className="stage-summary-card-head">
+                        <strong>{formatStageLabel(group.stage)}</strong>
+                        <span className={`status-pill status-${group.stage}`}>{group.items.length}</span>
+                      </div>
+                      <div className="stage-summary-list">
+                        {group.items.map((item) => (
+                          <div key={item.id} className="stage-summary-row">
+                            <div className="stage-summary-copy">
+                              <strong>{item.productName}</strong>
+                              <p>{item.sku} • Size {item.size} • Qty {item.quantity}</p>
+                            </div>
+                            <div className="stage-summary-meta">
+                              <span className={`status-pill status-${item.currentStage}`}>{formatStageLabel(item.currentStage)}</span>
+                              <span>{item.assignedWorkerName || 'Unassigned'}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="field-hint">No item stage data available for this order.</p>
+                  )}
+                </div>
+              </section>
             </>
           )}
         </section>

@@ -720,6 +720,77 @@ textarea {
   font-weight: 700;
 }
 
+.stage-summary-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.stage-summary-card {
+  border: 1px solid #e6c2c9;
+  border-radius: 12px;
+  background: #fffdfd;
+  padding: 12px;
+  display: grid;
+  gap: 10px;
+}
+
+.stage-summary-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+}
+
+.stage-summary-card-head strong {
+  font-size: 13px;
+  color: #5d2833;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.stage-summary-list {
+  display: grid;
+  gap: 8px;
+}
+
+.stage-summary-row {
+  border: 1px solid #eed3da;
+  border-radius: 10px;
+  background: #fff;
+  padding: 9px 10px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.stage-summary-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.stage-summary-copy strong {
+  font-size: 13px;
+  color: #32151d;
+}
+
+.stage-summary-copy p {
+  margin: 0;
+  font-size: 12px;
+  color: #6f3e47;
+}
+
+.stage-summary-meta {
+  flex-shrink: 0;
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  text-align: right;
+  font-size: 12px;
+  color: #6f3e47;
+}
+
 .item-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr 1fr 2fr;

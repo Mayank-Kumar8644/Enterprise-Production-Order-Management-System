@@ -144,6 +144,44 @@ const getPublicProductUrl = (productName?: string) => {
   return slug ? `https://www.indubindu.com/products/${slug}` : null;
 };
 
+const formatStageLabel = (value?: string) => {
+  const token = String(value || '').trim();
+  if (!token) return 'Unknown';
+  return token
+    .replace(/([A-Z])/g, ' $1')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^./, (match) => match.toUpperCase());
+};
+
+const ORDER_STAGE_PRIORITY = [
+  'pendingConfirmation',
+  'confirmed',
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForHandwork',
+  'inHandwork',
+  'readyForQc',
+  'readyForRework',
+  'inRework',
+  'rework',
+  'readyForPackaging',
+  'inPackaging',
+  'readyForShipping',
+  'shipped',
+  'delivered',
+  'cancelled',
+  'unknown',
+];
+
+const getStagePriority = (stage: string) => {
+  const index = ORDER_STAGE_PRIORITY.indexOf(stage);
+  return index === -1 ? ORDER_STAGE_PRIORITY.length : index;
+};
+
 const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
 
@@ -317,6 +355,29 @@ export default function OrderDetailsPage() {
     });
 
     return [...groups.values()];
+  }, [order?.items]);
+
+  const itemStageSummary = useMemo(() => {
+    const groups = new Map<string, ItemRow[]>();
+    (order?.items || []).forEach((item) => {
+      const stage = String(item.currentStage || 'unknown');
+      const current = groups.get(stage) || [];
+      current.push(item);
+      groups.set(stage, current);
+    });
+
+    return [...groups.entries()]
+      .sort(([stageA], [stageB]) => getStagePriority(stageA) - getStagePriority(stageB) || stageA.localeCompare(stageB))
+      .map(([stage, items]) => ({
+        stage,
+        items: [...items].sort((a, b) => {
+          const byName = String(a.productName || '').localeCompare(String(b.productName || ''));
+          if (byName !== 0) return byName;
+          const bySku = String(a.sku || '').localeCompare(String(b.sku || ''));
+          if (bySku !== 0) return bySku;
+          return String(a.size || '').localeCompare(String(b.size || ''));
+        }),
+      }));
   }, [order?.items]);
 
   const goBack = useCallback(() => {
@@ -693,6 +754,39 @@ export default function OrderDetailsPage() {
                 ))}
               </tbody>
             </table>
+                </div>
+              </section>
+
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Item Status Snapshot</h3>
+                  <span className="field-hint">Grouped by the current stage so you can see where every item sits for this order.</span>
+                </div>
+                <div className="stage-summary-grid">
+                  {itemStageSummary.length ? itemStageSummary.map((group) => (
+                    <article key={group.stage} className="stage-summary-card">
+                      <div className="stage-summary-card-head">
+                        <strong>{formatStageLabel(group.stage)}</strong>
+                        <span className={`status-pill status-${group.stage}`}>{group.items.length}</span>
+                      </div>
+                      <div className="stage-summary-list">
+                        {group.items.map((item) => (
+                          <div key={item.id} className="stage-summary-row">
+                            <div className="stage-summary-copy">
+                              <strong>{item.productName}</strong>
+                              <p>{item.sku} • Size {item.size} • Qty {item.quantity}</p>
+                            </div>
+                            <div className="stage-summary-meta">
+                              <span className={`status-pill status-${item.currentStage}`}>{formatStageLabel(item.currentStage)}</span>
+                              <span>{item.assignedWorkerName || 'Unassigned'}</span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </article>
+                  )) : (
+                    <p className="field-hint">No item stage data available for this order.</p>
+                  )}
                 </div>
               </section>
             </>
