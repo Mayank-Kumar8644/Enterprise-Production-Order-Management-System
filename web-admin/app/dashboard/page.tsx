@@ -517,6 +517,8 @@ export default function DashboardPage() {
   const [readyInventoryPage, setReadyInventoryPage] = useState(1);
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryQtyDraft, setInventoryQtyDraft] = useState<Record<string, string>>({});
+  const [savingInventoryRowIds, setSavingInventoryRowIds] = useState<Record<string, boolean>>({});
+  const [savingInventoryBulk, setSavingInventoryBulk] = useState(false);
   const [search, setSearch] = useState('');
   const [manufacturingSearch, setManufacturingSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
@@ -2995,7 +2997,7 @@ export default function DashboardPage() {
       showNotice('error', 'Quantity must be a non-negative number.', { durationMs: 3500 });
       return;
     }
-    setSaving(true);
+    setSavingInventoryRowIds((prev) => ({ ...prev, [row.id]: true }));
     setError(null);
     try {
       const updatedRow = await apiPatch<InventoryRow>('/api/inventory', {
@@ -3020,7 +3022,11 @@ export default function DashboardPage() {
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
     } finally {
-      setSaving(false);
+      setSavingInventoryRowIds((prev) => {
+        const next = { ...prev };
+        delete next[row.id];
+        return next;
+      });
     }
   }, [stateId, applyInventoryPatch, showNotice]);
 
@@ -3039,7 +3045,7 @@ export default function DashboardPage() {
       return;
     }
 
-    setSaving(true);
+    setSavingInventoryBulk(true);
     setError(null);
     try {
       const uniqueTargets = Array.from(new Map(targets.map((entry) => [entry.row.id, entry])).values());
@@ -3074,7 +3080,7 @@ export default function DashboardPage() {
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
     } finally {
-      setSaving(false);
+      setSavingInventoryBulk(false);
     }
   }, [applyInventoryPatch, inventoryQtyDraft, payload, showNotice, stateId]);
 
@@ -3563,7 +3569,7 @@ export default function DashboardPage() {
                     value={inventorySearch}
                     onChange={(event) => setInventorySearch(event.target.value)}
                   />
-                  <button className="solid-btn" onClick={() => void saveAllInventoryQuantities()} disabled={saving || !Object.values(inventoryQtyDraft).some((value) => String(value || '').trim())}>Save All</button>
+                  <button className="solid-btn" onClick={() => void saveAllInventoryQuantities()} disabled={savingInventoryBulk || !Object.values(inventoryQtyDraft).some((value) => String(value || '').trim())}>Save All</button>
                 </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
@@ -3598,7 +3604,7 @@ export default function DashboardPage() {
                                   onChange={(event) => setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: event.target.value.replace(/[^0-9]/g, '') }))}
                                   style={{ maxWidth: 120 }}
                                 />
-                              <button
+                                <button
                                   className="solid-btn"
                                   onClick={() => {
                                     const draft = String(inventoryQtyDraft[row.id] || '').trim();
@@ -3609,9 +3615,9 @@ export default function DashboardPage() {
                                     const value = Math.floor(Number(draft));
                                     void setInventoryQuantity(row, value);
                                   }}
-                                  disabled={saving}
+                                  disabled={!!savingInventoryRowIds[row.id]}
                                 >
-                                  Save
+                                  {savingInventoryRowIds[row.id] ? 'Saving...' : 'Save'}
                                 </button>
                               </div>
                             </td>

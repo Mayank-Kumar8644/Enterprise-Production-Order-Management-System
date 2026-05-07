@@ -30,6 +30,8 @@ type ItemRow = {
   inventoryStatus?: 'pending' | 'in_stock' | 'out_of_stock';
   qrGeneratedAt?: string;
   qrGeneratedBy?: number;
+  assignedWorkerId?: number;
+  assignedWorkerName?: string;
   itemNotes?: string;
   adminNote?: string;
   customerNote?: string;
@@ -214,6 +216,7 @@ export default function OrderDetailsPage() {
 
   const [loading, setLoading] = useState(!cachedOrder?.order);
   const [saving, setSaving] = useState(false);
+  const [savingItemIds, setSavingItemIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [order, setOrder] = useState<OrderRow | null>(cachedOrder?.order || null);
@@ -448,7 +451,7 @@ export default function OrderDetailsPage() {
   }, [order, timelineDraft, stateId, applyOrderPayload, readyInventory, setInfo]);
 
   const saveItemChanges = useCallback(async (item: ItemRow) => {
-    setSaving(true);
+    setSavingItemIds((prev) => ({ ...prev, [item.id]: true }));
     setError(null);
     try {
       const batch: Record<string, unknown> = {};
@@ -473,7 +476,11 @@ export default function OrderDetailsPage() {
     } catch (err) {
       setError((err as Error).message || 'Unable to update item.');
     } finally {
-      setSaving(false);
+      setSavingItemIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
     }
   }, [itemSizeDraft, itemNoteDraft, stateId, applyItemPatch, setInfo]);
 
@@ -747,7 +754,7 @@ export default function OrderDetailsPage() {
                     </td>
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>
-                        <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={saving}>Save Item</button>
+                        <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={!!savingItemIds[item.id]}>Save Item</button>
                       </div>
                     </td>
                   </tr>
@@ -759,35 +766,39 @@ export default function OrderDetailsPage() {
 
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
-                  <h3>Item Status Snapshot</h3>
-                  <span className="field-hint">Grouped by the current stage so you can see where every item sits for this order.</span>
+                  <h3>Item Summary</h3>
+                  <span className="field-hint">Show quantity and notes for each item in this order.</span>
                 </div>
-                <div className="stage-summary-grid">
-                  {itemStageSummary.length ? itemStageSummary.map((group) => (
-                    <article key={group.stage} className="stage-summary-card">
-                      <div className="stage-summary-card-head">
-                        <strong>{formatStageLabel(group.stage)}</strong>
-                        <span className={`status-pill status-${group.stage}`}>{group.items.length}</span>
-                      </div>
-                      <div className="stage-summary-list">
-                        {group.items.map((item) => (
-                          <div key={item.id} className="stage-summary-row">
-                            <div className="stage-summary-copy">
-                              <strong>{item.productName}</strong>
-                              <p>{item.sku} • Size {item.size} • Qty {item.quantity}</p>
-                            </div>
-                            <div className="stage-summary-meta">
-                              <span className={`status-pill status-${item.currentStage}`}>{formatStageLabel(item.currentStage)}</span>
-                              <span>{item.assignedWorkerName || 'Unassigned'}</span>
-                            </div>
-                          </div>
+                {order.items.length ? (
+                  <div className="shopify-table-wrap">
+                    <table className="shopify-table">
+                      <thead>
+                        <tr>
+                          <th>Item</th>
+                          <th>Qty</th>
+                          <th>Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {order.items.map((item) => (
+                          <tr key={item.id}>
+                            <td>
+                              <div>{item.productName}</div>
+                              <div className="field-hint">{item.sku} • Size {item.size}</div>
+                            </td>
+                            <td>{item.quantity}</td>
+                            <td>
+                              <div>{item.customerNote || 'No customer note.'}</div>
+                              <div className="field-hint">{item.adminNote || item.itemNotes || 'No manager note.'}</div>
+                            </td>
+                          </tr>
                         ))}
-                      </div>
-                    </article>
-                  )) : (
-                    <p className="field-hint">No item stage data available for this order.</p>
-                  )}
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="field-hint">No item data available for this order.</p>
+                )}
               </section>
             </>
           )}
