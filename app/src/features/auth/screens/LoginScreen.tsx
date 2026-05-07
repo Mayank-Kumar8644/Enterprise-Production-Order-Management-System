@@ -15,6 +15,7 @@ import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-si
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
+const googleSignInEnabled = Boolean(googleWebClientId);
 const isTransientSignInDataError = (message: string) => /timeout|network|network request failed|failed to fetch|connect/i.test(message);
 const readableSignInError = (error: any, fallback: string) => {
   const status = error?.response?.status ? ` (${error.response.status})` : '';
