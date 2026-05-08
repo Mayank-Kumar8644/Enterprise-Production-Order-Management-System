@@ -10,7 +10,6 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
@@ -27,9 +26,27 @@ const readableSignInError = (error: any, fallback: string) => {
   return `${rawMessage || fallback}${status}`;
 };
 
-const resetGoogleAuthSession = async () => {
+type GoogleSigninModule = {
+  configure?: (options: { webClientId: string; scopes?: string[] }) => void;
+  signOut?: () => Promise<void>;
+  hasPlayServices?: (options?: { showPlayServicesUpdateDialog?: boolean }) => Promise<void>;
+  signIn?: () => Promise<any>;
+  getTokens?: () => Promise<{ idToken?: string | null }>;
+};
+
+const loadGoogleSignin = (): GoogleSigninModule | null => {
   try {
-    await GoogleSignin.signOut();
+    return require('@react-native-google-signin/google-signin') as GoogleSigninModule;
+  } catch (error) {
+    console.log('Google Sign-In native module is unavailable.', error);
+    return null;
+  }
+};
+
+const resetGoogleAuthSession = async () => {
+  const GoogleSignin = loadGoogleSignin();
+  try {
+    await GoogleSignin?.signOut?.();
   } catch {
     // ignore if no existing Google session
   }
@@ -133,6 +150,9 @@ export const LoginScreen = () => {
   }, []);
 
   useEffect(() => {
+    const GoogleSignin = loadGoogleSignin();
+    if (!GoogleSignin) return;
+
     try {
       GoogleSignin.configure({
         webClientId: googleWebClientId,
@@ -242,6 +262,12 @@ export const LoginScreen = () => {
   };
 
   const handleGoogleSignIn = async () => {
+    const GoogleSignin = loadGoogleSignin();
+    if (!GoogleSignin) {
+      Alert.alert('Google sign-in unavailable', 'This build is missing the native Google module. Reinstall the latest APK.');
+      return;
+    }
+
     if (!googleSignInEnabled) {
       Alert.alert('Google sign-in unavailable', 'Google client ID is missing from the build.');
       return;
@@ -277,8 +303,8 @@ export const LoginScreen = () => {
       login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
     } catch (error: any) {
       const code = String(error?.code || '');
-      if (code === statusCodes.SIGN_IN_CANCELLED) return;
-      if (code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+      if (code === 'SIGN_IN_CANCELLED' || code === '12501' || /cancel/i.test(code)) return;
+      if (code === 'PLAY_SERVICES_NOT_AVAILABLE' || code === '7' || /play services/i.test(String(error?.message || ''))) {
         Alert.alert('Google Play Services required', 'Please update Google Play Services and try again.');
         return;
       }
