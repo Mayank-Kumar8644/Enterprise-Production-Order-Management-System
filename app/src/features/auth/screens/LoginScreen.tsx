@@ -10,12 +10,13 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
+import { NativeModules } from 'react-native';
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
-const googleSignInEnabled = Boolean(googleWebClientId);
+const googleSigninNativeAvailable = Boolean((NativeModules as any).RNGoogleSignin);
+const googleSignInEnabled = Boolean(googleWebClientId) && googleSigninNativeAvailable;
 const isTransientSignInDataError = (message: string) => /timeout|network|network request failed|failed to fetch|connect/i.test(message);
 const readableSignInError = (error: any, fallback: string) => {
   const status = error?.response?.status ? ` (${error.response.status})` : '';
@@ -28,7 +29,9 @@ const readableSignInError = (error: any, fallback: string) => {
 
 const resetGoogleAuthSession = async () => {
   try {
-    await GoogleSignin.signOut();
+    if (!googleSigninNativeAvailable) return;
+    const googleModule = require('@react-native-google-signin/google-signin') as any;
+    await googleModule.GoogleSignin.signOut();
   } catch {
     // ignore if no existing Google session
   }
@@ -65,14 +68,6 @@ export const LoginScreen = () => {
     } catch (e) {
       console.log('Firebase auth settings could not be applied.');
     }
-  }, []);
-
-  useEffect(() => {
-    if (!googleWebClientId) return;
-    GoogleSignin.configure({
-      webClientId: googleWebClientId,
-      scopes: ['email', 'profile'],
-    });
   }, []);
 
   const focusOtpInput = () => {
@@ -167,24 +162,32 @@ export const LoginScreen = () => {
   };
 
   const handleGoogleSignIn = async () => {
-    if (!googleWebClientId) {
-      Alert.alert('Google sign-in unavailable', 'Set EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID or EXPO_PUBLIC_CLIENT_ID to enable Google login.');
+    if (!googleSignInEnabled) {
+      Alert.alert('Google sign-in unavailable', 'Use OTP for now. Google sign-in is not available in this build.');
       return;
     }
 
     setLoading(true);
     setLoadingMessage('Signing in with Google...');
     try {
+      const googleModule = require('@react-native-google-signin/google-signin') as any;
+      const googleSignin = googleModule?.GoogleSignin;
+      const statusCodes = googleModule?.statusCodes;
+      googleSignin.configure({
+        webClientId: googleWebClientId,
+        scopes: ['email', 'profile'],
+      });
+
       await resetGoogleAuthSession();
 
       if (Platform.OS === 'android') {
-        await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+        await googleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       }
-      const response = await GoogleSignin.signIn();
+      const response = await googleSignin.signIn();
       if (response.type !== 'success') return;
 
       const googleUser = response.data;
-      const idToken = googleUser.idToken || (await GoogleSignin.getTokens()).idToken;
+      const idToken = googleUser.idToken || (await googleSignin.getTokens()).idToken;
       if (!idToken) {
         throw new Error('Google sign-in did not return an ID token.');
       }
@@ -203,7 +206,7 @@ export const LoginScreen = () => {
     } catch (error: any) {
       const code = String(error?.code || '');
       if (code === statusCodes.SIGN_IN_CANCELLED) return;
-      if (code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+      if (statusCodes && code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
         Alert.alert('Google Play Services required', 'Please update Google Play Services and try again.');
         return;
       }
