@@ -16,12 +16,14 @@ import { getPrimaryItemImage } from '../../../utils/itemMedia';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
-  cutting:  ['confirmed', 'inventoryCheck', 'readyForCutting', 'inCutting'],
+  cutting:  ['readyForCutting', 'inCutting', 'confirmed', 'inventoryCheck'],
   tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc:       ['readyForQc'],
   packing:  ['readyForPackaging'],
 };
+
+const getEffectiveStage = (item: ManufacturingItem) => String(item.workflowStatus || item.currentStage || '').trim();
 
 function StageBadge({ stage }: { stage: string }) {
   const sc = (Colors.stages as any)[stage] || Colors.stages.default;
@@ -87,10 +89,14 @@ export const WorkerDashboard = () => {
       const unique = merged.filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
       // Sort: assigned-to-me first, then by priority
       const priorityOrder = ['urgent', 'high', 'medium', 'low'];
+      const stageOrder = new Map(stagesForRole.map((stage, index) => [stage, index] as const));
       unique.sort((a, b) => {
         const aMe = a.assignedWorkerId === user?.id ? -1 : 0;
         const bMe = b.assignedWorkerId === user?.id ? -1 : 0;
         if (aMe !== bMe) return aMe - bMe;
+        const aStage = stageOrder.get(getEffectiveStage(a)) ?? Number.MAX_SAFE_INTEGER;
+        const bStage = stageOrder.get(getEffectiveStage(b)) ?? Number.MAX_SAFE_INTEGER;
+        if (aStage !== bStage) return aStage - bStage;
         return priorityOrder.indexOf(a.priority) - priorityOrder.indexOf(b.priority);
       });
       setAllItems(unique);
@@ -139,7 +145,7 @@ export const WorkerDashboard = () => {
   };
 
   const visibleItems = useMemo(() => {
-    return stageFilter === 'all' ? filtered : filtered.filter((item) => item.currentStage === stageFilter);
+    return stageFilter === 'all' ? filtered : filtered.filter((item) => getEffectiveStage(item) === stageFilter);
   }, [filtered, stageFilter]);
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
@@ -166,7 +172,7 @@ export const WorkerDashboard = () => {
                 <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
                 <Text style={s.orderId}>{item.orderNumber} · {item.sku} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
               </View>
-              <StageBadge stage={item.currentStage} />
+              <StageBadge stage={getEffectiveStage(item)} />
             </View>
             <Text style={s.customer}>{item.customer}  ·  Due {item.dueDate}</Text>
             {isAssigned && (

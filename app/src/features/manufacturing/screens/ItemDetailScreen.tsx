@@ -164,6 +164,8 @@ const getTouchDistance = (touches: Array<{ pageX: number; pageY: number }>) => {
   return Math.sqrt(dx * dx + dy * dy);
 };
 
+const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.workflowStatus || item?.currentStage || '').trim();
+
 export const ItemDetailScreen = () => {
   const route = useRoute<any>();
   const navigation = useNavigation<any>();
@@ -245,6 +247,7 @@ export const ItemDetailScreen = () => {
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
   const canAct = !!item && hasValidScanFor(item.barcode) && !assignedToAnother;
+  const itemStage = resolveEffectiveStage(item);
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
 
@@ -252,17 +255,17 @@ export const ItemDetailScreen = () => {
     if (!item) return [];
     if (!orderConfirmed) return [];
     if (assignedToAnother) return [];
-    return WORKER_ACTIONS[user?.role || '']?.[item.currentStage] || [];
-  }, [assignedToAnother, item, orderConfirmed, user?.role]);
+    return WORKER_ACTIONS[user?.role || '']?.[itemStage] || [];
+  }, [assignedToAnother, item, itemStage, orderConfirmed, user?.role]);
 
   const canManageAssignment = false;
   const canAssignWorkers = canManageAssignment && !assignedToAnother;
   const canUnassign =
     canManageAssignment &&
-    !!item?.currentStage &&
-    !['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage);
+    !!itemStage &&
+    !['readyForShipping', 'shipped', 'delivered'].includes(itemStage);
   const canReviewInventoryDecision = false;
-  const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[item?.currentStage || ''] || [];
+  const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[itemStage || ''] || [];
   const qcRejectionReason = item?.rejectionReason || item?.qcDecision?.rejectionReason || '';
   const availableWorkers = workers.filter(w => {
     const roleMatch = workerFilter === 'all' ? true : w.role === workerFilter;
@@ -526,8 +529,8 @@ export const ItemDetailScreen = () => {
               <Text style={s.prodName}>{item.productName}</Text>
               <Text style={s.skuSize}>{item.sku} · Size {item.size} · Qty {item.quantity}</Text>
             </View>
-            <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[item.currentStage]?.bg || Colors.bg2 }]}> 
-              <Text style={[s.stageText, { color: (Colors.stages as any)[item.currentStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[item.currentStage] || item.currentStage}</Text>
+            <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}> 
+              <Text style={[s.stageText, { color: (Colors.stages as any)[itemStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[itemStage as any] || itemStage}</Text>
             </View>
           </View>
 
