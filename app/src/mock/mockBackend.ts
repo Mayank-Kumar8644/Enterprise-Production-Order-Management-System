@@ -2,7 +2,7 @@ import { AxiosError, type AxiosAdapter, type AxiosRequestConfig, type AxiosRespo
 import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch, ManufacturingItem, Order, ProductFabricRule, User, Worker } from '../types';
 import { seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
 import { getDataMode, type DataMode } from '../store/useDataModeStore';
-import { supabaseClient } from '../lib/supabase';
+import { supabaseClient, supabaseWriteClient } from '../lib/supabase';
 
 export type MockDatabase = {
   users: User[];
@@ -34,6 +34,7 @@ const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SU
 const SHOPIFY_PREVIEW_URL = cleanEnv(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '');
 const SUPABASE_URL = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
 const SUPABASE_ANON_KEY = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '');
+const SUPABASE_SERVICE_ROLE_KEY = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_SERVICE_ROLE_KEY || '');
 const APP_DIRECT_SHOPIFY_SYNC = true;
 const SHOPIFY_INCLUDE_CUSTOMER_DETAILS = String(process.env.EXPO_PUBLIC_SHOPIFY_INCLUDE_CUSTOMER_DETAILS || '').trim() === '1';
 const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
@@ -175,7 +176,7 @@ const fetchShopifyPreviewPayload = async (options?: { search?: string }) => {
   }
 };
 
-const isSupabaseConfigured = () => !!supabaseClient;
+const isSupabaseConfigured = () => !!(supabaseWriteClient || supabaseClient);
 
 const getMemoryDbForMode = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDb : memoryDb);
 
@@ -210,10 +211,11 @@ const setMemoryDbForMode = (mode: DataMode, db: MockDatabase | null) => {
 };
 
 const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
-  if (!supabaseClient) return null;
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client) return null;
   const stateId = getSupabaseStateIdForMode(mode);
 
-  const { data, error } = await supabaseClient
+  const { data, error } = await client
     .from(SUPABASE_STATE_TABLE)
     .select('payload')
     .eq('id', stateId)
@@ -227,10 +229,11 @@ const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
 };
 
 const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
-  if (!supabaseClient) return;
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client) return;
   const stateId = getSupabaseStateIdForMode(mode);
 
-  const { error } = await supabaseClient.from(SUPABASE_STATE_TABLE).upsert({
+  const { error } = await client.from(SUPABASE_STATE_TABLE).upsert({
     id: stateId,
     payload: db,
     updated_at: new Date().toISOString(),
