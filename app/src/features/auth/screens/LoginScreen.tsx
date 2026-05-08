@@ -5,7 +5,7 @@ import {
   ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { apiClient } from '../../../api/client';
+import { supabaseClient } from '../../../lib/supabase';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
@@ -17,6 +17,7 @@ const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
 const googleSigninNativeAvailable = Boolean((NativeModules as any).RNGoogleSignin);
 const googleSignInEnabled = Boolean(googleWebClientId) && googleSigninNativeAvailable;
+const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
 const isTransientSignInDataError = (message: string) => /timeout|network|network request failed|failed to fetch|connect/i.test(message);
 const readableSignInError = (error: any, fallback: string) => {
   const status = error?.response?.status ? ` (${error.response.status})` : '';
@@ -41,6 +42,70 @@ const resetGoogleAuthSession = async () => {
   } catch {
     // ignore if no Firebase session
   }
+};
+
+type TeamUserRow = {
+  id: number;
+  name: string;
+  role: string;
+  phone?: string | null;
+  email?: string | null;
+  employee_id?: string | null;
+  is_active?: boolean | null;
+};
+
+const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
+
+const mapTeamUser = (row: TeamUserRow) => ({
+  id: Number(row.id),
+  name: String(row.name || '').trim(),
+  role: String(row.role || '').trim(),
+  phone: String(row.phone || '').trim(),
+  email: String(row.email || '').trim() || undefined,
+  employeeId: String(row.employee_id || '').trim() || undefined,
+  isActive: row.is_active !== false,
+});
+
+const toLoginUser = (teamUser: ReturnType<typeof mapTeamUser>) => ({
+  id: teamUser.id,
+  name: teamUser.name,
+  role: teamUser.role as any,
+  phone: teamUser.phone,
+  email: teamUser.email,
+  employeeId: teamUser.employeeId,
+});
+
+const loadTeamUserByPhone = async (phone: string) => {
+  if (!supabaseClient) return null;
+  const clean = normalizePhoneLast10(phone);
+  if (!clean) return null;
+
+  const { data, error } = await supabaseClient
+    .from('indubindu_team_users')
+    .select('id, name, role, phone, email, employee_id, is_active')
+    .eq('phone', clean)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+  return mapTeamUser(data as TeamUserRow);
+};
+
+const loadTeamUserByEmail = async (email: string) => {
+  if (!supabaseClient) return null;
+  const clean = normalizeEmail(email);
+  if (!clean) return null;
+
+  const { data, error } = await supabaseClient
+    .from('indubindu_team_users')
+    .select('id, name, role, phone, email, employee_id, is_active')
+    .eq('email', clean)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!data) return null;
+  return mapTeamUser(data as TeamUserRow);
 };
 
 export const LoginScreen = () => {
@@ -106,13 +171,12 @@ export const LoginScreen = () => {
     setLoadingMessage('Validating phone number...');
     try {
       const normalizedPhone = normalizePhone(phoneNumber);
-      try {
-        await apiClient.post('/auth/precheck-phone', { phone: normalizedPhone });
-      } catch (precheckError: any) {
-        const precheckMessage = String(precheckError?.response?.data?.message || precheckError?.message || '').trim();
-        if (!isTransientSignInDataError(precheckMessage)) {
-          throw precheckError;
-        }
+      const teamUser = await loadTeamUserByPhone(normalizedPhone);
+      if (!teamUser) {
+        throw new Error('Phone number is not registered in the production team list.');
+      }
+      if (!APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
+        throw new Error('This account is not allowed in the mobile app.');
       }
 
       setLoadingMessage('Sending verification code...');
@@ -148,8 +212,16 @@ export const LoginScreen = () => {
     try {
       if (confirmation) {
         await (confirmation as FirebaseAuthTypes.ConfirmationResult).confirm(otp);
-        const res = await apiClient.post('/auth/firebase-login', { phone: normalizePhone(phoneNumber) });
-        login(res.data.user, res.data.token);
+        const teamUser = await loadTeamUserByPhone(normalizePhone(phoneNumber));
+        if (!teamUser) {
+          throw new Error('Phone number is not registered in the production team list.');
+        }
+        if (!teamUser.isActive || !APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
+          throw new Error('This account is not allowed in the mobile app.');
+        }
+        const firebaseUser = auth().currentUser;
+        const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
+        login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
       } else {
         throw new Error('OTP session expired. Please request a new code.');
       }
@@ -167,7 +239,7 @@ export const LoginScreen = () => {
       return;
     }
 
-  setLoading(true);
+    setLoading(true);
   setLoadingMessage('Signing in with Google...');
   let statusCodes: any = {};
   try {
@@ -194,16 +266,16 @@ export const LoginScreen = () => {
       }
 
       await auth().signInWithCredential(auth.GoogleAuthProvider.credential(idToken));
-
-      const loginResponse = await apiClient.post('/auth/google-login', {
-        email: googleUser.user.email,
-        name: googleUser.user.name || googleUser.user.givenName || googleUser.user.familyName || googleUser.user.email,
-        phone: '',
-        photo: googleUser.user.photo,
-        googleId: googleUser.user.id,
-      });
-
-      login(loginResponse.data.user, loginResponse.data.token);
+      const teamUser = await loadTeamUserByEmail(googleUser.user.email);
+      if (!teamUser) {
+        throw new Error('Google account is not registered in the production team list.');
+      }
+      if (!teamUser.isActive || !APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
+        throw new Error('This account is not allowed in the mobile app.');
+      }
+      const firebaseUser = auth().currentUser;
+      const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
+      login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
     } catch (error: any) {
       const code = String(error?.code || '');
       if (code === statusCodes.SIGN_IN_CANCELLED) return;
