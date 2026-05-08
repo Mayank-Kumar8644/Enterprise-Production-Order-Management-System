@@ -348,7 +348,7 @@ const normalizeItems = (raw: any[]): OrderItem[] => {
     productImage: String(entry?.productImage || '').trim() || undefined,
     variantId: String(entry?.variantId || '').trim() || undefined,
     barcode: String(entry?.barcode || `${entry?.orderId || 'ORDER'}-${entry?.id || index + 1}`),
-    workflowStatus: normalizeStage(entry?.workflowStatus || entry?.currentStage),
+    workflowStatus: normalizeStage(entry?.currentStage || entry?.workflowStatus),
     assignedCuttingMaster: entry?.assignedCuttingMaster ? Number(entry.assignedCuttingMaster) : undefined,
     assignedTailor: entry?.assignedTailor ? Number(entry.assignedTailor) : undefined,
     assignedWorkerId: shouldKeepAssignmentForStage(entry?.currentStage || entry?.workflowStatus) && entry?.assignedWorkerId

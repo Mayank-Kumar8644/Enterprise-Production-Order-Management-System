@@ -1557,6 +1557,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
 const mapDbItem = (item: any, fallbackOrderId = '') => {
   const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
+  const resolvedStage = normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation';
   return {
     id: String(item.id || ''),
     orderId: String(item.order_id || fallbackOrderId),
@@ -1566,8 +1567,8 @@ const mapDbItem = (item: any, fallbackOrderId = '') => {
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),
-    currentStage: normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || 'pendingConfirmation',
-    workflowStatus: normalizeText(item.workflow_status) || normalizeText(raw.workflowStatus) || 'pendingConfirmation',
+    currentStage: resolvedStage,
+    workflowStatus: resolvedStage,
     inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : raw.inventoryUsed,
     inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used ?? raw.inventoryQuantityUsed ?? 0)),
     inventoryStatus: normalizeText(item.inventory_status) as any || raw.inventoryStatus || undefined,
