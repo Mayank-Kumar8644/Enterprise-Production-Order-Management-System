@@ -23,7 +23,7 @@ const ROLE_STAGES: Record<string, string[]> = {
   packing:  ['readyForPackaging'],
 };
 
-const getEffectiveStage = (item: ManufacturingItem) => String(item.workflowStatus || item.currentStage || '').trim();
+const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage || item.workflowStatus || '').trim();
 
 function StageBadge({ stage }: { stage: string }) {
   const sc = (Colors.stages as any)[stage] || Colors.stages.default;
@@ -81,6 +81,7 @@ export const WorkerDashboard = () => {
 
   const fetchQueue = useCallback(async () => {
     try {
+      await refreshActiveDatabase().catch(() => undefined);
       const results = await Promise.all(
         stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
       );
@@ -111,7 +112,7 @@ export const WorkerDashboard = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [user]);
+  }, [user, stagesForRole]);
 
   useEffect(() => { fetchQueue(); }, []);
 

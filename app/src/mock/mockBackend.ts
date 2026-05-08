@@ -335,7 +335,7 @@ const buildCanonicalBarcode = (orderId: string, itemId: string) => {
 };
 
 const getEffectiveStage = (item: Pick<ManufacturingItem, 'currentStage' | 'workflowStatus'>) => {
-  return String(item.workflowStatus || item.currentStage || '').trim();
+  return String(item.currentStage || item.workflowStatus || '').trim();
 };
 
 const hasSettledInventoryDecision = (item: ManufacturingItem) => {

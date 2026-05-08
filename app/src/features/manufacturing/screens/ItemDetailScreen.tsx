@@ -164,7 +164,7 @@ const getTouchDistance = (touches: Array<{ pageX: number; pageY: number }>) => {
   return Math.sqrt(dx * dx + dy * dy);
 };
 
-const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.workflowStatus || item?.currentStage || '').trim();
+const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.currentStage || item?.workflowStatus || '').trim();
 
 export const ItemDetailScreen = () => {
   const route = useRoute<any>();
@@ -199,6 +199,7 @@ export const ItemDetailScreen = () => {
     }
 
     try {
+      await refreshActiveDatabase().catch(() => undefined);
       const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] }));
       let nextItem: ManufacturingItem | null = null;
 

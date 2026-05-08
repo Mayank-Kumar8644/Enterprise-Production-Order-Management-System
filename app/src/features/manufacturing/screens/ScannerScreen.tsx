@@ -6,6 +6,7 @@ import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Radius, Typography } from '../../../theme';
 import { useScanStore } from '../../../store/useScanStore';
 import { apiClient } from '../../../api/client';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
 
 export const ScannerScreen = () => {
   const [permission, requestPermission] = useCameraPermissions();
@@ -90,6 +91,7 @@ export const ScannerScreen = () => {
 
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
     setScanned(true);
+    await refreshActiveDatabase().catch(() => undefined);
     const raw = String(data || '').trim();
     const extractedTokens = extractScanTokens(raw);
     const compact = raw.replace(/\s+/g, '');
