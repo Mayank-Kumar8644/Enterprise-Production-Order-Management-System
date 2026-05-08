@@ -16,7 +16,7 @@ import { getPrimaryItemImage } from '../../../utils/itemMedia';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
-  cutting:  ['readyForCutting', 'inCutting'],
+  cutting:  ['confirmed', 'inventoryCheck', 'readyForCutting', 'inCutting'],
   tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc:       ['readyForQc'],
