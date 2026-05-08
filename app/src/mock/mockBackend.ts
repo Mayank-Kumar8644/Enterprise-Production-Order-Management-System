@@ -225,17 +225,19 @@ const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
     throw error;
   }
 
-  return (data?.payload as MockDatabase | undefined) || null;
+  const payload = (data?.payload as MockDatabase | undefined) || null;
+  return payload ? normalizeDb(payload) : null;
 };
 
 const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
   const client = supabaseWriteClient || supabaseClient;
   if (!client) return;
   const stateId = getSupabaseStateIdForMode(mode);
+  const canonicalDb = normalizeDb(db);
 
   const { error } = await client.from(SUPABASE_STATE_TABLE).upsert({
     id: stateId,
-    payload: db,
+    payload: canonicalDb,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'id' });
 
@@ -249,7 +251,14 @@ const normalizeDb = (db: MockDatabase): MockDatabase => ({
   inventory: db.inventory || [],
   fabricInventory: db.fabricInventory || clone(seedFabricInventory),
   productFabricRules: Array.isArray(db.productFabricRules) ? db.productFabricRules : [],
-  items: db.items || [],
+  items: (db.items || []).map((item) => {
+    const resolvedStage = String(item.currentStage || item.workflowStatus || '').trim();
+    return {
+      ...item,
+      currentStage: resolvedStage || item.currentStage,
+      workflowStatus: resolvedStage || item.workflowStatus,
+    };
+  }),
   orders: db.orders || [],
   notifications: db.notifications || [],
   otps: db.otps || {},
@@ -1226,11 +1235,14 @@ const preserveInternalShopifyState = (incoming: MockDatabase, existing: MockData
     else existingItemsByPieceKey.delete(pieceKey);
     if (!previous) return item;
 
+    const resolvedStage = String(previous.currentStage || previous.workflowStatus || item.currentStage || item.workflowStatus || '').trim();
+
     return {
       ...item,
       customerNote: item.customerNote || previous.customerNote,
       adminNote: previous.adminNote || item.adminNote || previous.sharedInstructions || item.sharedInstructions,
-      currentStage: previous.currentStage || item.currentStage,
+      currentStage: resolvedStage || previous.currentStage || item.currentStage,
+      workflowStatus: resolvedStage || previous.workflowStatus || item.workflowStatus || previous.currentStage || item.currentStage,
       handworkRequired: previous.handworkRequired ?? item.handworkRequired,
       inventoryAvailable: previous.inventoryAvailable ?? item.inventoryAvailable,
       inventoryReviewed: previous.inventoryReviewed ?? item.inventoryReviewed,
