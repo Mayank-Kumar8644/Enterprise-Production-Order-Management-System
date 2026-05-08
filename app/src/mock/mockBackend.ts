@@ -334,6 +334,17 @@ const buildCanonicalBarcode = (orderId: string, itemId: string) => {
   return `${orderToken}-${itemToken}`;
 };
 
+const getEffectiveStage = (item: Pick<ManufacturingItem, 'currentStage' | 'workflowStatus'>) => {
+  return String(item.workflowStatus || item.currentStage || '').trim();
+};
+
+const hasSettledInventoryDecision = (item: ManufacturingItem) => {
+  if (item.inventoryReviewed === true) return true;
+  if (item.inventoryQuantityUsed !== undefined) return true;
+  if (item.inventorySource !== undefined) return true;
+  return ['readyForCutting', 'inCutting'].includes(getEffectiveStage(item));
+};
+
 const parseOrderItemLookup = (value: string) => {
   const compact = normalizeUpperToken(value).replace(/\s+/g, '');
   const match = compact.match(/^([A-Z0-9#-]+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
@@ -389,6 +400,7 @@ const enforceCanonicalBarcodeFormat = (db: MockDatabase): MockDatabase => {
       barcode: canonicalBarcode || currentBarcode,
       assignedWorkerId: shouldKeepAssignmentForStage(nextStage) ? item.assignedWorkerId : undefined,
       assignedWorkerName: shouldKeepAssignmentForStage(nextStage) ? item.assignedWorkerName : undefined,
+      inventoryReviewed: item.inventoryReviewed ?? hasSettledInventoryDecision(item),
     };
 
     if (legacySet.size > 0) {
@@ -1399,6 +1411,7 @@ const normalizeItem = (db: MockDatabase, item: ManufacturingItem): Manufacturing
   const order = getOrderForItem(db, item);
   return {
     ...item,
+    inventoryReviewed: item.inventoryReviewed ?? hasSettledInventoryDecision(item),
     productImages: item.productImages || (item.productImage ? [item.productImage] : []),
     measurementImage: item.measurementImage,
     orderStatus: order?.status,
@@ -1693,10 +1706,11 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
   const currentStage = String(item.currentStage || '').trim();
   const needsInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(currentStage);
-  if (item.inventoryReviewed !== true && needsInventoryDecision) {
+  const inventoryDecisionSettled = hasSettledInventoryDecision(item);
+  if (!inventoryDecisionSettled && needsInventoryDecision) {
     throw createError(config, 409, 'Decide inventory first before stage or assignment updates.');
   }
-  if (item.inventoryReviewed !== true && !needsInventoryDecision) {
+  if (!inventoryDecisionSettled && !needsInventoryDecision) {
     item.inventoryReviewed = true;
     item.inventoryAvailable = item.inventoryAvailable ?? false;
     item.inventoryQuantityUsed = item.inventoryQuantityUsed ?? 0;
@@ -1958,8 +1972,9 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
   const currentStage = String(item.currentStage || '').trim();
   const needsInventoryDecision = INVENTORY_DECISION_REQUIRED_STAGES.has(currentStage);
-  if (item.inventoryReviewed !== true && needsInventoryDecision) throw createError(config, 409, 'Decide inventory first before assignment.');
-  if (item.inventoryReviewed !== true && !needsInventoryDecision) {
+  const inventoryDecisionSettled = hasSettledInventoryDecision(item);
+  if (!inventoryDecisionSettled && needsInventoryDecision) throw createError(config, 409, 'Decide inventory first before assignment.');
+  if (!inventoryDecisionSettled && !needsInventoryDecision) {
     item.inventoryReviewed = true;
     item.inventoryAvailable = item.inventoryAvailable ?? false;
     item.inventoryQuantityUsed = item.inventoryQuantityUsed ?? 0;
@@ -2131,7 +2146,7 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     const orderId = url.searchParams.get('orderId');
     const barcode = url.searchParams.get('barcode');
     let result = db.items;
-    if (stage) result = result.filter(item => item.currentStage === stage);
+    if (stage) result = result.filter(item => getEffectiveStage(item) === stage);
     if (assignedTo) result = result.filter(item => String(item.assignedWorkerId) === assignedTo);
     if (orderId) {
       const order = getOrderByLookup(db, orderId);
