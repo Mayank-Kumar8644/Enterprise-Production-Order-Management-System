@@ -149,20 +149,6 @@ export const LoginScreen = () => {
     }
   }, []);
 
-  useEffect(() => {
-    const GoogleSignin = loadGoogleSignin();
-    if (!GoogleSignin) return;
-
-    try {
-      GoogleSignin.configure({
-        webClientId: googleWebClientId,
-        scopes: ['email', 'profile'],
-      });
-    } catch (error) {
-      console.log('Google Sign-In could not be configured.', error);
-    }
-  }, []);
-
   const focusOtpInput = () => {
     otpInputRef.current?.focus();
   };
@@ -276,6 +262,10 @@ export const LoginScreen = () => {
     setLoading(true);
     setLoadingMessage('Signing in with Google...');
     try {
+      GoogleSignin.configure({
+        webClientId: googleWebClientId,
+        scopes: ['email', 'profile'],
+      });
       await resetGoogleAuthSession();
 
       if (Platform.OS === 'android') {
