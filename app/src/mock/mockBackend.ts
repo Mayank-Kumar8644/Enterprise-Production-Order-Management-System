@@ -610,6 +610,21 @@ const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => 
   if (cachePromise) return cachePromise;
 
   const nextLoadPromise = (async () => {
+    if (mode === 'shopify') {
+      try {
+        const preview = await fetchShopifyPreviewPayload();
+        if (preview?.ok) {
+          const factoryDb = await loadDb('factory').catch(() => null);
+          const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
+          setMemoryDbForMode(mode, previewDb);
+          await persistRemoteDb(mode, previewDb);
+          return previewDb;
+        }
+      } catch {
+        // Fall back to the cached shopify snapshot below.
+      }
+    }
+
     if (isSupabaseConfigured()) {
       try {
         const remote = await loadRemoteDb(mode);
@@ -656,6 +671,16 @@ const hydrateDbFromRemote = async (mode: DataMode): Promise<MockDatabase | null>
   if (!isSupabaseConfigured()) return null;
 
   try {
+    if (mode === 'shopify') {
+      const preview = await fetchShopifyPreviewPayload();
+      if (preview?.ok) {
+        const factoryDb = await loadDb('factory').catch(() => null);
+        const previewDb = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(buildShopifySnapshotDb(preview, factoryDb)));
+        setMemoryDbForMode(mode, previewDb);
+        return previewDb;
+      }
+    }
+
     const remote = await loadRemoteDb(mode);
     if (!remote) return null;
 
