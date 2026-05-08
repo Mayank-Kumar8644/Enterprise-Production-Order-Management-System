@@ -341,6 +341,11 @@ const getEffectiveStage = (item: Pick<ManufacturingItem, 'currentStage' | 'workf
   return String(item.currentStage || item.workflowStatus || '').trim();
 };
 
+const setItemStage = (item: ManufacturingItem, nextStage: ManufacturingItem['currentStage']) => {
+  item.currentStage = nextStage;
+  item.workflowStatus = nextStage;
+};
+
 const hasSettledInventoryDecision = (item: ManufacturingItem) => {
   if (item.inventoryReviewed === true) return true;
   if (item.inventoryQuantityUsed !== undefined) return true;
@@ -1665,9 +1670,9 @@ const applyOrderConfirm = (db: MockDatabase, orderId: string) => {
   order.status = 'confirmed';
   db.items.filter(item => item.orderId === order.id).forEach(item => {
     if (item.inventoryReviewed) {
-      item.currentStage = item.inventoryAvailable ? 'readyForQc' : 'readyForCutting';
+      setItemStage(item, item.inventoryAvailable ? 'readyForQc' : 'readyForCutting');
     } else {
-      item.currentStage = 'confirmed';
+      setItemStage(item, 'confirmed');
     }
   });
   syncOrderStatusFromItems(db, order.id);
@@ -1692,12 +1697,12 @@ const applyOrderShipLabel = (db: MockDatabase, orderLookup: string, body: Record
 
     if (item.currentStage === 'readyForPackaging' || item.currentStage === 'inPackaging') {
       item.stageTimeline.push({ stage: 'readyForShipping', completedAt: now, workerId: body.workerId, workerName: body.workerName });
-      item.currentStage = 'readyForShipping';
+      setItemStage(item, 'readyForShipping');
     }
 
     if (item.currentStage === 'readyForShipping') {
       item.stageTimeline.push({ stage: 'shipped', completedAt: now, workerId: body.workerId, workerName: body.workerName });
-      item.currentStage = 'shipped';
+      setItemStage(item, 'shipped');
     }
   });
 
@@ -1719,7 +1724,7 @@ const applyOrderDeliver = (db: MockDatabase, orderLookup: string, body: Record<s
     .forEach(item => {
       if (item.currentStage === 'delivered') return;
       item.stageTimeline.push({ stage: 'delivered', completedAt: now, workerId: body.workerId, workerName: body.workerName });
-      item.currentStage = 'delivered';
+      setItemStage(item, 'delivered');
     });
 
   syncOrderStatusFromItems(db, order.id);
@@ -1821,7 +1826,7 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     }
   }
 
-  item.currentStage = nextStage as ManufacturingItem['currentStage'];
+  setItemStage(item, nextStage as ManufacturingItem['currentStage']);
   const nextRoles = getAssignableRolesForStage(nextStage);
   const handoffAcrossRoles =
     previousRoles.length > 0
@@ -1856,7 +1861,7 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     inspectorId: body.inspectorId || undefined,
   };
   item.rejectionReason = approved ? undefined : trimmedReason;
-  item.currentStage = approved ? 'readyForPackaging' : 'readyForRework';
+  setItemStage(item, approved ? 'readyForPackaging' : 'readyForRework');
   item.assignedWorkerId = undefined;
   item.assignedWorkerName = undefined;
   item.stageTimeline.push({
@@ -1905,7 +1910,7 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
   if (!useInventory) {
     item.inventoryQuantityUsed = 0;
     if (order?.status !== 'pendingConfirmation') {
-      item.currentStage = 'readyForCutting';
+      setItemStage(item, 'readyForCutting');
     }
   } else {
     const preferredInventory = body.inventoryId
@@ -1939,7 +1944,7 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
     item.inventorySource = invItem.source || 'readyStock';
 
     if (order?.status !== 'pendingConfirmation') {
-      item.currentStage = 'readyForQc';
+      setItemStage(item, 'readyForQc');
     }
 
     const remainingQuantity = totalQuantity - usedQuantity;
@@ -1974,6 +1979,7 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
         qcDecision: undefined,
         rejectionReason: undefined,
         currentStage: 'readyForCutting',
+        workflowStatus: 'readyForCutting',
         stageTimeline: [
           ...original.stageTimeline,
           {
@@ -2298,7 +2304,7 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     if (!order) throw createError(config, 404, 'Order not found');
     order.status = 'cancelled';
     db.items.filter(entry => entry.orderId === order.id).forEach(entry => {
-      entry.currentStage = 'cancelled';
+      setItemStage(entry, 'cancelled');
       entry.assignedWorkerId = undefined;
       entry.assignedWorkerName = undefined;
     });

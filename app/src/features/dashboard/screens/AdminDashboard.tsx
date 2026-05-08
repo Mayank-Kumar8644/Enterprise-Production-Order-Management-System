@@ -203,7 +203,6 @@ export const AdminDashboard = () => {
     }
   }, []);
 
-  useEffect(() => { fetchData(); }, [fetchData]);
   useFocusEffect(
     useCallback(() => {
       void fetchData();

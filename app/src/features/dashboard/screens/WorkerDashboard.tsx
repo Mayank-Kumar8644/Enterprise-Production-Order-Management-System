@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, ActivityIndicator, ScrollView,
   Image, StyleSheet, RefreshControl, TextInput, Platform
@@ -73,6 +73,7 @@ export const WorkerDashboard = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'readyForRework' | 'inRework'>('all');
   const [activeTab, setActiveTab] = useState<'queue' | 'insights'>('queue');
+  const backgroundSyncQueuedRef = useRef(false);
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
   const stageFilterOptions = user?.role === 'tailor'
@@ -81,7 +82,6 @@ export const WorkerDashboard = () => {
 
   const fetchQueue = useCallback(async () => {
     try {
-      await refreshActiveDatabase().catch(() => undefined);
       const results = await Promise.all(
         stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
       );
@@ -106,6 +106,16 @@ export const WorkerDashboard = () => {
       const workerRow = (workerRes.data || []).find((entry) => entry.id === user?.id) || null;
       setMyEarnings(Number(workerRow?.earningsToday || 0));
       setMyProfile(workerRow);
+
+      if (!backgroundSyncQueuedRef.current) {
+        backgroundSyncQueuedRef.current = true;
+        void refreshActiveDatabase()
+          .then(() => fetchQueue())
+          .catch(() => undefined)
+          .finally(() => {
+            backgroundSyncQueuedRef.current = false;
+          });
+      }
     } catch (e) {
       console.log('Queue fetch error', e);
     } finally {
@@ -113,8 +123,6 @@ export const WorkerDashboard = () => {
       setRefreshing(false);
     }
   }, [user, stagesForRole]);
-
-  useEffect(() => { fetchQueue(); }, []);
 
   useEffect(() => {
     setStageFilter('all');
@@ -129,8 +137,10 @@ export const WorkerDashboard = () => {
 
   const onRefresh = async () => {
     setRefreshing(true);
+    backgroundSyncQueuedRef.current = true;
     await refreshActiveDatabase().catch(() => undefined);
     await fetchQueue();
+    backgroundSyncQueuedRef.current = false;
   };
 
   const handleSearch = (text: string) => {

@@ -199,25 +199,33 @@ export const ItemDetailScreen = () => {
     }
 
     try {
-      await refreshActiveDatabase().catch(() => undefined);
-      const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] }));
-      let nextItem: ManufacturingItem | null = null;
+      const loadItem = async () => {
+        const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] }));
+        let nextItem: ManufacturingItem | null = null;
+
+        try {
+          const itemRes = await apiClient.get<ManufacturingItem>(`/items/${itemId}`);
+          nextItem = itemRes.data;
+        } catch {
+          const itemsRes = await apiClient.get<ManufacturingItem[]>('/items').catch(() => ({ data: [] as ManufacturingItem[] }));
+          nextItem = resolveItemFromList(itemsRes.data || [], itemId);
+        }
+
+        if (!nextItem) {
+          throw new Error('Item not found');
+        }
+
+        setItem(nextItem);
+        setWorkers(workerRes.data || []);
+        void prefetchItemMedia(nextItem);
+      };
 
       try {
-        const itemRes = await apiClient.get<ManufacturingItem>(`/items/${itemId}`);
-        nextItem = itemRes.data;
+        await loadItem();
       } catch {
-        const itemsRes = await apiClient.get<ManufacturingItem[]>('/items').catch(() => ({ data: [] as ManufacturingItem[] }));
-        nextItem = resolveItemFromList(itemsRes.data || [], itemId);
+        await refreshActiveDatabase().catch(() => undefined);
+        await loadItem();
       }
-
-      if (!nextItem) {
-        throw new Error('Item not found');
-      }
-
-      setItem(nextItem);
-      setWorkers(workerRes.data || []);
-      void prefetchItemMedia(nextItem);
 
       setInventory([]);
     } catch {
@@ -240,7 +248,6 @@ export const ItemDetailScreen = () => {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await refreshActiveDatabase().catch(() => undefined);
     await fetchData();
   };
 

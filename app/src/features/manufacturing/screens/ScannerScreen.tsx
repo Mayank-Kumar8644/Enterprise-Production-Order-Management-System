@@ -91,71 +91,80 @@ export const ScannerScreen = () => {
 
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
     setScanned(true);
-    await refreshActiveDatabase().catch(() => undefined);
     const raw = String(data || '').trim();
     const extractedTokens = extractScanTokens(raw);
     const compact = raw.replace(/\s+/g, '');
     const upper = compact.toUpperCase();
-    const parsedPair = extractedTokens
-      .map((token) => parseOrderItemScan(token))
-      .find((value) => !!value) || null;
+    const runLookup = async () => {
+      const parsedPair = extractedTokens
+        .map((token) => parseOrderItemScan(token))
+        .find((value) => !!value) || null;
 
-    if (!compact && extractedTokens.length === 0) {
-      setScanned(false);
-      return;
-    }
+      if (!compact && extractedTokens.length === 0) {
+        return true;
+      }
 
-    const itemCandidates = Array.from(new Set([
-      ...extractedTokens,
-      parsedPair?.itemId,
-      parsedPair?.canonicalBarcode,
-    ].filter(Boolean) as string[]));
-    const orderCandidates = new Set<string>();
-    extractedTokens.forEach((token) => {
-      const orderToken = toOrderId(token);
-      if (orderToken) orderCandidates.add(orderToken);
-    });
-    const directOrder = toOrderId(upper);
-    if (directOrder) orderCandidates.add(directOrder);
-    if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
+      const itemCandidates = Array.from(new Set([
+        ...extractedTokens,
+        parsedPair?.itemId,
+        parsedPair?.canonicalBarcode,
+      ].filter(Boolean) as string[]));
+      const orderCandidates = new Set<string>();
+      extractedTokens.forEach((token) => {
+        const orderToken = toOrderId(token);
+        if (orderToken) orderCandidates.add(orderToken);
+      });
+      const directOrder = toOrderId(upper);
+      if (directOrder) orderCandidates.add(directOrder);
+      if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
 
-    for (const candidate of itemCandidates) {
-      try {
-        const response = await apiClient.get(`/items/${encodeURIComponent(candidate)}`);
-        const resolvedItem = response.data;
-        const resolvedBarcode = String(resolvedItem?.barcode || candidate).trim();
-        if (resolvedItem?.id) {
-          markScan(resolvedBarcode, 'scanner');
-          navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
-          return;
+      for (const candidate of itemCandidates) {
+        try {
+          const response = await apiClient.get(`/items/${encodeURIComponent(candidate)}`);
+          const resolvedItem = response.data;
+          const resolvedBarcode = String(resolvedItem?.barcode || candidate).trim();
+          if (resolvedItem?.id) {
+            markScan(resolvedBarcode, 'scanner');
+            navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
+            return true;
+          }
+        } catch {
+          // continue to fallback checks
         }
-      } catch {
-        // continue to fallback checks
-      }
 
-      try {
-        const response = await apiClient.get('/items', { params: { barcode: candidate } });
-        const firstMatch = Array.isArray(response.data) ? response.data[0] : undefined;
-        if (firstMatch?.id) {
-          markScan(String(firstMatch.barcode || parsedPair?.canonicalBarcode || candidate), 'scanner');
-          navigation.replace('ItemDetailScreen', { itemId: firstMatch.id });
-          return;
+        try {
+          const response = await apiClient.get('/items', { params: { barcode: candidate } });
+          const firstMatch = Array.isArray(response.data) ? response.data[0] : undefined;
+          if (firstMatch?.id) {
+            markScan(String(firstMatch.barcode || parsedPair?.canonicalBarcode || candidate), 'scanner');
+            navigation.replace('ItemDetailScreen', { itemId: firstMatch.id });
+            return true;
+          }
+        } catch {
+          // continue to fallback checks
         }
-      } catch {
-        // continue to fallback checks
       }
-    }
 
-    for (const orderId of orderCandidates) {
-      try {
-        await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
-        markScan(orderId, 'scanner');
-        navigation.replace('OrderDetailScreen', { orderId });
-        return;
-      } catch {
-        // continue until exhausted
+      for (const orderId of orderCandidates) {
+        try {
+          await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
+          markScan(orderId, 'scanner');
+          navigation.replace('OrderDetailScreen', { orderId });
+          return true;
+        } catch {
+          // continue until exhausted
+        }
       }
-    }
+
+      return false;
+    };
+
+    const found = await runLookup();
+    if (found) return;
+
+    await refreshActiveDatabase().catch(() => undefined);
+    const refreshedFound = await runLookup();
+    if (refreshedFound) return;
 
     Alert.alert('Not found', 'No matching item or order was found for this code.');
     setScanned(false);
