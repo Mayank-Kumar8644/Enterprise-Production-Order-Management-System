@@ -70,6 +70,7 @@ type TeamUserRow = {
 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
+const normalizePhoneDigits = (value: unknown) => String(value || '').replace(/\D/g, '');
 
 const mapTeamUser = (row: TeamUserRow) => ({
   id: Number(row.id),
@@ -81,6 +82,23 @@ const mapTeamUser = (row: TeamUserRow) => ({
   isActive: row.is_active !== false,
 });
 
+const loadTeamUsers = async () => {
+  if (!supabaseClient) return null;
+  const { data, error } = await supabaseClient
+    .from('indubindu_team_users')
+    .select('id, name, role, phone, email, employee_id, is_active');
+
+  if (error) throw error;
+  return (data || []).map((row: TeamUserRow) => mapTeamUser(row));
+};
+
+const matchesPhone = (rowPhone: string, phone: string) => {
+  const rowDigits = normalizePhoneDigits(rowPhone).slice(-10);
+  const targetDigits = normalizePhoneDigits(phone).slice(-10);
+  if (!rowDigits || !targetDigits) return false;
+  return rowDigits === targetDigits;
+};
+
 const toLoginUser = (teamUser: ReturnType<typeof mapTeamUser>) => ({
   id: teamUser.id,
   name: teamUser.name,
@@ -91,35 +109,21 @@ const toLoginUser = (teamUser: ReturnType<typeof mapTeamUser>) => ({
 });
 
 const loadTeamUserByPhone = async (phone: string) => {
-  if (!supabaseClient) return null;
   const clean = normalizePhoneLast10(phone);
   if (!clean) return null;
 
-  const { data, error } = await supabaseClient
-    .from('indubindu_team_users')
-    .select('id, name, role, phone, email, employee_id, is_active')
-    .eq('phone', clean)
-    .maybeSingle();
-
-  if (error) throw error;
-  if (!data) return null;
-  return mapTeamUser(data as TeamUserRow);
+  const users = await loadTeamUsers();
+  if (!users) return null;
+  return users.find((user) => matchesPhone(user.phone, clean)) || null;
 };
 
 const loadTeamUserByEmail = async (email: string) => {
-  if (!supabaseClient) return null;
   const clean = normalizeEmail(email);
   if (!clean) return null;
 
-  const { data, error } = await supabaseClient
-    .from('indubindu_team_users')
-    .select('id, name, role, phone, email, employee_id, is_active')
-    .eq('email', clean)
-    .maybeSingle();
-
-  if (error) throw error;
-  if (!data) return null;
-  return mapTeamUser(data as TeamUserRow);
+  const users = await loadTeamUsers();
+  if (!users) return null;
+  return users.find((user) => normalizeEmail(user.email) === clean) || null;
 };
 
 export const LoginScreen = () => {
@@ -185,6 +189,9 @@ export const LoginScreen = () => {
     setLoadingMessage('Validating phone number...');
     try {
       const normalizedPhone = normalizePhone(phoneNumber);
+      if (!supabaseClient) {
+        throw new Error('Backend connection is unavailable.');
+      }
       const teamUser = await loadTeamUserByPhone(normalizedPhone);
       if (!teamUser) {
         throw new Error('Phone number is not registered in the production team list.');
@@ -262,20 +269,23 @@ export const LoginScreen = () => {
     setLoading(true);
     setLoadingMessage('Signing in with Google...');
     try {
-      GoogleSignin.configure({
+      GoogleSignin.configure?.({
         webClientId: googleWebClientId,
         scopes: ['email', 'profile'],
       });
       await resetGoogleAuthSession();
 
       if (Platform.OS === 'android') {
-        await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+        await GoogleSignin.hasPlayServices?.({ showPlayServicesUpdateDialog: true });
       }
-      const response = await GoogleSignin.signIn();
+      const response = await GoogleSignin.signIn?.();
+      if (!response) {
+        throw new Error('Google Sign-In is not available in this build.');
+      }
       if (response.type !== 'success') return;
 
       const googleUser = response.data;
-      const idToken = googleUser.idToken || (await GoogleSignin.getTokens()).idToken;
+      const idToken = googleUser.idToken || (await GoogleSignin.getTokens?.())?.idToken;
       if (!idToken) {
         throw new Error('Google sign-in did not return an ID token.');
       }
