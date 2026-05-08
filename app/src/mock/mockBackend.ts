@@ -32,7 +32,6 @@ const cleanEnv = (value: unknown) => String(value || '')
 const SUPABASE_SHOPIFY_CACHE_ID = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_SHOPIFY_CACHE_ID || 'shopify-cache') || 'shopify-cache';
 const SUPABASE_CACHE_TTL_MS = Math.max(10_000, Number(process.env.EXPO_PUBLIC_SUPABASE_CACHE_TTL_MS || 120_000));
 const SHOPIFY_PREVIEW_URL = cleanEnv(process.env.EXPO_PUBLIC_SHOPIFY_PREVIEW_URL || '');
-const API_URL = cleanEnv(process.env.EXPO_PUBLIC_API_URL || '');
 const SUPABASE_URL = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_URL || '').replace(/\/+$/, '');
 const SUPABASE_ANON_KEY = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '');
 const APP_DIRECT_SHOPIFY_SYNC = true;
@@ -115,7 +114,6 @@ const generateOtp = () => String(Math.floor(100000 + Math.random() * 900000));
 const getShopifyPreviewUrl = () => {
   if (!APP_DIRECT_SHOPIFY_SYNC) return '';
   if (SHOPIFY_PREVIEW_URL) return SHOPIFY_PREVIEW_URL;
-  if (API_URL) return `${API_URL.replace(/\/+$/, '')}/shopify/preview`;
   if (SUPABASE_URL) return `${SUPABASE_URL}/functions/v1/shopify-preview`;
   return '';
 };

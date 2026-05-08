@@ -23,7 +23,7 @@ const readableSignInError = (error: any, fallback: string) => {
   const serverMessage = String(error?.response?.data?.message || '').trim();
   const rawMessage = String(error?.message || fallback).trim();
   if (serverMessage) return `${serverMessage}${status}`;
-  if (isTransientSignInDataError(rawMessage)) return `Cannot reach production API. Check internet/API tunnel and retry.${status}`;
+  if (isTransientSignInDataError(rawMessage)) return `Cannot reach backend. Check internet and retry.${status}`;
   return `${rawMessage || fallback}${status}`;
 };
 
@@ -167,16 +167,17 @@ export const LoginScreen = () => {
       return;
     }
 
-    setLoading(true);
-    setLoadingMessage('Signing in with Google...');
-    try {
-      const googleModule = require('@react-native-google-signin/google-signin') as any;
-      const googleSignin = googleModule?.GoogleSignin;
-      const statusCodes = googleModule?.statusCodes;
-      googleSignin.configure({
-        webClientId: googleWebClientId,
-        scopes: ['email', 'profile'],
-      });
+  setLoading(true);
+  setLoadingMessage('Signing in with Google...');
+  let statusCodes: any = {};
+  try {
+    const googleModule = require('@react-native-google-signin/google-signin') as any;
+    const googleSignin = googleModule?.GoogleSignin;
+    statusCodes = googleModule?.statusCodes || {};
+    googleSignin.configure({
+      webClientId: googleWebClientId,
+      scopes: ['email', 'profile'],
+    });
 
       await resetGoogleAuthSession();
 
