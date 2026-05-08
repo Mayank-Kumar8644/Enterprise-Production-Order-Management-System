@@ -1,7 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { View, StyleSheet, Animated, Easing, Platform } from 'react-native';
-import { ResizeMode, Video } from 'expo-av';
+import { View, StyleSheet, Animated, Easing, Platform, Image } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Device from 'expo-device';
@@ -82,14 +81,10 @@ const LoadingScreen = ({ done, onFadeOutEnd }: LoadingScreenProps) => {
   return (
     <View style={styles.loadingRoot}>
       <Animated.View style={[styles.loadingStage, { opacity: stageOpacity }]}> 
-        <Video
-          source={require('./assets/Indubindu.mp4')}
+        <Image
+          source={require('./assets/Indubindu.gif')}
           style={styles.loadingVideo}
-          resizeMode={ResizeMode.CONTAIN}
-          shouldPlay
-          isLooping={false}
-          isMuted
-          useNativeControls={false}
+          resizeMode="contain"
         />
       </Animated.View>
     </View>
