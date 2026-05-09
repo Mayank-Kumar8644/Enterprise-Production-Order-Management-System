@@ -71,6 +71,21 @@ type TeamUserRow = {
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
 const normalizePhoneDigits = (value: unknown) => String(value || '').replace(/\D/g, '');
+const REQUEST_TIMEOUT_MS = 12000;
+
+async function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out. Please try again.`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 const mapTeamUser = (row: TeamUserRow) => ({
   id: Number(row.id),
@@ -84,9 +99,15 @@ const mapTeamUser = (row: TeamUserRow) => ({
 
 const loadTeamUsers = async () => {
   if (!supabaseClient) return null;
-  const { data, error } = await supabaseClient
-    .from('indubindu_team_users')
-    .select('id, name, role, phone, email, employee_id, is_active');
+  const { data, error } = await withTimeout<{
+    data: TeamUserRow[] | null;
+    error: { message?: string } | null;
+  }>(
+    supabaseClient
+      .from('indubindu_team_users')
+      .select('id, name, role, phone, email, employee_id, is_active'),
+    'Team list lookup',
+  );
 
   if (error) throw error;
   return (data || []).map((row: TeamUserRow) => mapTeamUser(row));
@@ -114,7 +135,7 @@ const loadTeamUserByPhone = async (phone: string) => {
 
   const users = await loadTeamUsers();
   if (!users) return null;
-  return users.find((user) => matchesPhone(user.phone, clean)) || null;
+  return users.find((user: ReturnType<typeof mapTeamUser>) => matchesPhone(user.phone, clean)) || null;
 };
 
 const loadTeamUserByEmail = async (email: string) => {
@@ -123,7 +144,7 @@ const loadTeamUserByEmail = async (email: string) => {
 
   const users = await loadTeamUsers();
   if (!users) return null;
-  return users.find((user) => normalizeEmail(user.email) === clean) || null;
+  return users.find((user: ReturnType<typeof mapTeamUser>) => normalizeEmail(user.email) === clean) || null;
 };
 
 export const LoginScreen = () => {
@@ -201,7 +222,10 @@ export const LoginScreen = () => {
       }
 
       setLoadingMessage('Sending verification code...');
-      const nextConfirmation = await auth().signInWithPhoneNumber(normalizePhone(phoneNumber));
+      const nextConfirmation = await withTimeout(
+        auth().signInWithPhoneNumber(normalizePhone(phoneNumber)),
+        'Firebase OTP request',
+      );
       setConfirmation(nextConfirmation);
       Alert.alert('OTP sent', 'Firebase OTP has been sent.');
       setOtp('');
@@ -232,7 +256,10 @@ export const LoginScreen = () => {
     setLoadingMessage('Verifying code...');
     try {
       if (confirmation) {
-        await (confirmation as FirebaseAuthTypes.ConfirmationResult).confirm(otp);
+        await withTimeout(
+          (confirmation as FirebaseAuthTypes.ConfirmationResult).confirm(otp),
+          'OTP verification',
+        );
         const teamUser = await loadTeamUserByPhone(normalizePhone(phoneNumber));
         if (!teamUser) {
           throw new Error('Phone number is not registered in the production team list.');
