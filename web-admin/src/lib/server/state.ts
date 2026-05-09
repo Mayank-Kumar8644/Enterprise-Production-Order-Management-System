@@ -37,7 +37,7 @@ import type {
 const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([SHOPIFY_CACHE_STATE_ID]);
 const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
-const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 45;
+const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 730;
 const SHOPIFY_SYNC_MAX_LOOKBACK_DAYS = 60;
 const SHOPIFY_SYNC_MAX_ORDERS_FIRST = 1200;
 const TERMINAL_ORDER_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
@@ -1148,6 +1148,7 @@ export const buildShopifyPreviewState = (
   const incomingOrderIds = new Set(shopifyOrders.map((order) => String(order.id || '')));
   const missingPreservedOrders = preservedOrders.filter((order) => {
     if (incomingOrderIds.has(String(order.id || ''))) return false;
+    if (!['shipped', 'delivered', 'cancelled'].includes(String(order.status || '').trim())) return true;
     const dueDate = String(order.dueDate || order.createdAt || '').slice(0, 10);
     return !!dueDate && dueDate >= dueDateCutoffKey;
   });
