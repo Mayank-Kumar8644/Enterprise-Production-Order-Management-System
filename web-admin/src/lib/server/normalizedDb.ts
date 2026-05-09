@@ -1091,12 +1091,15 @@ const mapDbOrderRow = (order: any, items: any[] = []) => ({
   shippingMethod: normalizeText(order.shipping_method) || undefined,
   awbNumber: normalizeText(order.awb_number) || undefined,
   cancelledAt: normalizeText(order.cancelled_at) || undefined,
-  items: dedupeDbItems(items).map((item) => ({
-    ...mapDbItem(item, String(order.id || '')),
+  items: (() => {
+    const fallbackUnitPrice = Math.max(0, Number(order.order_value || 0)) / Math.max(1, Number(order.total_items || items.length || 0));
+    return dedupeDbItems(items).map((item) => ({
+      ...mapDbItem(item, String(order.id || ''), fallbackUnitPrice),
     orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
     createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
     dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
-  })),
+  }));
+})(),
 });
 
 const lineItemDedupeKey = (item: any) => {
