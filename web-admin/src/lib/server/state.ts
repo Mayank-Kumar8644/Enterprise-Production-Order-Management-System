@@ -808,6 +808,8 @@ const getLineItemUnitPrice = (lineItem: any): number => {
     lineItem?.originalUnitPriceSet?.shopMoney?.amount,
     lineItem?.discountedUnitPriceSet?.shopMoney?.amount,
     lineItem?.price,
+    lineItem?.originalUnitPrice,
+    lineItem?.discountedUnitPrice,
     lineItem?.variant?.price,
   );
 };
@@ -818,6 +820,8 @@ const getLineItemTotalPrice = (lineItem: any): number => {
     lineItem?.originalTotalSet?.shopMoney?.amount,
     lineItem?.priceSet?.shopMoney?.amount,
     lineItem?.linePrice,
+    lineItem?.originalTotal,
+    lineItem?.discountedTotal,
     lineItem?.totalPrice,
   );
   if (direct > 0) return direct;

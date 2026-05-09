@@ -38,6 +38,15 @@ export async function GET(request: Request) {
       stateId: requestedStateId,
       skipSync: true,
     });
+    
+    // FORCE FULL POSTGRES SYNC ON DASHBOARD LOAD
+    try {
+      const { syncNormalizedState } = await import('@/lib/server/normalizedDb');
+      await syncNormalizedState(state);
+    } catch (err) {
+      console.warn("Forced sync failed", err);
+    }
+
     const payload = await getDashboardPayloadFromDb(state) || getDashboardPayload(state);
     const dbStats = await getDashboardStatsFromDb();
     if (dbStats) {

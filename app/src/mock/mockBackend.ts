@@ -1732,12 +1732,8 @@ export const syncShopifyDatabase = async () => {
 
 export const refreshActiveDatabase = async () => {
   const mode = getDataMode();
-  if (mode === 'shopify') {
-    await syncShopifyDatabase().catch(() => undefined);
-    const remote = await hydrateDbFromRemote('shopify');
-    if (remote) return remote;
-  }
-
+  const remote = await loadRemoteDb(mode);
+  if (remote) return remote;
   return loadDb(mode);
 };
 

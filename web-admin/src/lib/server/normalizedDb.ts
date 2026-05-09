@@ -144,6 +144,8 @@ const previewLineItemUnitPrice = (lineItem: any) => previewMoney(
   lineItem?.originalUnitPriceSet?.shopMoney?.amount,
   lineItem?.variant?.price,
   lineItem?.priceSet?.shopMoney?.amount,
+  lineItem?.originalUnitPrice,
+  lineItem?.discountedUnitPrice,
   lineItem?.price
 );
 
@@ -152,8 +154,19 @@ const previewLineItemLinePrice = (lineItem: any) => previewMoney(
   lineItem?.currentTotalPriceSet?.shopMoney?.amount,
   lineItem?.currentTotalPrice,
   lineItem?.originalTotalSet?.shopMoney?.amount,
+  lineItem?.originalTotal,
+  lineItem?.discountedTotal,
+  lineItem?.linePrice,
   previewLineItemUnitPrice(lineItem) * Math.max(1, Number(lineItem?.quantity || 1))
 );
+
+const READY_STAGE_TO_ACTIVE_STAGE: Record<string, string> = {
+  readyForCutting: 'inCutting',
+  readyForStitching: 'inStitching',
+  readyForRework: 'inRework',
+  readyForHandwork: 'inHandwork',
+  readyForPackaging: 'inPackaging',
+};
 
 const stableManufacturingItemId = (orderId: string, rawOrderId: string, lineItemId: string, quantityIndex: number) => {
   const rawLineItemId = normalizeText(lineItemId).replace(/^gid:\/\/shopify\/LineItem\//, '');
@@ -540,6 +553,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
       order?.currentTotalPriceSet?.shopMoney?.amount,
       order?.totalPriceSet?.shopMoney?.amount,
       order?.totalPrice,
+      order?.total_price,
+      order?.current_total_price,
       lineItems.reduce((sum: number, item: any) => {
         const qty = Math.max(1, Number(item?.quantity || 1));
         const linePrice = previewLineItemLinePrice(item) || (previewLineItemUnitPrice(item) * qty);
@@ -877,8 +892,10 @@ export async function getOrderDetailsFromDb(orderId: string) {
     .order('created_at', { ascending: true });
   if (commentsError && !okTableMissing(commentsError)) throw new Error(commentsError.message);
 
+  const fallbackUnitPrice = Math.max(0, Number(order.order_value || 0)) / Math.max(1, Number(order.total_items || (items || []).length || 0));
+
   const mappedItems = dedupeDbItems(items || []).map((item: any) => ({
-    ...mapDbItem(item, id),
+    ...mapDbItem(item, id, fallbackUnitPrice),
     orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
     createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
     dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
@@ -1555,9 +1572,11 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   };
 }
 
-const mapDbItem = (item: any, fallbackOrderId = '') => {
+const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
   const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
   const resolvedStage = normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation';
+  const resolvedUnitPrice = Number(item.unit_price || 0) || previewLineItemUnitPrice(raw) || Number(fallbackUnitPrice || 0);
+  const resolvedLinePrice = Number(item.line_price || 0) || previewLineItemLinePrice(raw) || (resolvedUnitPrice * Math.max(1, Number(item.quantity || 1))) || (Number(fallbackUnitPrice || 0) * Math.max(1, Number(item.quantity || 1)));
   return {
     id: String(item.id || ''),
     orderId: String(item.order_id || fallbackOrderId),
@@ -1575,8 +1594,8 @@ const mapDbItem = (item: any, fallbackOrderId = '') => {
     inventorySource: normalizeText(raw.inventorySource) || undefined,
     itemNotes: normalizeText(item.item_notes) || normalizeText(raw.itemNotes) || undefined,
     adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || undefined,
-    unitPrice: Number(item.unit_price || 0) || previewLineItemUnitPrice(raw),
-    linePrice: Number(item.line_price || 0) || previewLineItemLinePrice(raw),
+    unitPrice: resolvedUnitPrice,
+    linePrice: resolvedLinePrice,
     createdAt: normalizeText(item.created_at),
     dueDate: normalizeText(item.due_date),
     productImage: normalizeText(item.image_url) || undefined,
@@ -1624,15 +1643,18 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   if (source.itemNotes !== undefined) patch.item_notes = normalizeText(source.itemNotes) || null;
 
   const nextStage = normalizeText(source.nextStage);
-  if (nextStage) {
-    patch.workflow_status = nextStage;
-    rawPatch.currentStage = nextStage;
-    rawPatch.workflowStatus = nextStage;
+  const resolvedNextStage = source.assignmentAction === 'assign'
+    ? READY_STAGE_TO_ACTIVE_STAGE[nextStage] || nextStage
+    : nextStage;
+  if (resolvedNextStage) {
+    patch.workflow_status = resolvedNextStage;
+    rawPatch.currentStage = resolvedNextStage;
+    rawPatch.workflowStatus = resolvedNextStage;
     rawPatch.stageTimeline = [
       ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
-      { stage: nextStage, startedAt: now },
+      { stage: resolvedNextStage, startedAt: now },
     ];
-    if (nextStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(nextStage)) {
+    if (resolvedNextStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(resolvedNextStage)) {
       rawPatch.assignedWorkerId = undefined;
       rawPatch.assignedWorkerName = undefined;
     }
