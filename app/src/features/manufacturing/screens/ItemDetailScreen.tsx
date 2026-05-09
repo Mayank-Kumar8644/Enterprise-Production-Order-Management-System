@@ -535,6 +535,7 @@ export const ItemDetailScreen = () => {
           <View style={s.titleRow}>
             <View style={{ flex: 1, marginRight: 16 }}>
               <Text style={s.prodName}>{item.productName}</Text>
+              <Text style={s.skuSize}>Order: {item.orderNumber}</Text>
               <Text style={s.skuSize}>{item.sku} · Size {item.size} · Qty {item.quantity}</Text>
             </View>
             <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}> 

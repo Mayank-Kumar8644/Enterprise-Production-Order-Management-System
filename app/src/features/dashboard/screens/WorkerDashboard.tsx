@@ -73,7 +73,6 @@ export const WorkerDashboard = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'readyForRework' | 'inRework'>('all');
   const [activeTab, setActiveTab] = useState<'queue' | 'insights'>('queue');
-  const backgroundSyncQueuedRef = useRef(false);
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
   const stageFilterOptions = user?.role === 'tailor'
@@ -106,16 +105,6 @@ export const WorkerDashboard = () => {
       const workerRow = (workerRes.data || []).find((entry) => entry.id === user?.id) || null;
       setMyEarnings(Number(workerRow?.earningsToday || 0));
       setMyProfile(workerRow);
-
-      if (!backgroundSyncQueuedRef.current) {
-        backgroundSyncQueuedRef.current = true;
-        void refreshActiveDatabase()
-          .then(() => fetchQueue())
-          .catch(() => undefined)
-          .finally(() => {
-            backgroundSyncQueuedRef.current = false;
-          });
-      }
     } catch (e) {
       console.log('Queue fetch error', e);
     } finally {
@@ -137,10 +126,8 @@ export const WorkerDashboard = () => {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    backgroundSyncQueuedRef.current = true;
     await refreshActiveDatabase().catch(() => undefined);
     await fetchQueue();
-    backgroundSyncQueuedRef.current = false;
   };
 
   const handleSearch = (text: string) => {
@@ -151,7 +138,8 @@ export const WorkerDashboard = () => {
       i.productName.toLowerCase().includes(q) ||
       i.orderId.toLowerCase().includes(q) ||
       i.sku.toLowerCase().includes(q) ||
-      i.customer.toLowerCase().includes(q)
+      i.customer.toLowerCase().includes(q) ||
+      String(i.orderNumber || '').toLowerCase().includes(q)
     ));
   };
 
