@@ -36,7 +36,8 @@ type GoogleSigninModule = {
 
 const loadGoogleSignin = (): GoogleSigninModule | null => {
   try {
-    return require('@react-native-google-signin/google-signin') as GoogleSigninModule;
+    const mod = require('@react-native-google-signin/google-signin');
+    return mod.GoogleSignin || mod;
   } catch (error) {
     console.log('Google Sign-In native module is unavailable.', error);
     return null;
