@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { useAuthStore } from '../store/useAuthStore';
+import { getDataMode } from '../store/useDataModeStore';
 import { mockAxiosAdapter } from '../mock/mockBackend';
 
 const cleanEnv = (value: unknown) => String(value || '')
@@ -37,6 +38,7 @@ export const apiClient = axios.create({
 apiClient.interceptors.request.use((config) => {
   const token = useAuthStore.getState().token;
   config.headers = config.headers || {};
+  config.headers['x-indubindu-data-mode'] = getDataMode();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }

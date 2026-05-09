@@ -9,7 +9,7 @@ interface DataModeState {
 
 export const useDataModeStore = create<DataModeState>()((set) => ({
   mode: 'shopify',
-  setMode: (_mode) => set({ mode: 'shopify' }),
+  setMode: (mode) => set({ mode }),
 }));
 
 export const getDataMode = () => useDataModeStore.getState().mode;

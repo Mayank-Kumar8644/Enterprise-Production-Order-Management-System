@@ -26,3 +26,4 @@ mock-server/.env.test
 .idea/
 .vercel
 .env*.local
+bulk-exports/

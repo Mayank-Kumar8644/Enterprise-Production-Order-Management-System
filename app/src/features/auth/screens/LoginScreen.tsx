@@ -26,28 +26,11 @@ const readableSignInError = (error: any, fallback: string) => {
   return `${rawMessage || fallback}${status}`;
 };
 
-type GoogleSigninModule = {
-  configure?: (options: { webClientId: string; scopes?: string[] }) => void;
-  signOut?: () => Promise<void>;
-  hasPlayServices?: (options?: { showPlayServicesUpdateDialog?: boolean }) => Promise<void>;
-  signIn?: () => Promise<any>;
-  getTokens?: () => Promise<{ idToken?: string | null }>;
-};
-
-const loadGoogleSignin = (): GoogleSigninModule | null => {
-  try {
-    const mod = require('@react-native-google-signin/google-signin');
-    return mod.GoogleSignin || mod;
-  } catch (error) {
-    console.log('Google Sign-In native module is unavailable.', error);
-    return null;
-  }
-};
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 
 const resetGoogleAuthSession = async () => {
-  const GoogleSignin = loadGoogleSignin();
   try {
-    await GoogleSignin?.signOut?.();
+    await GoogleSignin.signOut();
   } catch {
     // ignore if no existing Google session
   }
@@ -283,12 +266,6 @@ export const LoginScreen = () => {
   };
 
   const handleGoogleSignIn = async () => {
-    const GoogleSignin = loadGoogleSignin();
-    if (!GoogleSignin) {
-      Alert.alert('Google sign-in unavailable', 'This build is missing the native Google module. Reinstall the latest APK.');
-      return;
-    }
-
     if (!googleSignInEnabled) {
       Alert.alert('Google sign-in unavailable', 'Google client ID is missing from the build.');
       return;
@@ -297,23 +274,23 @@ export const LoginScreen = () => {
     setLoading(true);
     setLoadingMessage('Signing in with Google...');
     try {
-      GoogleSignin.configure?.({
+      GoogleSignin.configure({
         webClientId: googleWebClientId,
         scopes: ['email', 'profile'],
       });
       await resetGoogleAuthSession();
 
       if (Platform.OS === 'android') {
-        await GoogleSignin.hasPlayServices?.({ showPlayServicesUpdateDialog: true });
+        await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       }
-      const response = await GoogleSignin.signIn?.();
+      const response = await GoogleSignin.signIn();
       if (!response) {
         throw new Error('Google Sign-In is not available in this build.');
       }
       if (response.type !== 'success') return;
 
       const googleUser = response.data;
-      const idToken = googleUser.idToken || (await GoogleSignin.getTokens?.())?.idToken;
+      const idToken = googleUser.idToken || (await GoogleSignin.getTokens())?.idToken;
       if (!idToken) {
         throw new Error('Google sign-in did not return an ID token.');
       }
