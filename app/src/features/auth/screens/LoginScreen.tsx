@@ -10,6 +10,7 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
+import { GoogleSignin } from '@react-native-google-signin/google-signin';
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
@@ -26,7 +27,7 @@ const readableSignInError = (error: any, fallback: string) => {
   return `${rawMessage || fallback}${status}`;
 };
 
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
+
 
 const resetGoogleAuthSession = async () => {
   try {
