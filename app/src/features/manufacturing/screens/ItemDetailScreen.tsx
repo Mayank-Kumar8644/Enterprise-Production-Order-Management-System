@@ -595,7 +595,7 @@ export const ItemDetailScreen = () => {
 
           <View style={s.metaGrid}>
             <Meta label="Customer" value={item.customer} />
-            <Meta label="Due Date" value={item.dueDate} color={item.priority === 'urgent' ? Colors.danger : undefined} />
+            <Meta label="Ordered" value={new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} />
             <Meta label="Priority" value={item.priority.toUpperCase()} color={(Colors.priority as any)[item.priority]} />
             <Meta label="Handwork" value={item.handworkRequired ? 'REQUIRED' : 'NO'} />
           </View>

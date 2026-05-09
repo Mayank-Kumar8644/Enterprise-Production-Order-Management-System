@@ -173,7 +173,7 @@ export const WorkerDashboard = () => {
               </View>
               <StageBadge stage={getEffectiveStage(item)} />
             </View>
-            <Text style={s.customer}>{item.customer}  ·  Due {item.dueDate}</Text>
+            <Text style={s.customer}>{item.customer}  ·  Ordered: {new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
             {isAssigned && (
               <View style={s.assignedTag}>
                 <Text style={s.assignedTagText}>Assigned to me</Text>
