@@ -10,7 +10,6 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
 import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
@@ -26,21 +25,24 @@ const readableSignInError = (error: any, fallback: string) => {
   if (isTransientSignInDataError(rawMessage)) return `Cannot reach backend. Check internet and retry.${status}`;
   return `${rawMessage || fallback}${status}`;
 };
-
-
+// Lazily load GoogleSignin: if the TurboModule is missing (not linked) the app won't crash on startup
+type GoogleSigninType = typeof import('@react-native-google-signin/google-signin').GoogleSignin;
+let _googleSignin: GoogleSigninType | null = null;
+const getGoogleSignin = (): GoogleSigninType | null => {
+  if (_googleSignin) return _googleSignin;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const mod = require('@react-native-google-signin/google-signin');
+    _googleSignin = (mod?.GoogleSignin ?? mod) as GoogleSigninType;
+    return _googleSignin;
+  } catch {
+    return null;
+  }
+};
 
 const resetGoogleAuthSession = async () => {
-  try {
-    await GoogleSignin.signOut();
-  } catch {
-    // ignore if no existing Google session
-  }
-
-  try {
-    await auth().signOut();
-  } catch {
-    // ignore if no Firebase session
-  }
+  try { await getGoogleSignin()?.signOut?.(); } catch { /* ignore */ }
+  try { await auth().signOut(); } catch { /* ignore */ }
 };
 
 type TeamUserRow = {
@@ -267,6 +269,11 @@ export const LoginScreen = () => {
   };
 
   const handleGoogleSignIn = async () => {
+    const GoogleSignin = getGoogleSignin();
+    if (!GoogleSignin) {
+      Alert.alert('Google sign-in unavailable', 'The native Google Sign-In module is not available in this build.');
+      return;
+    }
     if (!googleSignInEnabled) {
       Alert.alert('Google sign-in unavailable', 'Google client ID is missing from the build.');
       return;
