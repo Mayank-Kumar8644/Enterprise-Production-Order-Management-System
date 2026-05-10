@@ -2665,7 +2665,10 @@ export default function DashboardPage() {
       const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
       const isLocallyConfirmedForInventory = stage === 'confirmed' && inventoryStatus === 'pending';
       const needsInventoryCheck = !entry.qrGeneratedAt && isLocallyConfirmedForInventory;
-      if (manufacturingTab === 'all') return MANUFACTURING_ALL_STAGES.has(stage) || needsInventoryCheck || !!entry.qrGeneratedAt;
+      if (manufacturingTab === 'all') {
+        if (stage === 'confirmed') return false;
+        return MANUFACTURING_ALL_STAGES.has(stage) || !!entry.qrGeneratedAt;
+      }
       if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt;
       if (manufacturingTab === 'qr') return needsInventoryCheck;
       if (manufacturingTab === 'master-cutter') return ['readyForCutting', 'inCutting'].includes(stage);
@@ -2677,8 +2680,16 @@ export default function DashboardPage() {
     });
 
     return rows.sort((a, b) => {
-      const aTime = Date.parse(String(a.order.createdAt || '')) || Date.parse(String(a.createdAt || '')) || 0;
-      const bTime = Date.parse(String(b.order.createdAt || '')) || Date.parse(String(b.createdAt || '')) || 0;
+      const getLatestTime = (entry: any) => {
+        const timeline = entry.raw?.stageTimeline;
+        if (Array.isArray(timeline) && timeline.length > 0) {
+          const last = timeline[timeline.length - 1];
+          return Date.parse(String(last.startedAt || '')) || 0;
+        }
+        return Date.parse(String(entry.updatedAt || entry.order?.updatedAt || entry.createdAt || entry.order?.createdAt || '')) || 0;
+      };
+      const aTime = getLatestTime(a);
+      const bTime = getLatestTime(b);
       if (aTime !== bTime) return bTime - aTime;
       return String(b.order.orderNumber || '').localeCompare(String(a.order.orderNumber || ''));
     });

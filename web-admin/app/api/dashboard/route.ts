@@ -23,7 +23,7 @@ export async function GET(request: Request) {
           ordersPageSize: 100,
           lineItemsFirst: 80,
           includeProducts: false,
-          includeCustomerDetails: false,
+          includeCustomerDetails: true,
           excludeTerminal: false,
         });
         if (previewPayload) {

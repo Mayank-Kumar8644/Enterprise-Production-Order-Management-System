@@ -779,7 +779,7 @@ export async function getCustomerHistoryFromDb(customerKey: string, options?: { 
   });
   if (!orderMatchFilters.length) return null;
 
-  const baseOrderSelect = 'id, order_number, created_at, status, fulfillment_status, order_value, total_items, customer_name, customer_email, customer_phone, customer_phone_digits, customer_id';
+  const baseOrderSelect = 'id, order_number, created_at, status, fulfillment_status, order_value, total_items, customer_name, customer_email, customer_phone, customer_phone_digits, customer_id, payment_type';
   const { data: allOrders, error: allOrdersError, count } = await supabase
     .from('indubindu_orders')
     .select(baseOrderSelect, { count: 'exact' })
@@ -839,6 +839,7 @@ export async function getCustomerHistoryFromDb(customerKey: string, options?: { 
     orderValue: Number(order.order_value || 0),
     totalItems: Number(order.total_items || 0),
     productNames: productNamesByOrderId.get(String(order.id || '')) || [],
+    paymentType: String(order.payment_type || ''),
   }));
 
   return {

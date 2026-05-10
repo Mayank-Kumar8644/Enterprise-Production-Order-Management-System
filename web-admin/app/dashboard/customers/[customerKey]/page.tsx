@@ -14,6 +14,7 @@ type CustomerHistoryOrder = {
   orderValue: number;
   totalItems: number;
   productNames: string[];
+  paymentType?: string;
 };
 
 type CustomerHistoryPayload = {
@@ -157,28 +158,39 @@ export default function CustomerHistoryPage() {
                   </div>
                 </div>
 
-                <section className="history-grid">
-                  {history.orders.length ? history.orders.map((entry) => (
-                    <Link key={entry.id} href={`/dashboard/orders/${encodeURIComponent(entry.id)}`} className="customer-history-row">
-                      <div className="customer-history-row-top">
-                        <strong>{entry.orderNumber}</strong>
-                        <span className="status-pill status-confirmed">{formatFulfillmentLabel(entry.fulfillmentStatus || entry.status)}</span>
-                      </div>
-                      <div className="customer-history-row-sub">
-                        <span>{formatShopifyDateTime(entry.createdAt)}</span>
-                        <span>{entry.totalItems} items</span>
-                        <span>Rs {Number(entry.orderValue || 0).toLocaleString('en-IN')}</span>
-                      </div>
-                      {entry.productNames.length ? (
-                        <div className="customer-history-row-sub">
-                          <span>{entry.productNames.join(', ')}</span>
-                        </div>
-                      ) : null}
-                    </Link>
-                  )) : (
-                    <p className="empty-text">No orders found for this customer.</p>
-                  )}
-                </section>
+                <div className="shopify-table-wrap" style={{ marginTop: 10 }}>
+                  <table className="shopify-table">
+                    <thead>
+                      <tr>
+                        <th>Order</th>
+                        <th>Items</th>
+                        <th>Total</th>
+                        <th>Payment</th>
+                        <th>Fulfillment</th>
+                        <th>Date</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {history.orders.length ? history.orders.map((entry) => (
+                        <tr key={entry.id} className="clickable-row" onClick={() => router.push(`/dashboard/orders/${encodeURIComponent(entry.id)}`)}>
+                          <td>
+                            <Link href={`/dashboard/orders/${encodeURIComponent(entry.id)}`} className="link-btn" onClick={(e) => e.stopPropagation()}>
+                              {entry.orderNumber}
+                            </Link>
+                          </td>
+                          <td>{entry.totalItems}</td>
+                          <td><strong>Rs {Number(entry.orderValue || 0).toLocaleString('en-IN')}</strong></td>
+                          <td><span className={`status-pill ${entry.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{String(entry.paymentType || 'ONLINE').toUpperCase()}</span></td>
+                          <td><span className="status-pill status-confirmed">{formatFulfillmentLabel(entry.fulfillmentStatus || entry.status)}</span></td>
+                          <td>{formatShopifyDateTime(entry.createdAt)}</td>
+                          <td><span className={`status-pill status-${entry.status}`}>{entry.status}</span></td>
+                        </tr>
+                      )) : null}
+                    </tbody>
+                  </table>
+                  {!history.orders.length ? <p className="empty-text">No orders found for this customer.</p> : null}
+                </div>
 
                 <div className="pager-row">
                   <button className="ghost-btn" onClick={() => void loadHistory(Math.max(1, page - 1))} disabled={loading || page <= 1}>Previous</button>
