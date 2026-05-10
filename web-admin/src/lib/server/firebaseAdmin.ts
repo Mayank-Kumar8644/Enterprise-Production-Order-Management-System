@@ -78,43 +78,82 @@ function hasFirebaseAdminCredentials() {
   return !!(FIREBASE_PROJECT_ID && FIREBASE_CLIENT_EMAIL && FIREBASE_PRIVATE_KEY);
 }
 
-async function verifyViaIdentityToolkit(idToken: string): Promise<VerifiedFirebaseIdentity> {
-  if (!FIREBASE_API_KEY) {
-    throw new Error(
-      'Firebase server verification is not configured. Set Firebase Admin credentials or FIREBASE_API_KEY for local fallback verification.'
-    );
-  }
+const FIREBASE_PUBLIC_KEYS_URL = 'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+let _cachedKeys: Record<string, string> | null = null;
+let _cacheExpiry = 0;
 
+async function getFirebasePublicKeys(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (_cachedKeys && now < _cacheExpiry) return _cachedKeys;
+  const resp = await fetch(FIREBASE_PUBLIC_KEYS_URL, { cache: 'no-store' });
+  const keys = await resp.json() as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAge = Number((cc.match(/max-age=(\d+)/)?.[1]) || 3600);
+  _cachedKeys = keys;
+  _cacheExpiry = now + maxAge * 1000;
+  return keys;
+}
+
+function base64urlToBase64(str: string) {
+  return str.replace(/-/g, '+').replace(/_/g, '/') + '=='.slice((str.length + 2) % 3);
+}
+
+function decodeJwtPayload(token: string): Record<string, unknown> {
+  const parts = token.split('.');
+  if (parts.length < 2) throw new Error('Invalid JWT structure.');
+  return JSON.parse(Buffer.from(base64urlToBase64(parts[1]), 'base64').toString('utf8')) as Record<string, unknown>;
+}
+
+async function verifyJwtSignature(token: string, certPem: string): Promise<boolean> {
+  try {
+    const { createPublicKey, createVerify } = await import('crypto');
+    const parts = token.split('.');
+    const sig = Buffer.from(base64urlToBase64(parts[2]), 'base64');
+    const key = createPublicKey(certPem);
+    const verifier = createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`, 'utf8');
+    return verifier.verify(key, sig);
+  } catch {
+    return false;
+  }
+}
+
+async function verifyViaLocalJwt(idToken: string): Promise<VerifiedFirebaseIdentity | null> {
+  try {
+    const parts = idToken.split('.');
+    if (parts.length !== 3) return null;
+    const header = JSON.parse(Buffer.from(base64urlToBase64(parts[0]), 'base64').toString('utf8')) as { kid?: string; alg?: string };
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const keys = await getFirebasePublicKeys();
+    const cert = keys[header.kid];
+    if (!cert) return null;
+    if (!(await verifyJwtSignature(idToken, cert))) return null;
+    const payload = decodeJwtPayload(idToken) as { uid?: string; sub?: string; email?: string; phone_number?: string; name?: string; exp?: number; iat?: number };
+    const now = Math.floor(Date.now() / 1000);
+    if (!payload.exp || payload.exp < now) return null;
+    const uid = String(payload.uid || payload.sub || '').trim();
+    if (!uid) return null;
+    return {
+      uid,
+      email: payload.email ? String(payload.email).trim().toLowerCase() : undefined,
+      phone_number: payload.phone_number ? String(payload.phone_number).trim() : undefined,
+      name: payload.name ? String(payload.name).trim() : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function verifyViaIdentityToolkit(idToken: string): Promise<VerifiedFirebaseIdentity> {
+  if (!FIREBASE_API_KEY) throw new Error('Firebase server verification is not configured.');
   const response = await fetch(
     `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ idToken }),
-    }
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken }) }
   );
-
-  const payload = await response.json().catch(() => null) as {
-    users?: Array<{
-      localId?: string;
-      email?: string;
-      phoneNumber?: string;
-      displayName?: string;
-    }>;
-    error?: { message?: string };
-  } | null;
-
-  if (!response.ok) {
-    throw new Error(payload?.error?.message || 'Failed to verify Firebase token.');
-  }
-
+  const payload = await response.json().catch(() => null) as { users?: Array<{ localId?: string; email?: string; phoneNumber?: string; displayName?: string }>; error?: { message?: string } } | null;
+  if (!response.ok) throw new Error(payload?.error?.message || 'Failed to verify Firebase token.');
   const user = Array.isArray(payload?.users) ? payload?.users[0] : null;
-  if (!user?.localId) {
-    throw new Error('Firebase token verification did not return a valid user.');
-  }
-
+  if (!user?.localId) throw new Error('Firebase token verification did not return a valid user.');
   return {
     uid: String(user.localId),
     email: user.email ? String(user.email).trim().toLowerCase() : undefined,
@@ -134,15 +173,19 @@ function mapDecodedToken(decoded: DecodedIdToken): VerifiedFirebaseIdentity {
 
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseIdentity> {
   const token = String(idToken || '').trim();
-  if (!token) {
-    throw new Error('Firebase ID token is required.');
-  }
+  if (!token) throw new Error('Firebase ID token is required.');
 
+  // Fast path: Firebase Admin SDK (fully local)
   if (hasFirebaseAdminCredentials()) {
     const app = getFirebaseAdminApp();
     const decoded = await getAuth(app).verifyIdToken(token);
     return mapDecodedToken(decoded);
   }
 
+  // Medium path: local RSA signature verification using Firebase's cached public keys (~10ms)
+  const localResult = await verifyViaLocalJwt(token);
+  if (localResult) return localResult;
+
+  // Slow fallback: remote Identity Toolkit (~500–2000ms)
   return verifyViaIdentityToolkit(token);
 }

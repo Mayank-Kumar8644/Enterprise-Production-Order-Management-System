@@ -598,7 +598,6 @@ export default function OrderDetailsPage() {
                           <div className="mini-row"><strong>RTO</strong><span>{customerHistory.rtoOrders}</span></div>
                           <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory.cancelledOrders}</span></div>
                           <div className="mini-row"><strong>Total Spent</strong><span>Rs {Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}</span></div>
-                          <div className="mini-row history-products"><strong>Previous Products</strong><span>{customerHistory.previousProducts.join(', ') || 'None'}</span></div>
                         </div>
                       ) : null}
                       {customerHistoryKey ? (
