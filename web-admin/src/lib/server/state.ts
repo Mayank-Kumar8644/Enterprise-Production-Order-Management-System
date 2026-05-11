@@ -851,9 +851,10 @@ export const buildShopifyPreviewState = (
   previewPayload: any,
   factoryState: AppState,
   existingState?: AppState,
-): AppState => {
+): { state: AppState; affectedOrderIds: string[] } => {
   const products = Array.isArray(previewPayload?.products) ? previewPayload.products : [];
   const ordersRaw = Array.isArray(previewPayload?.orders) ? previewPayload.orders : [];
+  const affectedOrderIds = ordersRaw.map((o: any) => String(o.id || ''));
   const previousItemsById = new Map((existingState?.items || []).map((item) => [item.id, item] as const));
   const previousItemsByPieceKey = new Map<string, OrderItem[]>();
   const usedPreviousItemIds = new Set<string>();
@@ -1155,20 +1156,23 @@ export const buildShopifyPreviewState = (
   const preservedOrderIds = new Set(missingPreservedOrders.map((order) => String(order.id || '')));
   const preservedItems = (existingState?.items || []).filter((item) => preservedOrderIds.has(String(item.orderId || '')));
 
-  return pruneShopifyState(normalizeState({
-    users: (existingState?.users && existingState.users.length ? existingState.users : factoryState.users) as User[],
-    inventory: mergedInventory,
-    fabricInventory: (existingState?.fabricInventory && existingState.fabricInventory.length
-      ? existingState.fabricInventory
-      : mergedFabricInventory),
-    productFabricRules: (existingState?.productFabricRules && existingState.productFabricRules.length
-      ? existingState.productFabricRules
-      : factoryState.productFabricRules),
-    items: [...shopifyItems, ...preservedItems],
-    orders: [...shopifyOrders, ...missingPreservedOrders],
-    notifications: existingState?.notifications || factoryState.notifications,
-    otps: {},
-  }));
+  return {
+    state: pruneShopifyState(normalizeState({
+      users: (existingState?.users && existingState.users.length ? existingState.users : factoryState.users) as User[],
+      inventory: mergedInventory,
+      fabricInventory: (existingState?.fabricInventory && existingState.fabricInventory.length
+        ? existingState.fabricInventory
+        : mergedFabricInventory),
+      productFabricRules: (existingState?.productFabricRules && existingState.productFabricRules.length
+        ? existingState.productFabricRules
+        : factoryState.productFabricRules),
+      items: [...shopifyItems, ...preservedItems],
+      orders: [...shopifyOrders, ...missingPreservedOrders],
+      notifications: existingState?.notifications || factoryState.notifications,
+      otps: {},
+    })),
+    affectedOrderIds,
+  };
 };
 
 const normalizeShopDomain = (value: string) => value.replace(/^https?:\/\//, '').replace(/\/+$/, '');
@@ -1970,7 +1974,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         throw new Error('No cached Shopify state exists and Shopify preview is unavailable. Cache was not initialized.');
       }
 
-      payload = buildShopifyPreviewState(previewPayload, buildShopifyShellState(normalizeState({})));
+      payload = buildShopifyPreviewState(previewPayload, buildShopifyShellState(normalizeState({}))).state;
     } else {
       payload = normalizeState({
         users: [],
