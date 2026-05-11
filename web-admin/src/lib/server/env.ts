@@ -124,7 +124,7 @@ export const SHOPIFY_SYNC_INTERVAL_MS = Math.max(
 
 export const SHOPIFY_LOOKBACK_DAYS = Math.max(
   1,
-  Number(process.env.SHOPIFY_LOOKBACK_DAYS || 3650)
+  Number(process.env.SHOPIFY_LOOKBACK_DAYS || 120)
 );
 
 export const SHOPIFY_PREVIEW_ORDERS_FIRST = Math.max(

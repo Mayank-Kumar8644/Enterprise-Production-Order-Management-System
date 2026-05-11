@@ -300,7 +300,16 @@ export function listOrders(
 ): Array<Order & { items: OrderItem[] }> {
   const searchToken = String(filters.search || '').trim().toLowerCase();
 
-  return state.orders
+  // Optimization: Group items by orderId once to avoid nested O(N*M) lookups
+  const itemsByOrderId = new Map<string, OrderItem[]>();
+  (state.items || []).forEach(item => {
+    const id = String(item.orderId || '');
+    const bucket = itemsByOrderId.get(id) || [];
+    bucket.push(item);
+    itemsByOrderId.set(id, bucket);
+  });
+
+  return (state.orders || [])
     .filter((order) => (filters.paymentType ? order.paymentType === filters.paymentType : true))
     .filter((order) => (filters.status ? order.status === filters.status : true))
     .filter((order) => {
@@ -319,7 +328,7 @@ export function listOrders(
     .sort(sortOrders)
     .map((order) => ({
       ...order,
-      items: state.items.filter((item) => item.orderId === order.id),
+      items: itemsByOrderId.get(String(order.id || '')) || [],
     }));
 }
 

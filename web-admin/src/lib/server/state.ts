@@ -37,7 +37,7 @@ import type {
 const STATE_ID_HEADER = 'x-indubindu-state-id';
 const ALLOWED_STATE_IDS = new Set([SHOPIFY_CACHE_STATE_ID]);
 const SHOPIFY_DUE_DATE_MAX_AGE_DAYS = 31;
-const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 730;
+const SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS = 90;
 const SHOPIFY_SYNC_MAX_LOOKBACK_DAYS = 730;
 const SHOPIFY_SYNC_MAX_ORDERS_FIRST = 1200;
 const TERMINAL_ORDER_RETENTION_MS = 2 * 24 * 60 * 60 * 1000;
@@ -1470,7 +1470,13 @@ const forceRefreshPreviewToken = async () => {
   }
 };
 
-export const fetchDirectShopifyPreviewPayload = async (options?: { search?: string; orderQuery?: string; maxOrders?: number; includeProducts?: boolean }): Promise<any | null> => {
+export const fetchDirectShopifyPreviewPayload = async (options?: {
+  search?: string;
+  orderQuery?: string;
+  maxOrders?: number;
+  includeProducts?: boolean;
+  lookbackDays?: number;
+}): Promise<any | null> => {
   const credentials = await resolveDirectShopifyCredentials();
   if (!credentials) return null;
 
@@ -1519,8 +1525,22 @@ export const fetchDirectShopifyPreviewPayload = async (options?: { search?: stri
   };
 
   const searchToken = normalizeSearchToken(String(options?.search || '').trim() || null);
-  const ordersQuery = String(options?.orderQuery || '').trim() || (searchToken ? `name:#${searchToken}` : 'status:open');
-  const activeOnly = ordersQuery.trim().toLowerCase() === 'status:open';
+  const lookbackDays = options?.lookbackDays || SHOPIFY_LOOKBACK_DAYS || 90;
+  const updatedSince = dateDaysAgoKey(lookbackDays);
+
+  let ordersQuery = String(options?.orderQuery || '').trim();
+  if (!ordersQuery) {
+    if (searchToken) {
+      ordersQuery = `name:#${searchToken}`;
+    } else {
+      // Default query: Open orders OR orders updated recently (e.g. last 90 days).
+      // This ensures we catch status changes (fulfilled/cancelled) for recent orders
+      // while keeping the sync fast by not fetching thousands of old closed orders.
+      ordersQuery = `updated_at:>='${updatedSince}'`;
+    }
+  }
+
+  const activeOnly = ordersQuery.includes('status:open');
   const requestedOrders = Math.max(1, Math.min(10000, Math.floor(Number(options?.maxOrders || (searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST))))));
   const requestedProducts = Math.max(250, SHOPIFY_PREVIEW_PRODUCTS_FIRST);
 
@@ -1834,7 +1854,13 @@ export const fetchShopifyPreviewPayload = async (options?: {
 
     if (!response.ok) {
       if (options?.allowSlowFallback) {
-        return await fetchDirectShopifyPreviewPayload({ search: options?.search, orderQuery: options?.orderQuery, maxOrders: options?.ordersFirst, includeProducts: options?.includeProducts });
+        return await fetchDirectShopifyPreviewPayload({
+          search: options?.search,
+          orderQuery: options?.orderQuery,
+          maxOrders: options?.ordersFirst,
+          includeProducts: options?.includeProducts,
+          lookbackDays: normalizedLookbackDays,
+        });
       }
       return null;
     }
@@ -1842,12 +1868,24 @@ export const fetchShopifyPreviewPayload = async (options?: {
     const normalized = normalizePreviewPayloadShape(payload);
     if (normalized) return normalized;
     if (options?.allowSlowFallback) {
-      return await fetchDirectShopifyPreviewPayload({ search: options?.search, orderQuery: options?.orderQuery, maxOrders: options?.ordersFirst, includeProducts: options?.includeProducts });
+      return await fetchDirectShopifyPreviewPayload({
+        search: options?.search,
+        orderQuery: options?.orderQuery,
+        maxOrders: options?.ordersFirst,
+        includeProducts: options?.includeProducts,
+        lookbackDays: normalizedLookbackDays,
+      });
     }
     return null;
   } catch {
     if (options?.allowSlowFallback) {
-      return await fetchDirectShopifyPreviewPayload({ search: options?.search, orderQuery: options?.orderQuery, maxOrders: options?.ordersFirst, includeProducts: options?.includeProducts });
+      return await fetchDirectShopifyPreviewPayload({
+        search: options?.search,
+        orderQuery: options?.orderQuery,
+        maxOrders: options?.ordersFirst,
+        includeProducts: options?.includeProducts,
+        lookbackDays: normalizedLookbackDays,
+      });
     }
     return null;
   }
@@ -1919,6 +1957,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       const previewPayload = await fetchShopifyPreviewPayload({
         timeoutMs: options?.forceSync ? 60_000 : 12_000,
         allowSlowFallback: true,
+        includeProducts: true, // Always include products when initializing
       });
       if (!previewPayload) {
         throw new Error('No cached Shopify state exists and Shopify preview is unavailable. Cache was not initialized.');
@@ -1983,6 +2022,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
     const previewPayload = await fetchShopifyPreviewPayload({
       timeoutMs: options?.forceSync ? 60_000 : 12_000,
       allowSlowFallback: !!options?.forceSync,
+      includeProducts: !!options?.forceSync, // Only include products on forceSync to save time
     });
     if (!previewPayload && options?.forceSync) {
       throw new Error('Shopify preview is unavailable. Cache refresh did not run.');
