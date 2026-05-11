@@ -1241,7 +1241,7 @@ const SHOPIFY_DIRECT_PRODUCTS_QUERY = `#graphql
 
 const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
   query InduBinduShopifySyncOrders($first: Int!, $after: String, $query: String) {
-    orders(first: $first, after: $after, query: $query, sortKey: PROCESSED_AT, reverse: true) {
+    orders(first: $first, after: $after, query: $query, sortKey: UPDATED_AT, reverse: true) {
       nodes {
         id
         name
@@ -1866,7 +1866,7 @@ export const fetchShopifyPreviewPayload = async (options?: {
           orderQuery: options?.orderQuery,
           maxOrders: options?.ordersFirst,
           includeProducts: options?.includeProducts,
-          lookbackDays: normalizedLookbackDays,
+          lookbackDays: options?.history ? 3650 : (SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS || 90),
         });
       }
       return null;
@@ -1880,7 +1880,7 @@ export const fetchShopifyPreviewPayload = async (options?: {
         orderQuery: options?.orderQuery,
         maxOrders: options?.ordersFirst,
         includeProducts: options?.includeProducts,
-        lookbackDays: normalizedLookbackDays,
+        lookbackDays: options?.history ? 3650 : (SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS || 90),
       });
     }
     return null;
@@ -1891,7 +1891,7 @@ export const fetchShopifyPreviewPayload = async (options?: {
         orderQuery: options?.orderQuery,
         maxOrders: options?.ordersFirst,
         includeProducts: options?.includeProducts,
-        lookbackDays: normalizedLookbackDays,
+        lookbackDays: options?.history ? 3650 : (SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS || 90),
       });
     }
     return null;

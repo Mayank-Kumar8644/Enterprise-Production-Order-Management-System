@@ -886,7 +886,7 @@ export default function DashboardPage() {
     }
   };
 
-  const ensureWritableState = () => true;
+  const ensureWritableState = useCallback(() => true, []);
 
   const currentOrders = useMemo(() => {
     if (!payload) return [];
