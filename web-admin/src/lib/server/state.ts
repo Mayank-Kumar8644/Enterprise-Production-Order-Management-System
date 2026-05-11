@@ -82,9 +82,9 @@ const requireSupabaseClient = (): SupabaseClient => {
   return supabase;
 };
 
-const syncNormalizedStateQuietly = async (state: AppState) => {
+const syncNormalizedStateQuietly = async (state: AppState, options?: { affectedOrderIds?: string[] }) => {
   try {
-    await syncNormalizedState(state);
+    await syncNormalizedState(state, options);
   } catch (error) {
     console.warn('Normalized Supabase sync skipped:', (error as Error).message);
   }
