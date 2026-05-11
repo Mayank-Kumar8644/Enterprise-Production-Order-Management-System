@@ -42,7 +42,7 @@ export async function GET(
         return fail('Order not found.', 404);
       }
 
-      const previewState = buildShopifyPreviewState(preview, state, state);
+      const { state: previewState } = buildShopifyPreviewState(preview, state, state);
       const resolvedOrder = previewState.orders.find((entry) => {
         const candidateId = String(entry.id || '').trim();
         const shopifyId = String(entry.shopifyOrderId || '').trim();
