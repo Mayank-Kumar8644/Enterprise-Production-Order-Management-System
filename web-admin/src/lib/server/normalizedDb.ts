@@ -356,41 +356,58 @@ const safeInsertIgnore = async (table: string, rows: Record<string, any>[]) => {
   return true;
 };
 
-export async function syncNormalizedState(state: AppState) {
+export async function syncNormalizedState(state: AppState, options?: { affectedOrderIds?: string[] }) {
   if (!supabase) return false;
   const now = new Date().toISOString();
-  const customers = new Map<string, any>();
+  
+  const affectedSet = options?.affectedOrderIds ? new Set(options.affectedOrderIds) : null;
+  const ordersToProcess = affectedSet 
+    ? (state.orders || []).filter(o => affectedSet.has(String(o.id || '')))
+    : (state.orders || []);
 
-  for (const order of state.orders) {
-    const id = orderCustomerId(order);
-    const existing = customers.get(id) || {
-      id,
-      name: normalizeText(order.customer),
-      email: normalizeEmail(order.customerEmail) || null,
-      phone: normalizeText(order.phone) || null,
-      phone_digits: digits(order.phone).slice(-10) || null,
-      total_orders: 0,
-      delivered_orders: 0,
-      cancelled_orders: 0,
-      rto_orders: 0,
-      total_spent: 0,
-      last_order_at: null,
-      updated_at: now,
-    };
-    const createdAt = normalizeText(order.createdAt);
-    existing.total_orders += 1;
-    existing.total_spent += Number(order.orderValue || 0);
-    if (!existing.last_order_at || Date.parse(createdAt) > Date.parse(existing.last_order_at)) existing.last_order_at = createdAt || null;
-    const countStatus = orderStatusForCounts(order);
-    if (countStatus === 'delivered') existing.delivered_orders += 1;
-    if (countStatus === 'cancelled') {
-      existing.cancelled_orders += 1;
-      existing.rto_orders += 1;
-    }
-    customers.set(id, existing);
+  if (affectedSet && ordersToProcess.length === 0) {
+    // If we only wanted specific orders and none matched, we still might need to update customer stats
+    // but for background syncs, skipping is usually fine unless customer data is critical.
+    // However, to be safe, if it's a background sync, we might just return early.
+    // Let's proceed but only with these orders.
   }
 
-  const orders = state.orders.map((order) => ({
+  const customers = new Map<string, any>();
+  // Note: Customer stats usually need the full state to be accurate.
+  // If we are doing a partial sync, we might skip customer aggregation or use a more clever approach.
+  // For now, let's only aggregate customers if we are doing a full sync (no affectedOrderIds).
+  if (!affectedSet) {
+    for (const order of state.orders) {
+      const id = orderCustomerId(order);
+      const existing = customers.get(id) || {
+        id,
+        name: normalizeText(order.customer),
+        email: normalizeEmail(order.customerEmail) || null,
+        phone: normalizeText(order.phone) || null,
+        phone_digits: digits(order.phone).slice(-10) || null,
+        total_orders: 0,
+        delivered_orders: 0,
+        cancelled_orders: 0,
+        rto_orders: 0,
+        total_spent: 0,
+        last_order_at: null,
+        updated_at: now,
+      };
+      const createdAt = normalizeText(order.createdAt);
+      existing.total_orders += 1;
+      existing.total_spent += Number(order.orderValue || 0);
+      if (!existing.last_order_at || Date.parse(createdAt) > Date.parse(existing.last_order_at)) existing.last_order_at = createdAt || null;
+      const countStatus = orderStatusForCounts(order);
+      if (countStatus === 'delivered') existing.delivered_orders += 1;
+      if (countStatus === 'cancelled') {
+        existing.cancelled_orders += 1;
+        existing.rto_orders += 1;
+      }
+      customers.set(id, existing);
+    }
+  }
+
+  const orders = ordersToProcess.map((order) => ({
     id: order.id,
     shopify_order_id: normalizeText(order.shopifyOrderId) || null,
     order_number: order.orderNumber,
@@ -416,33 +433,35 @@ export async function syncNormalizedState(state: AppState) {
     raw: order,
   }));
 
-  const items = state.items.map((item) => {
-    const productCode = extractCatalogCode(item.sku) || extractCatalogCode(item.productName);
-    return {
-      id: item.id,
-      order_id: item.orderId,
-      order_number: item.orderNumber,
-      product_name: normalizeText(item.productName),
-      product_code: productCode || null,
-      production_codes: productionCodesForCatalogCode(productCode),
-      sku: normalizeText(item.sku) || null,
-      size: normalizeSize(item.size),
-      quantity: Math.max(1, Number(item.quantity || 1)),
-      unit_price: Number(item.unitPrice || 0),
-      line_price: Number(item.linePrice || 0),
-      image_url: normalizeText(item.productImage) || null,
-      variant_id: normalizeText(item.variantId) || null,
-      barcode: normalizeText(item.barcode) || null,
-      workflow_status: item.currentStage || item.workflowStatus || 'pendingConfirmation',
-      inventory_status: item.inventoryStatus || null,
-      inventory_used: typeof item.inventoryUsed === 'boolean' ? item.inventoryUsed : null,
-      inventory_quantity_used: Math.max(0, Number(item.inventoryQuantityUsed || 0)),
-      item_notes: normalizeText(item.itemNotes || item.customerNote) || null,
-      created_at: normalizeText(item.createdAt) || now,
-      due_date: normalizeText(item.dueDate).slice(0, 10) || null,
-      raw: item,
-    };
-  });
+  const items = (state.items || [])
+    .filter(item => !affectedSet || affectedSet.has(String(item.orderId || '')))
+    .map((item) => {
+      const productCode = extractCatalogCode(item.sku) || extractCatalogCode(item.productName);
+      return {
+        id: item.id,
+        order_id: item.orderId,
+        order_number: item.orderNumber,
+        product_name: normalizeText(item.productName),
+        product_code: productCode || null,
+        production_codes: productionCodesForCatalogCode(productCode),
+        sku: normalizeText(item.sku) || null,
+        size: normalizeSize(item.size),
+        quantity: Math.max(1, Number(item.quantity || 1)),
+        unit_price: Number(item.unitPrice || 0),
+        line_price: Number(item.linePrice || 0),
+        image_url: normalizeText(item.productImage) || null,
+        variant_id: normalizeText(item.variantId) || null,
+        barcode: normalizeText(item.barcode) || null,
+        workflow_status: item.currentStage || item.workflowStatus || 'pendingConfirmation',
+        inventory_status: item.inventoryStatus || null,
+        inventory_used: typeof item.inventoryUsed === 'boolean' ? item.inventoryUsed : null,
+        inventory_quantity_used: Math.max(0, Number(item.inventoryQuantityUsed || 0)),
+        item_notes: normalizeText(item.itemNotes || item.customerNote) || null,
+        created_at: normalizeText(item.createdAt) || now,
+        due_date: normalizeText(item.dueDate).slice(0, 10) || null,
+        raw: item,
+      };
+    });
 
   const inventoryByProduct = new Map<string, ReadyInventory[]>();
   for (const row of state.inventory) {

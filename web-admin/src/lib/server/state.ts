@@ -2032,7 +2032,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
     }
     if (previewPayload) {
       const sourceState = nextState;
-      const rebuiltState = buildShopifyPreviewState(previewPayload, sourceState, nextState);
+      const { state: rebuiltState, affectedOrderIds } = buildShopifyPreviewState(previewPayload, sourceState, nextState);
       if (signatureForState(rebuiltState) !== signatureForState(nextState)) {
         nextState = rebuiltState;
         const { error: upsertError } = await supabaseClient
@@ -2046,7 +2046,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         if (upsertError) {
           throw new Error(`Failed to write state to Supabase: ${upsertError.message}`);
         }
-        await syncNormalizedStateQuietly(nextState);
+        await syncNormalizedStateQuietly(nextState, { affectedOrderIds });
       }
     }
   }
