@@ -43,7 +43,7 @@ export async function GET(request: Request) {
     if (stateId === SHOPIFY_CACHE_STATE_ID && search && orders.length === 0) {
       const previewPayload = await fetchShopifyPreviewPayload({ search, allowSlowFallback: true });
       if (previewPayload?.ok) {
-        const temporaryState = buildShopifyPreviewState(previewPayload, state, state);
+        const { state: temporaryState } = buildShopifyPreviewState(previewPayload, state, state);
         orders = listOrders(temporaryState, {
           search,
           paymentType: paymentType || undefined,
