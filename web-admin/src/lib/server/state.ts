@@ -1730,6 +1730,15 @@ export const fetchShopifyPreviewPayload = async (options?: {
   if (!SHOPIFY_SYNC_FROM_PREVIEW) return null;
 
   if (!SHOPIFY_PREVIEW_URL) return null;
+
+  const requestedLookbackDays = Number.parseInt(
+    String(options?.history ? 3650 : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
+    10
+  );
+  const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
+    ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
+    : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
+
   const fetchPreview = async (forceRefreshToken = false) => {
     let timeoutId: ReturnType<typeof setTimeout> | null = null;
     try {
@@ -1743,13 +1752,7 @@ export const fetchShopifyPreviewPayload = async (options?: {
         ? Math.max(10, Math.min(SHOPIFY_SYNC_MAX_ORDERS_FIRST, requestedOrdersFirst))
         : SHOPIFY_SYNC_MAX_ORDERS_FIRST;
       url.searchParams.set('ordersFirst', String(normalizedOrdersFirst));
-      const requestedLookbackDays = Number.parseInt(
-        String(url.searchParams.get('lookbackDays') || SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS),
-        10
-      );
-      const normalizedLookbackDays = Number.isFinite(requestedLookbackDays)
-        ? Math.max(SHOPIFY_DUE_DATE_MAX_AGE_DAYS, Math.min(SHOPIFY_SYNC_MAX_LOOKBACK_DAYS, requestedLookbackDays))
-        : SHOPIFY_SYNC_DEFAULT_LOOKBACK_DAYS;
+
       url.searchParams.set('lookbackDays', String(normalizedLookbackDays));
       if (!url.searchParams.get('excludeTerminal')) {
         url.searchParams.set('excludeTerminal', '1');
