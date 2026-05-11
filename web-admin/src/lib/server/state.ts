@@ -1198,8 +1198,8 @@ const SHOPIFY_DIRECT_SHOP_QUERY = `#graphql
 `;
 
 const SHOPIFY_DIRECT_PRODUCTS_QUERY = `#graphql
-  query InduBinduShopifySyncProducts($first: Int!, $after: String) {
-    products(first: $first, after: $after, sortKey: UPDATED_AT, reverse: true) {
+  query InduBinduShopifySyncProducts($first: Int!, $after: String, $query: String) {
+    products(first: $first, after: $after, query: $query) {
       nodes {
         id
         title
@@ -1527,15 +1527,13 @@ export const fetchDirectShopifyPreviewPayload = async (options?: {
   const searchToken = normalizeSearchToken(String(options?.search || '').trim() || null);
   const lookbackDays = options?.lookbackDays || SHOPIFY_LOOKBACK_DAYS || 90;
   const updatedSince = dateDaysAgoKey(lookbackDays);
+  const productsQuery = `updated_at:>='${updatedSince}'`;
 
   let ordersQuery = String(options?.orderQuery || '').trim();
   if (!ordersQuery) {
     if (searchToken) {
       ordersQuery = `name:#${searchToken}`;
     } else {
-      // Default query: Open orders OR orders updated recently (e.g. last 90 days).
-      // This ensures we catch status changes (fulfilled/cancelled) for recent orders
-      // while keeping the sync fast by not fetching thousands of old closed orders.
       ordersQuery = `updated_at:>='${updatedSince}'`;
     }
   }
@@ -1544,56 +1542,62 @@ export const fetchDirectShopifyPreviewPayload = async (options?: {
   const requestedOrders = Math.max(1, Math.min(10000, Math.floor(Number(options?.maxOrders || (searchToken ? 250 : Math.max(5000, SHOPIFY_PREVIEW_ORDERS_FIRST))))));
   const requestedProducts = Math.max(250, SHOPIFY_PREVIEW_PRODUCTS_FIRST);
 
-  const shopData = await runQuery(credentials, SHOPIFY_DIRECT_SHOP_QUERY);
+  // Parallelize the three main fetch branches
+  const [shopData, { productNodes }, { orderNodes, lastPageInfo }] = await Promise.all([
+    runQuery(credentials, SHOPIFY_DIRECT_SHOP_QUERY),
+    (async () => {
+      const nodes: any[] = [];
+      let hasNext = options?.includeProducts !== false;
+      let cursor: string | null = null;
+      let page = 0;
+      const maxPages = Math.max(20, Math.ceil(Math.max(requestedProducts, 2500) / 250) + 10);
 
-  const productNodes: any[] = [];
-  let productsHasNext = options?.includeProducts !== false;
-  let productsCursor: string | null = null;
-  let productPage = 0;
-  const productMaxPages = Math.max(20, Math.ceil(Math.max(requestedProducts, 2500) / 250) + 10);
+      while (hasNext && page < maxPages) {
+        const batchSize = 250;
+        const productsData = await runQuery(credentials, SHOPIFY_DIRECT_PRODUCTS_QUERY, {
+          first: batchSize,
+          after: cursor,
+          query: productsQuery,
+        });
 
-  while (productsHasNext && productPage < productMaxPages) {
-    const batchSize = 250;
-    const productsData = await runQuery(credentials, SHOPIFY_DIRECT_PRODUCTS_QUERY, {
-      first: batchSize,
-      after: productsCursor,
-    });
+        const batchNodes = productsData?.products?.nodes || [];
+        const pageInfo = productsData?.products?.pageInfo || null;
+        nodes.push(...batchNodes);
+        hasNext = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
+        cursor = pageInfo?.endCursor || null;
+        page += 1;
+        if (!batchNodes.length) break;
+      }
+      return { productNodes: nodes };
+    })(),
+    (async () => {
+      const nodes: any[] = [];
+      let hasNextPage = true;
+      let afterCursor: string | null = null;
+      let lastPageInfo: any = null;
+      let pageCount = 0;
+      const maxPages = Math.max(20, Math.ceil(requestedOrders / 100) + 10);
 
-    const nodes = productsData?.products?.nodes || [];
-    const pageInfo = productsData?.products?.pageInfo || null;
-    productNodes.push(...nodes);
-    productsHasNext = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
-    productsCursor = pageInfo?.endCursor || null;
-    productPage += 1;
+      while (hasNextPage && nodes.length < requestedOrders && pageCount < maxPages) {
+        const batchSize = Math.min(100, requestedOrders - nodes.length);
+        const ordersData = await runQuery(credentials, SHOPIFY_DIRECT_ORDERS_QUERY, {
+          first: batchSize,
+          after: afterCursor,
+          query: ordersQuery,
+        });
 
-    if (!nodes.length) break;
-  }
-
-  const orderNodes: any[] = [];
-  let hasNextPage = true;
-  let afterCursor: string | null = null;
-  let lastPageInfo: any = null;
-  let pageCount = 0;
-  const maxPages = Math.max(20, Math.ceil(requestedOrders / 100) + 10);
-
-  while (hasNextPage && orderNodes.length < requestedOrders && pageCount < maxPages) {
-    const batchSize = Math.min(100, requestedOrders - orderNodes.length);
-    const ordersData = await runQuery(credentials, SHOPIFY_DIRECT_ORDERS_QUERY, {
-      first: batchSize,
-      after: afterCursor,
-      query: ordersQuery,
-    });
-
-    const nodes = ordersData?.orders?.nodes || [];
-    const pageInfo = ordersData?.orders?.pageInfo || null;
-    orderNodes.push(...nodes);
-    lastPageInfo = pageInfo;
-    hasNextPage = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
-    afterCursor = pageInfo?.endCursor || null;
-    pageCount += 1;
-
-    if (!nodes.length) break;
-  }
+        const batchNodes = ordersData?.orders?.nodes || [];
+        const pageInfo = ordersData?.orders?.pageInfo || null;
+        nodes.push(...batchNodes);
+        lastPageInfo = pageInfo;
+        hasNextPage = !!pageInfo?.hasNextPage && !!pageInfo?.endCursor;
+        afterCursor = pageInfo?.endCursor || null;
+        pageCount += 1;
+        if (!batchNodes.length) break;
+      }
+      return { orderNodes: nodes, lastPageInfo };
+    })(),
+  ]);
 
   const products = productNodes.map((product: any) => ({
     id: product.id,
