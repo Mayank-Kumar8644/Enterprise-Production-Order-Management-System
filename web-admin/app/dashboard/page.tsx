@@ -1388,6 +1388,7 @@ export default function DashboardPage() {
       const updatedOrder = updated?.order;
       if (updatedOrder) {
         applyOrderPatch(updatedOrder);
+        (updatedOrder.items || []).forEach((item) => applyItemPatch(item));
       } else {
         await loadOrdersPage();
       }
@@ -2618,7 +2619,10 @@ export default function DashboardPage() {
       const updates = await Promise.all(selectedPendingOrderIds.map((orderId) => (
         apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, { action: 'confirm' }, stateId)
       )));
-      updates.forEach((update) => applyOrderPatch(update?.order));
+      updates.forEach((update) => {
+        applyOrderPatch(update?.order);
+        (update?.order?.items || []).forEach((item) => applyItemPatch(item));
+      });
       setSelectedOrderRows({});
       showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
     } catch (err) {
@@ -2628,7 +2632,7 @@ export default function DashboardPage() {
     } finally {
       setSaving(false);
     }
-  }, [selectedPendingOrderIds, showNotice, stateId, applyOrderPatch]);
+  }, [selectedPendingOrderIds, showNotice, stateId, applyOrderPatch, applyItemPatch]);
 
   const manufacturingItems = useMemo(() => {
     if (!payload) return [] as Array<ItemRow & { order: OrderRow }>;
