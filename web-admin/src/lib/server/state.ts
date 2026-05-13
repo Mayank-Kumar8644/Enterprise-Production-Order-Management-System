@@ -137,6 +137,14 @@ const extractCatalogCode = (value: unknown) => {
   return matches?.length ? String(matches[matches.length - 1]).toUpperCase() : '';
 };
 
+const splitProductionCodesForCatalogCode = (value: unknown) => {
+  const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
+  const match = code.match(/^KS(.+)D$/);
+  if (!match) return [code].filter(Boolean);
+  const body = match[1];
+  return [`KK${body}`, `KP${body}`];
+};
+
 const isGenericVariantSku = (value: unknown) => {
   const token = String(value || '').trim();
   if (!token) return true;
@@ -1008,67 +1016,74 @@ export const buildShopifyPreviewState = (
           .join(' | ')
         : undefined;
 
-      for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
-        const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineItemToken}-${bundleIndex + 1}`;
-        const barcode = `${orderId}-${itemId}`;
-        const defaultStage: WorkflowStage =
-          status === 'shipped' ? 'shipped'
-            : status === 'delivered' ? 'delivered'
-              : status === 'cancelled' ? 'cancelled'
-                : 'pendingConfirmation';
-              const pieceKey = buildItemPieceKey(
-                orderId,
-                String(lineItem?.sku || `${orderId}-${lineItemToken}`),
-                String(lineItem?.variantTitle || 'N/A'),
-                String(lineItem?.variantId || ''),
-                bundleIndex + 1,
-              );
-              const previousItem = consumePreviousItem(previousItemsById.get(itemId))
-                || consumePreviousItem(pickUnusedFromBucket(previousItemsByPieceKey.get(pieceKey)));
-        const currentStage = previousItem?.currentStage || defaultStage;
+      const sourceSku = String(lineItem?.sku || `${orderId}-${lineItemToken}`);
+      const productionCodes = splitProductionCodesForCatalogCode(sourceSku);
 
-        shopifyItems.push({
-          id: itemId,
-          orderId,
-          orderNumber,
-          customerNote: itemNotes || String(order?.note || '').trim() || undefined,
-          adminNote: previousItem?.adminNote,
-          productName: String(lineItem?.title || 'Shopify Item'),
-          sku: String(lineItem?.sku || `${orderId}-${lineIndex + 1}`),
-          size: String(lineItem?.variantTitle || 'N/A'),
-          quantity: 1,
-          productImage: imageUrl,
-          variantId: String(lineItem?.variantId || '').trim() || undefined,
-          barcode,
-          workflowStatus: currentStage,
-          currentStage,
-          inventoryUsed: typeof previousItem?.inventoryUsed === 'boolean' ? previousItem.inventoryUsed : undefined,
-          inventoryQuantityUsed: previousItem?.inventoryQuantityUsed ?? 0,
-          inventorySource: previousItem?.inventorySource,
-          inventoryStatus: previousItem?.inventoryStatus || 'pending',
-          qrGeneratedAt: previousItem?.qrGeneratedAt,
-          qrGeneratedBy: previousItem?.qrGeneratedBy,
-          itemNotes,
-          customer: customerName,
-          customerPhone,
-          customerEmail,
-          unitPrice,
-          linePrice: quantity > 0 ? (lineTotal / quantity) : lineTotal,
-          currencyCode,
-          metafields: normalizeMetafields(lineItem?.metafields).length
-            ? normalizeMetafields(lineItem?.metafields)
-            : attributesToMetafields(lineItem?.customAttributes),
-          dueDate: computedDueDate,
-          createdAt,
-          handworkRequired: previousItem?.handworkRequired ?? false,
-          priority: previousItem?.priority || 'medium',
-          stageTimeline: Array.isArray(previousItem?.stageTimeline) && previousItem.stageTimeline.length
-            ? previousItem.stageTimeline
-            : [{ stage: currentStage, startedAt: currentStage === 'pendingConfirmation' ? createdAtIso : new Date().toISOString() }],
-          qcDecision: previousItem?.qcDecision,
-          assignedWorkerId: previousItem?.assignedWorkerId,
-          assignedWorkerName: previousItem?.assignedWorkerName,
-        });
+      for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
+        for (let pieceIndex = 0; pieceIndex < productionCodes.length; pieceIndex += 1) {
+          const pieceCode = productionCodes[pieceIndex] || sourceSku;
+          const pieceOrdinal = (bundleIndex * productionCodes.length) + pieceIndex + 1;
+          const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineItemToken}-${pieceOrdinal}`;
+          const barcode = `${orderId}-${itemId}`;
+          const defaultStage: WorkflowStage =
+            status === 'shipped' ? 'shipped'
+              : status === 'delivered' ? 'delivered'
+                : status === 'cancelled' ? 'cancelled'
+                  : 'pendingConfirmation';
+          const pieceKey = buildItemPieceKey(
+            orderId,
+            pieceCode,
+            String(lineItem?.variantTitle || 'N/A'),
+            String(lineItem?.variantId || ''),
+            pieceOrdinal,
+          );
+          const previousItem = consumePreviousItem(previousItemsById.get(itemId))
+            || consumePreviousItem(pickUnusedFromBucket(previousItemsByPieceKey.get(pieceKey)));
+          const currentStage = previousItem?.currentStage || defaultStage;
+
+          shopifyItems.push({
+            id: itemId,
+            orderId,
+            orderNumber,
+            customerNote: itemNotes || String(order?.note || '').trim() || undefined,
+            adminNote: previousItem?.adminNote,
+            productName: String(lineItem?.title || 'Shopify Item'),
+            sku: pieceCode,
+            size: String(lineItem?.variantTitle || 'N/A'),
+            quantity: 1,
+            productImage: imageUrl,
+            variantId: String(lineItem?.variantId || '').trim() || undefined,
+            barcode,
+            workflowStatus: currentStage,
+            currentStage,
+            inventoryUsed: typeof previousItem?.inventoryUsed === 'boolean' ? previousItem.inventoryUsed : undefined,
+            inventoryQuantityUsed: previousItem?.inventoryQuantityUsed ?? 0,
+            inventorySource: previousItem?.inventorySource,
+            inventoryStatus: previousItem?.inventoryStatus || 'pending',
+            qrGeneratedAt: previousItem?.qrGeneratedAt,
+            qrGeneratedBy: previousItem?.qrGeneratedBy,
+            itemNotes,
+            customer: customerName,
+            customerPhone,
+            customerEmail,
+            unitPrice,
+            linePrice: quantity > 0 ? (lineTotal / quantity) : lineTotal,
+            currencyCode,
+            metafields: normalizeMetafields(lineItem?.metafields).length
+              ? normalizeMetafields(lineItem?.metafields)
+              : attributesToMetafields(lineItem?.customAttributes),
+            dueDate: computedDueDate,
+            createdAt,
+            handworkRequired: previousItem?.handworkRequired ?? false,
+            priority: previousItem?.priority || 'medium',
+            stageTimeline: Array.isArray(previousItem?.stageTimeline) && previousItem.stageTimeline.length
+              ? previousItem.stageTimeline
+              : [{ stage: currentStage, startedAt: currentStage === 'pendingConfirmation' ? createdAtIso : new Date().toISOString() }],
+            qcDecision: previousItem?.qcDecision,
+            assignedWorkerId: previousItem?.assignedWorkerId,
+            assignedWorkerName: previousItem?.assignedWorkerName,
+          });
+        }
       }
     });
 
