@@ -353,11 +353,11 @@ export default function OrderDetailsPage() {
 
     source.forEach((item) => {
       const isSplit = !!getSubItemLabel(item);
-      const key = [item.productName, isSplit ? (item.parentSku || item.sku) : item.sku, item.size].join('::');
+      const key = isSplit ? item.id : [item.productName, item.sku, item.size].join('::');
       const entry = groups.get(key) || {
         key,
         title: item.productName,
-        sku: isSplit ? (item.parentSku || item.sku) : item.sku,
+        sku: item.displaySku || item.sku,
         size: item.size,
         quantity: 0,
         unitPrice: Number(item.unitPrice || 0),
