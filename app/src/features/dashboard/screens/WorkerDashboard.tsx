@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, ActivityIndicator, ScrollView,
-  Image, StyleSheet, RefreshControl, TextInput, Platform
+  Image, StyleSheet, RefreshControl, TextInput, Platform, InteractionManager
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -10,13 +10,13 @@ import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem, Worker } from '../../../types';
-import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
-  cutting:  ['readyForCutting', 'inCutting', 'confirmed', 'inventoryCheck'],
+  cutting:  ['readyForCutting', 'inCutting'],
   tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc:       ['readyForQc'],
@@ -24,6 +24,11 @@ const ROLE_STAGES: Record<string, string[]> = {
 };
 
 const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage || item.workflowStatus || '').trim();
+
+const getTimelineWorker = (item: ManufacturingItem, stageName: string) => {
+  const entry = [...(item.stageTimeline || [])].reverse().find((row) => row.stage === stageName);
+  return entry?.workerName || '';
+};
 
 function StageBadge({ stage }: { stage: string }) {
   const sc = (Colors.stages as any)[stage] || Colors.stages.default;
@@ -87,21 +92,33 @@ export const WorkerDashboard = () => {
       const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] as Worker[] }));
       const merged = results.flatMap(r => r.data);
       const unique = merged.filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
-      // Sort: assigned-to-me first, then by priority
+      
       const priorityOrder = ['urgent', 'high', 'medium', 'low'];
-      const stageOrder = new Map(stagesForRole.map((stage, index) => [stage, index] as const));
       unique.sort((a, b) => {
-        const aMe = a.assignedWorkerId === user?.id ? -1 : 0;
-        const bMe = b.assignedWorkerId === user?.id ? -1 : 0;
+        // Rule 1: Mine first
+        const aMe = a.assignedWorkerId === user?.id ? -1 : 1;
+        const bMe = b.assignedWorkerId === user?.id ? -1 : 1;
         if (aMe !== bMe) return aMe - bMe;
-        const aStage = stageOrder.get(getEffectiveStage(a)) ?? Number.MAX_SAFE_INTEGER;
-        const bStage = stageOrder.get(getEffectiveStage(b)) ?? Number.MAX_SAFE_INTEGER;
-        if (aStage !== bStage) return aStage - bStage;
-        return priorityOrder.indexOf(a.priority) - priorityOrder.indexOf(b.priority);
+
+        // Rule 2: Priority
+        const priorityScore = (p: string) => priorityOrder.indexOf(p);
+        const aPrio = priorityScore(a.priority);
+        const bPrio = priorityScore(b.priority);
+        if (aPrio !== bPrio) return aPrio - bPrio;
+
+        // Rule 3: Recently moved to current stage
+        const getMoveTime = (item: ManufacturingItem) => {
+          const currentStage = getEffectiveStage(item);
+          const entry = [...(item.stageTimeline || [])].reverse().find(t => t.stage === currentStage);
+          return entry?.startedAt ? new Date(entry.startedAt).getTime() : 0;
+        };
+        return getMoveTime(b) - getMoveTime(a);
       });
       setAllItems(unique);
       setFiltered(unique);
-      void prefetchItemsMedia(unique);
+      InteractionManager.runAfterInteractions(() => {
+        void prefetchItemsMedia(unique.slice(0, 8));
+      });
       const workerRow = (workerRes.data || []).find((entry) => entry.id === user?.id) || null;
       setMyEarnings(Number(workerRow?.earningsToday || 0));
       setMyProfile(workerRow);
@@ -119,7 +136,9 @@ export const WorkerDashboard = () => {
 
   useFocusEffect(
     useCallback(() => {
-      void fetchQueue();
+      void refreshActiveDatabase().catch(() => undefined).finally(() => {
+        void fetchQueue();
+      });
       return undefined;
     }, [fetchQueue])
   );
@@ -144,12 +163,20 @@ export const WorkerDashboard = () => {
   };
 
   const visibleItems = useMemo(() => {
-    return stageFilter === 'all' ? filtered : filtered.filter((item) => getEffectiveStage(item) === stageFilter);
-  }, [filtered, stageFilter]);
+    let base = stageFilter === 'all' ? filtered : filtered.filter((item) => getEffectiveStage(item) === stageFilter);
+    // User Request: Hide confirmed orders from the "All" manufacturing view
+    if (stageFilter === 'all') {
+      base = base.filter(i => getEffectiveStage(i) !== 'confirmed');
+    }
+    return base;
+  }, [filtered, stageFilter, getEffectiveStage]);
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
     const isAssigned = item.assignedWorkerId === user?.id;
     const primaryImage = getPrimaryItemImage(item);
+    const cutterName = getTimelineWorker(item, 'inCutting') || item.assignedWorkerName || '';
+    const tailorName = getTimelineWorker(item, 'inStitching') || getTimelineWorker(item, 'readyForStitching') || '';
+    const handworkName = getTimelineWorker(item, 'inHandwork') || (item.assignedWorkerName || '');
     return (
       <TouchableOpacity
         style={[s.card, isAssigned && s.cardAssigned]}
@@ -173,12 +200,19 @@ export const WorkerDashboard = () => {
               </View>
               <StageBadge stage={getEffectiveStage(item)} />
             </View>
-            <Text style={s.customer}>{item.customer}  ·  Ordered: {new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
+            <Text style={s.customer}>{item.customer}  ·  Order date: {new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
             {isAssigned && (
               <View style={s.assignedTag}>
                 <Text style={s.assignedTagText}>Assigned to me</Text>
               </View>
             )}
+            {user?.role === 'handwork' ? (
+              <View style={s.roleMetaWrap}>
+                <Text style={s.roleMetaText}>Cutter: {cutterName || 'Unassigned'}</Text>
+                <Text style={s.roleMetaText}>Tailor: {tailorName || 'Unassigned'}</Text>
+                <Text style={s.roleMetaText}>Assigned to (handwork): {handworkName || 'Unassigned'}</Text>
+              </View>
+            ) : null}
             {item.rejectionReason && (
               <Text style={s.reworkReason} numberOfLines={1}>Rework: {item.rejectionReason}</Text>
             )}
@@ -423,6 +457,8 @@ const s = StyleSheet.create({
   assignedTag:   { alignSelf: 'flex-start', backgroundColor: Colors.brandDim, paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm, marginTop: 8 },
   assignedTagText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
   reworkReason:  { ...Typography.xs, color: Colors.danger, marginTop: 6, fontWeight: '600' },
+  roleMetaWrap:  { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: Colors.border, gap: 2 },
+  roleMetaText:   { ...Typography.xs, color: Colors.textSecondary, fontWeight: '600' },
 
   stageBadge:    { paddingHorizontal: 8, paddingVertical: 4, borderRadius: Radius.sm, borderWidth: 1 },
   stageBadgeText:{ ...Typography.xs, fontWeight: '800' },

@@ -35,7 +35,7 @@ const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'ha
 
 type ActionButton = {
   label: string;
-  kind: 'transition' | 'unassign' | 'qcApprove' | 'qcReject';
+  kind: 'transition' | 'unassign' | 'qcStart' | 'qcApprove' | 'qcReject';
   nextStage?: string;
   requiresConfirm?: boolean;
 };
@@ -85,8 +85,7 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
   },
   qc: {
     readyForQc: [
-      { label: 'Approve QC', kind: 'qcApprove' },
-      { label: 'Reject QC', kind: 'qcReject' },
+      { label: 'Start QC', kind: 'qcStart' },
     ],
   },
   packing: {
@@ -595,7 +594,7 @@ export const ItemDetailScreen = () => {
 
           <View style={s.metaGrid}>
             <Meta label="Customer" value={item.customer} />
-            <Meta label="Ordered" value={new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} />
+            <Meta label="Order Date" value={new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} />
             <Meta label="Priority" value={item.priority.toUpperCase()} color={(Colors.priority as any)[item.priority]} />
             <Meta label="Handwork" value={item.handworkRequired ? 'REQUIRED' : 'NO'} />
           </View>
@@ -706,20 +705,14 @@ export const ItemDetailScreen = () => {
                 {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
               </TouchableOpacity>
               ) : null
-            ) : 'kind' in a && a.kind === 'qcApprove' ? (
+            ) : 'kind' in a && a.kind === 'qcStart' ? (
               <TouchableOpacity
                 key={i}
                 style={[s.actionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
-                onPress={() => handleQc(true)}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
-              </TouchableOpacity>
-            ) : 'kind' in a && a.kind === 'qcReject' ? (
-              <TouchableOpacity
-                key={i}
-                style={[s.actionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
-                onPress={() => setShowQcModal(true)}
+                onPress={() => {
+                  setQcReason(item?.rejectionReason || '');
+                  setShowQcModal(true);
+                }}
                 disabled={actionLoading || !canAct}
               >
                 {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
@@ -835,11 +828,30 @@ export const ItemDetailScreen = () => {
             />
 
             <View style={s.modalActions}>
-              <TouchableOpacity style={[s.mBtn, s.mBtnReject, !qcReason.trim() && s.mBtnDisabled]} onPress={() => handleQc(false)} disabled={!qcReason.trim()}>
+              <TouchableOpacity
+                style={[s.mBtn, s.mBtnReject, !qcReason.trim() && s.mBtnDisabled]}
+                onPress={() => {
+                  if (!qcReason.trim()) return;
+                  Alert.alert('Confirm QC Rejection', 'Reject this item and send it to rework?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Reject', style: 'destructive', onPress: () => { void handleQc(false); } },
+                  ]);
+                }}
+                disabled={!qcReason.trim() || actionLoading}
+              >
                 <Text style={s.mBtnText}>Reject</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[s.mBtn, s.mBtnApprove]} onPress={() => handleQc(true)}>
-                <Text style={s.mBtnText}>Approve</Text>
+              <TouchableOpacity
+                style={[s.mBtn, s.mBtnApprove]}
+                onPress={() => {
+                  Alert.alert('Confirm QC Approval', 'Approve this item and send it to packaging?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Accept', onPress: () => { void handleQc(true); } },
+                  ]);
+                }}
+                disabled={actionLoading}
+              >
+                <Text style={s.mBtnText}>Accept</Text>
               </TouchableOpacity>
             </View>
             <TouchableOpacity style={s.mCancel} onPress={() => setShowQcModal(false)}><Text style={s.mCancelText}>Cancel</Text></TouchableOpacity>
