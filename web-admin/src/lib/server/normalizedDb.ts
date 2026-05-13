@@ -1173,11 +1173,13 @@ const lineItemDedupeKey = (item: any) => {
   const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
   const itemId = normalizeText(item.id);
   const rawId = normalizeText(raw.id);
+  const rawChildSku = normalizeText(raw.childSku);
+  const rawDisplaySku = normalizeText(raw.displaySku);
   const rawLineId = (rawId.startsWith('gid://shopify/LineItem/') ? rawId.replace(/^gid:\/\/shopify\/LineItem\//, '') : '')
     || rawId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
     || itemId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
     || '';
-  if (rawLineId) return `${normalizeText(item.order_id)}:${rawLineId}:${normalizeSize(item.size)}`;
+  if (rawLineId) return `${normalizeText(item.order_id)}:${rawLineId}:${rawChildSku || rawDisplaySku || normalizeText(item.sku)}:${normalizeSize(item.size)}`;
   return `${normalizeText(item.order_id)}:${normalizeText(item.variant_id)}:${normalizeText(item.sku)}:${normalizeSize(item.size)}:${normalizeText(item.product_name)}`;
 };
 
