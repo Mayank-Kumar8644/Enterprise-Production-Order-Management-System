@@ -329,15 +329,6 @@ export default function OrderDetailsPage() {
   }, [customerHistoryKey, loadCustomerHistory]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
-  const subtotal = useMemo(
-    () => (order?.items || []).reduce((sum, item) => {
-      const line = Number(item.linePrice || 0);
-      if (line > 0) return sum + line;
-      const unit = Number(item.unitPrice || 0);
-      return sum + (unit * Math.max(1, Number(item.quantity || 1)));
-    }, 0),
-    [order?.items]
-  );
   const timelineComments = useMemo(() => {
     const rows = [...(order?.timelineComments || [])];
     return rows.sort((a, b) => Date.parse(String(b.createdAt || '')) - Date.parse(String(a.createdAt || '')));
@@ -347,6 +338,7 @@ export default function OrderDetailsPage() {
       .filter((item) => item.qcDecision && !item.qcDecision.approved)
       .map((item) => ({
         id: item.id,
+        productName: item.productName,
         label: getSubItemLabel(item) || item.displaySku || item.sku,
         reason: item.qcDecision?.rejectionReason || 'No reason provided.',
         inspectedAt: item.qcDecision?.inspectedAt || '',
@@ -363,6 +355,8 @@ export default function OrderDetailsPage() {
       unitPrice: number;
       linePrice: number;
       image?: string;
+      representativeId: string;
+      representativeItem: ItemRow;
       subItems: Array<{ label: string; status: string; sku: string }>;
     }>();
 
@@ -377,19 +371,34 @@ export default function OrderDetailsPage() {
         unitPrice: Number(item.unitPrice || 0),
         linePrice: 0,
         image: item.productImage,
+        representativeId: item.id,
+        representativeItem: item,
         subItems: [],
       };
-      entry.quantity += Math.max(1, Number(item.quantity || 1));
-      entry.linePrice += Number(item.linePrice || item.unitPrice || 0);
+      entry.quantity = Math.max(entry.quantity, Math.max(1, Number(item.quantity || 1)));
+      entry.linePrice = Math.max(entry.linePrice, Number(item.linePrice || item.unitPrice || 0));
       if (!entry.image && item.productImage) entry.image = item.productImage;
       if (!entry.unitPrice && Number(item.unitPrice || 0) > 0) entry.unitPrice = Number(item.unitPrice || 0);
       const label = getSubItemLabel(item);
       if (label) entry.subItems.push({ label, status: item.currentStage || item.workflowStatus || 'unknown', sku: item.displaySku || item.sku });
+      if (!entry.representativeId || (entry.subItems.length && label === 'Kurta')) {
+        entry.representativeId = item.id;
+        entry.representativeItem = item;
+      }
       groups.set(key, entry);
     });
 
     return [...groups.values()];
   }, [order?.items]);
+  const subtotal = useMemo(
+    () => groupedItems.reduce((sum, item) => {
+      const line = Number(item.linePrice || 0);
+      if (line > 0) return sum + line;
+      const unit = Number(item.unitPrice || 0);
+      return sum + (unit * Math.max(1, Number(item.quantity || 1)));
+    }, 0),
+    [groupedItems]
+  );
 
   const goBack = useCallback(() => {
     router.replace('/dashboard?tab=orders');
@@ -575,11 +584,6 @@ export default function OrderDetailsPage() {
                                   <strong>{item.title}</strong>
                                 )}
                                 <p>{item.sku} • {item.size}</p>
-                                {item.subItems.length ? (
-                                  <p className="field-hint">
-                                    {item.subItems.map((sub) => `${sub.label}: ${sub.status}`).join(' • ')}
-                                  </p>
-                                ) : null}
                               </div>
                             </div>
                             <div className="order-line-price">
@@ -697,7 +701,7 @@ export default function OrderDetailsPage() {
                   <div className="stack-list">
                     {qcRejections.map((entry) => (
                       <div key={entry.id} className="mini-row">
-                        <strong>{entry.label}</strong>
+                        <strong>{entry.productName} - {entry.label}</strong>
                         <span>{entry.reason}</span>
                       </div>
                     ))}
@@ -722,77 +726,84 @@ export default function OrderDetailsPage() {
                 </tr>
               </thead>
               <tbody>
-                {order.items.map((item) => (
-                  <tr key={item.id}>
+                {groupedItems.map((item) => (
+                  <tr key={item.key}>
                     <td>
-                      {item.productImage ? (
+                      {item.image || item.representativeItem.productImage ? (
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                           <Image
-                            src={item.productImage}
-                            alt={item.productName}
+                            src={item.image || item.representativeItem.productImage || ''}
+                            alt={item.title}
                             width={56}
                             height={56}
                             unoptimized
                             style={{ borderRadius: 8, border: '1px solid #eed2d8', objectFit: 'cover' }}
                           />
                           <div>
-                            {getPublicProductUrl(item.productName) ? (
-                              <a href={getPublicProductUrl(item.productName) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
-                                <strong>{item.productName}</strong>
+                            {getPublicProductUrl(item.title) ? (
+                              <a href={getPublicProductUrl(item.title) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
+                                <strong>{item.title}</strong>
                               </a>
                             ) : (
-                              <button className="link-btn" onClick={() => openItemDetails(item)}>
-                                <strong>{item.productName}</strong>
+                              <button className="link-btn" onClick={() => openItemDetails(item.representativeItem)}>
+                                <strong>{item.title}</strong>
                               </button>
                             )}
                           </div>
                         </div>
                       ) : (
                         <div>
-                          {getPublicProductUrl(item.productName) ? (
-                            <a href={getPublicProductUrl(item.productName) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
-                              <strong>{item.productName}</strong>
+                          {getPublicProductUrl(item.title) ? (
+                            <a href={getPublicProductUrl(item.title) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>
+                              <strong>{item.title}</strong>
                             </a>
                           ) : (
-                            <button className="link-btn" onClick={() => openItemDetails(item)}>
-                              <strong>{item.productName}</strong>
+                            <button className="link-btn" onClick={() => openItemDetails(item.representativeItem)}>
+                              <strong>{item.title}</strong>
                             </button>
                           )}
                         </div>
                       )}
-                      {item.customerNote || item.adminNote || item.itemNotes ? (
-                        <div className="field-hint">{item.customerNote || item.adminNote || item.itemNotes}</div>
+                      {item.representativeItem.customerNote || item.representativeItem.adminNote || item.representativeItem.itemNotes ? (
+                        <div className="field-hint">{item.representativeItem.customerNote || item.representativeItem.adminNote || item.representativeItem.itemNotes}</div>
                       ) : null}
                     </td>
                     <td>
-                      <div>{item.displaySku || item.sku}</div>
+                      <div>{item.sku}</div>
                       <input
-                        value={itemSizeDraft[item.id] || item.size}
-                        onChange={(event) => setItemSizeDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                        value={itemSizeDraft[item.representativeId] || item.size}
+                        onChange={(event) => setItemSizeDraft((prev) => ({ ...prev, [item.representativeId]: event.target.value }))}
                         style={{ marginTop: 6 }}
                       />
+                      {item.subItems.length ? (
+                        <div className="field-hint" style={{ marginTop: 6 }}>
+                          {item.subItems.map((sub) => sub.label).join(' • ')}
+                        </div>
+                      ) : null}
                     </td>
                     <td>
-                      {getSubItemLabel(item) ? (
+                      {item.subItems.length ? (
                         <div className="stack-list compact-stack">
-                          <span>{getSubItemLabel(item)}: <span className={`status-pill status-${item.currentStage || 'unknown'}`}>{item.currentStage || item.workflowStatus || 'unknown'}</span></span>
+                          {item.subItems.map((sub) => (
+                            <span key={`${item.key}:${sub.label}`}>{sub.label}: <span className={`status-pill status-${sub.status || 'unknown'}`}>{sub.status || 'unknown'}</span></span>
+                          ))}
                         </div>
                       ) : (
-                        <span className={`status-pill status-${item.currentStage || 'unknown'}`}>{item.currentStage || item.workflowStatus || 'unknown'}</span>
+                        <span className={`status-pill status-${item.representativeItem.currentStage || 'unknown'}`}>{item.representativeItem.currentStage || item.representativeItem.workflowStatus || 'unknown'}</span>
                       )}
                     </td>
                     <td>{item.quantity}</td>
                     <td>
                       <textarea
-                        value={itemNoteDraft[item.id] || ''}
+                        value={itemNoteDraft[item.representativeId] || ''}
                         rows={4}
                         className="expanded-note-input"
-                        onChange={(event) => setItemNoteDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
+                        onChange={(event) => setItemNoteDraft((prev) => ({ ...prev, [item.representativeId]: event.target.value }))}
                       />
                     </td>
                     <td>
                       <div className="action-row" style={{ display: 'grid', gap: 6 }}>
-                        <button className="solid-btn" onClick={() => void saveItemChanges(item)} disabled={!!savingItemIds[item.id]}>Save Item</button>
+                        <button className="solid-btn" onClick={() => void saveItemChanges(item.representativeItem)} disabled={!!savingItemIds[item.representativeId]}>Save Item</button>
                       </div>
                     </td>
                   </tr>
