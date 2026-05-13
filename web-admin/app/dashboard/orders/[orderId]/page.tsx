@@ -45,6 +45,11 @@ type ItemRow = {
   stageTimeline?: StageTimelineEntry[];
   createdAt?: string;
   productImage?: string;
+  qcDecision?: {
+    approved: boolean;
+    rejectionReason?: string;
+    inspectedAt?: string;
+  };
 };
 
 type OrderRow = {
@@ -337,6 +342,16 @@ export default function OrderDetailsPage() {
     const rows = [...(order?.timelineComments || [])];
     return rows.sort((a, b) => Date.parse(String(b.createdAt || '')) - Date.parse(String(a.createdAt || '')));
   }, [order?.timelineComments]);
+  const qcRejections = useMemo(() => {
+    return (order?.items || [])
+      .filter((item) => item.qcDecision && !item.qcDecision.approved)
+      .map((item) => ({
+        id: item.id,
+        label: getSubItemLabel(item) || item.displaySku || item.sku,
+        reason: item.qcDecision?.rejectionReason || 'No reason provided.',
+        inspectedAt: item.qcDecision?.inspectedAt || '',
+      }));
+  }, [order?.items]);
   const groupedItems = useMemo(() => {
     const source = order?.items || [];
     const groups = new Map<string, {
@@ -352,12 +367,11 @@ export default function OrderDetailsPage() {
     }>();
 
     source.forEach((item) => {
-      const isSplit = !!getSubItemLabel(item);
-      const key = isSplit ? item.id : [item.productName, item.sku, item.size].join('::');
+      const key = [item.productName, item.parentSku || item.sku, item.size].join('::');
       const entry = groups.get(key) || {
         key,
         title: item.productName,
-        sku: item.displaySku || item.sku,
+        sku: item.parentSku || item.displaySku || item.sku,
         size: item.size,
         quantity: 0,
         unitPrice: Number(item.unitPrice || 0),
@@ -674,6 +688,22 @@ export default function OrderDetailsPage() {
                   )}
                 </div>
               </section>
+
+              {qcRejections.length ? (
+                <section className="panel shopify-orders-panel">
+                  <div className="shopify-section-head">
+                    <h3>QC Rejection Notes</h3>
+                  </div>
+                  <div className="stack-list">
+                    {qcRejections.map((entry) => (
+                      <div key={entry.id} className="mini-row">
+                        <strong>{entry.label}</strong>
+                        <span>{entry.reason}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
 
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
