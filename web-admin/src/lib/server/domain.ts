@@ -133,6 +133,9 @@ export type OrderItem = {
   productName: string;
   productType?: string;
   sku: string;
+  displaySku?: string;
+  parentSku?: string;
+  childSku?: string;
   size: string;
   quantity: number;
   productImage?: string;

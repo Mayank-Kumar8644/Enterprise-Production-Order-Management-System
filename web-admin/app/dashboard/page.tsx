@@ -412,15 +412,15 @@ const extractCatalogCode = (value: unknown) => {
 
 const productionCodesForCatalogCode = (value: unknown) => {
   const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
-  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D?$/);
+  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
   if (!match) return code ? [code] : [];
   const body = match[1];
-  const kk = `KK${body}`;
-  if (code === kk) return [kk];
-  return [`${code} - ${kk}`, `${code} - KP${body}`];
+  return [`${code}-KK${body}`, `${code}-KP${body}`];
 };
 
 const displayDualSku = (value: unknown) => {
+  const raw = String(value || '').trim();
+  if (raw.includes('-')) return raw.replace(/\s*-\s*/g, '-');
   const codes = productionCodesForCatalogCode(value).filter(Boolean);
   return codes.length > 1 ? codes.join('-') : (codes[0] || String(value || '').trim());
 };

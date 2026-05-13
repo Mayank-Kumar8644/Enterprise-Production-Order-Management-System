@@ -145,6 +145,25 @@ const splitProductionCodesForCatalogCode = (value: unknown) => {
   return [`KK${body}`, `KP${body}`];
 };
 
+const splitProductionPiecesForCatalogCode = (value: unknown) => {
+  const sourceSku = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
+  const match = sourceSku.match(/^KS(.+)D$/);
+  if (!match) {
+    return sourceSku
+      ? [{ sourceSku, childSku: sourceSku, displaySku: sourceSku, pieceIndex: 0, pieceCount: 1 }]
+      : [];
+  }
+  const body = match[1];
+  const childSkus = [`KK${body}`, `KP${body}`];
+  return childSkus.map((childSku, pieceIndex) => ({
+    sourceSku,
+    childSku,
+    displaySku: `${sourceSku}-${childSku}`,
+    pieceIndex,
+    pieceCount: childSkus.length,
+  }));
+};
+
 const isGenericVariantSku = (value: unknown) => {
   const token = String(value || '').trim();
   if (!token) return true;
@@ -1017,11 +1036,13 @@ export const buildShopifyPreviewState = (
         : undefined;
 
       const sourceSku = String(lineItem?.sku || `${orderId}-${lineItemToken}`);
-      const productionCodes = splitProductionCodesForCatalogCode(sourceSku);
+      const productionPieces = splitProductionPiecesForCatalogCode(sourceSku);
+      const productionCodes = productionPieces.map(piece => piece.childSku);
 
       for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
         for (let pieceIndex = 0; pieceIndex < productionCodes.length; pieceIndex += 1) {
-          const pieceCode = productionCodes[pieceIndex] || sourceSku;
+          const piece = productionPieces[pieceIndex] || splitProductionPiecesForCatalogCode(sourceSku)[0];
+          const pieceCode = piece?.childSku || productionCodes[pieceIndex] || sourceSku;
           const pieceOrdinal = (bundleIndex * productionCodes.length) + pieceIndex + 1;
           const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineItemToken}-${pieceOrdinal}`;
           const barcode = `${orderId}-${itemId}`;
@@ -1049,6 +1070,9 @@ export const buildShopifyPreviewState = (
             adminNote: previousItem?.adminNote,
             productName: String(lineItem?.title || 'Shopify Item'),
             sku: pieceCode,
+            displaySku: piece?.displaySku || pieceCode,
+            parentSku: piece?.sourceSku || sourceSku,
+            childSku: pieceCode,
             size: String(lineItem?.variantTitle || 'N/A'),
             quantity: 1,
             productImage: imageUrl,

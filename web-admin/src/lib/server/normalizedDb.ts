@@ -40,12 +40,29 @@ export const extractCatalogCode = (value: unknown) => {
 
 export const productionCodesForCatalogCode = (value: unknown) => {
   const code = extractCatalogCode(value) || normalizeText(value).toUpperCase();
-  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D?$/);
+  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
   if (!match) return code ? [code] : [];
   const body = match[1];
-  const kk = `KK${body}`;
-  if (code === kk) return [kk];
-  return [`${code} - ${kk}`, `${code} - KP${body}`];
+  return [`${code}-KK${body}`, `${code}-KP${body}`];
+};
+
+const splitProductionPiecesForCatalogCode = (value: unknown) => {
+  const sourceSku = extractCatalogCode(value) || normalizeText(value).toUpperCase();
+  const match = sourceSku.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
+  if (!match) {
+    return sourceSku
+      ? [{ sourceSku, childSku: sourceSku, displaySku: sourceSku, pieceIndex: 0, pieceCount: 1 }]
+      : [];
+  }
+  const body = match[1];
+  const childSkus = [`KK${body}`, `KP${body}`];
+  return childSkus.map((childSku, pieceIndex) => ({
+    sourceSku,
+    childSku,
+    displaySku: `${sourceSku}-${childSku}`,
+    pieceIndex,
+    pieceCount: childSkus.length,
+  }));
 };
 
 export const productCodeForInventory = (row: Pick<ReadyInventory, 'sku' | 'productTitle'>) => {
@@ -436,7 +453,13 @@ export async function syncNormalizedState(state: AppState, options?: { affectedO
   const items = (state.items || [])
     .filter(item => !affectedSet || affectedSet.has(String(item.orderId || '')))
     .map((item) => {
-      const productCode = extractCatalogCode(item.sku) || extractCatalogCode(item.productName);
+      const sourceSku = normalizeText(item.parentSku || item.displaySku || item.sku);
+      const productCode = extractCatalogCode(sourceSku) || extractCatalogCode(item.productName);
+      const rawPatch = {
+        displaySku: item.displaySku || normalizeText(item.sku) || productCode || undefined,
+        parentSku: item.parentSku || productCode || undefined,
+        childSku: item.childSku || normalizeText(item.sku) || undefined,
+      };
       return {
         id: item.id,
         order_id: item.orderId,
@@ -459,7 +482,7 @@ export async function syncNormalizedState(state: AppState, options?: { affectedO
         item_notes: normalizeText(item.itemNotes || item.customerNote) || null,
         created_at: normalizeText(item.createdAt) || now,
         due_date: normalizeText(item.dueDate).slice(0, 10) || null,
-        raw: item,
+        raw: mergeRaw(item, rawPatch),
       };
     });
 
@@ -641,12 +664,15 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
     lineItems.forEach((lineItem: any, lineIndex: number) => {
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
-      const productionCodes = productionCodesForCatalogCode(productCode);
-      const pieceCount = Math.max(1, productionCodes.length);
+      const productionPieces = splitProductionPiecesForCatalogCode(productCode || lineItem?.sku);
+      const productionCodes = productionPieces.map(piece => piece.displaySku);
+      const pieceCount = Math.max(1, productionPieces.length);
       const totalPieces = quantity * pieceCount;
       for (let qtyIndex = 0; qtyIndex < quantity; qtyIndex += 1) {
         for (let pieceIndex = 0; pieceIndex < pieceCount; pieceIndex += 1) {
-        const pieceCode = productionCodes[pieceIndex] || productCode || normalizeText(lineItem?.sku) || null;
+        const piece = productionPieces[pieceIndex] || splitProductionPiecesForCatalogCode(productCode || lineItem?.sku)[0];
+        const pieceCode = piece?.childSku || productCode || normalizeText(lineItem?.sku) || null;
+        const displaySku = piece?.displaySku || pieceCode;
         const itemId = normalizeText(lineItem?.id).replace(/^gid:\/\/shopify\/LineItem\//, '') || `${orderId}-${lineIndex + 1}`;
         const stableItemId = stableManufacturingItemId(orderId, rawId, itemId, (qtyIndex * pieceCount) + pieceIndex);
         const unitPrice = previewLineItemUnitPrice(lineItem);
@@ -673,7 +699,13 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
           item_notes: null,
           created_at: createdAt,
           due_date: createdAt.slice(0, 10) || null,
-          raw: lineItem,
+          raw: mergeRaw(lineItem, {
+            displaySku,
+            parentSku: productCode || piece?.sourceSku || undefined,
+            childSku: pieceCode || undefined,
+            splitPieceIndex: piece ? piece.pieceIndex + 1 : 1,
+            splitPieceCount: piece?.pieceCount || 1,
+          }),
         });
         }
       }
@@ -1611,7 +1643,10 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     orderId: String(item.order_id || fallbackOrderId),
     orderNumber: normalizeText(item.order_number),
     productName: normalizeText(item.product_name),
-    sku: normalizeText(item.product_code) || extractCatalogCode(item.product_name) || normalizeText(item.sku),
+    sku: normalizeText(raw.displaySku) || normalizeText(item.sku) || normalizeText(item.product_code) || extractCatalogCode(item.product_name),
+    displaySku: normalizeText(raw.displaySku) || undefined,
+    parentSku: normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined,
+    childSku: normalizeText(raw.childSku) || normalizeText(item.sku) || undefined,
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),
@@ -1669,7 +1704,13 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   let inventoryDeduction: { id: string; quantity: number } | null = null;
 
   if (source.size !== undefined) patch.size = normalizeSize(source.size);
-  if (source.itemNotes !== undefined) patch.item_notes = normalizeText(source.itemNotes) || null;
+  if (source.itemNotes !== undefined) {
+    const nextItemNote = normalizeText(source.itemNotes) || null;
+    patch.item_notes = nextItemNote;
+    rawPatch.itemNotes = nextItemNote || undefined;
+    rawPatch.adminNote = nextItemNote || undefined;
+    rawPatch.sharedInstructions = nextItemNote || undefined;
+  }
 
   const nextStage = normalizeText(source.nextStage);
   const resolvedNextStage = source.assignmentAction === 'assign'
@@ -1855,6 +1896,34 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   if (error) {
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
+  }
+  if (source.itemNotes !== undefined) {
+    const parentSku = normalizeText(currentRaw.parentSku) || normalizeText(existing.product_code);
+    if (/^KS\d{1,3}[A-Z]\d{2,5}D$/.test(parentSku)) {
+      const { data: siblings, error: siblingError } = await supabase
+        .from('indubindu_order_items')
+        .select('id, raw')
+        .eq('order_id', existing.order_id)
+        .eq('product_code', parentSku)
+        .neq('id', existing.id);
+      if (siblingError && !okTableMissing(siblingError)) throw new Error(siblingError.message);
+      const nextItemNote = normalizeText(source.itemNotes) || null;
+      for (const sibling of siblings || []) {
+        const siblingRaw = sibling.raw && typeof sibling.raw === 'object' && !Array.isArray(sibling.raw) ? sibling.raw : {};
+        const { error: updateSiblingError } = await supabase
+          .from('indubindu_order_items')
+          .update({
+            item_notes: nextItemNote,
+            raw: mergeRaw(siblingRaw, {
+              itemNotes: nextItemNote || undefined,
+              adminNote: nextItemNote || undefined,
+              sharedInstructions: nextItemNote || undefined,
+            }),
+          })
+          .eq('id', sibling.id);
+        if (updateSiblingError && !okTableMissing(updateSiblingError)) throw new Error(updateSiblingError.message);
+      }
+    }
   }
   return data ? mapDbItem(data) : null;
 }
