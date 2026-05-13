@@ -468,9 +468,6 @@ const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
 };
 
 const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
-  if (mode === 'shopify') {
-    return;
-  }
   const client = supabaseWriteClient || supabaseClient;
   if (!client) return;
   const stateId = getSupabaseStateIdForMode(mode);
