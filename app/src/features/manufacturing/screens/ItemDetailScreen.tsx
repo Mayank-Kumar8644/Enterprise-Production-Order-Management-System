@@ -11,7 +11,7 @@ import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
-import type { ManufacturingItem, InventoryMatch, StageTimestamp, Worker, UserRole } from '../../../types';
+import type { ManufacturingItem, InventoryMatch, Order, StageTimestamp, Worker, UserRole } from '../../../types';
 import { getItemImages, getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
@@ -167,6 +167,7 @@ const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.c
 
 const formatDualSku = (value: string) => {
   const token = String(value || '').trim().toUpperCase();
+  if (token.includes('-')) return token.replace(/\s*-\s*/g, '-');
   const match = token.match(/^KS(.+)D$/);
   if (!match) return token;
   return `KS${match[1]}D-KK${match[1]}`;
@@ -180,6 +181,7 @@ export const ItemDetailScreen = () => {
   const itemId = String(route.params?.itemId || route.params?.id || route.params?.barcode || '').trim();
 
   const [item, setItem] = useState<ManufacturingItem | null>(null);
+  const [orderTimeline, setOrderTimeline] = useState<Order['timelineComments']>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [inventory, setInventory] = useState<InventoryMatch[]>([]);
   const [loading, setLoading] = useState(true);
@@ -222,6 +224,8 @@ export const ItemDetailScreen = () => {
         }
 
         setItem(nextItem);
+        const orderRes = await apiClient.get<Order>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null as Order | null }));
+        setOrderTimeline(orderRes.data?.timelineComments || []);
         setWorkers(workerRes.data || []);
         void prefetchItemMedia(nextItem);
       };
@@ -543,7 +547,8 @@ export const ItemDetailScreen = () => {
             <View style={{ flex: 1, marginRight: 16 }}>
               <Text style={s.prodName}>{item.productName}</Text>
               <Text style={s.skuSize}>Order: {item.orderNumber}</Text>
-              <Text style={s.skuSize}>{formatDualSku(item.sku)} · Size {item.size} · Qty {item.quantity}</Text>
+              <Text style={s.skuSize}>{formatDualSku(item.displaySku || item.sku)} · Size {item.size} · Qty {item.quantity}</Text>
+              {item.subItemLabel ? <Text style={s.subItemTag}>{item.subItemLabel}</Text> : null}
             </View>
             <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}> 
               <Text style={[s.stageText, { color: (Colors.stages as any)[itemStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[itemStage as any] || itemStage}</Text>
@@ -620,6 +625,21 @@ export const ItemDetailScreen = () => {
                 </View>
               </View>
             ))}
+            {orderTimeline.length ? (
+              <>
+                <Text style={s.timelineTitle}>Order Timeline</Text>
+                {orderTimeline.map((comment) => (
+                  <View key={comment.id} style={s.timelineRow}>
+                    <View style={[s.timelineDot, { backgroundColor: Colors.info }]} />
+                    <View style={s.timelineContent}>
+                      <Text style={s.timelineStage}>{comment.authorName}{comment.authorRole ? ` · ${comment.authorRole}` : ''}</Text>
+                      <Text style={s.timelineMeta}>{new Date(comment.createdAt).toLocaleString()}</Text>
+                      <Text style={s.timelineActor}>{comment.message}</Text>
+                    </View>
+                  </View>
+                ))}
+              </>
+            ) : null}
           </View>
         </View>
 
@@ -694,7 +714,7 @@ export const ItemDetailScreen = () => {
           </View>
         )}
 
-        {orderConfirmed && (
+        {(orderConfirmed || qcReady) && (
         <View style={s.actionSection}>
           <Text style={s.sectionTitle}>Status Update</Text>
           {actions.length === 0 ? (
@@ -908,6 +928,7 @@ const s = StyleSheet.create({
   titleRow:      { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 16 },
   prodName:      { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
   skuSize:       { ...Typography.base, color: Colors.textSecondary, marginTop: 6, fontWeight: '600' },
+  subItemTag:    { alignSelf: 'flex-start', marginTop: 6, paddingHorizontal: 8, paddingVertical: 3, borderRadius: Radius.sm, backgroundColor: Colors.info + '18', color: Colors.info, ...Typography.xs, fontWeight: '900' },
   stageBadge:    { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.sm },
   stageText:     { ...Typography.sm, fontWeight: '900' },
   divider:       { height: 1, backgroundColor: Colors.border, marginVertical: 20 },

@@ -27,6 +27,7 @@ const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage 
 
 const formatDualSku = (value: string) => {
   const token = String(value || '').trim().toUpperCase();
+  if (token.includes('-')) return token.replace(/\s*-\s*/g, '-');
   const match = token.match(/^KS(.+)D$/);
   if (!match) return token;
   return `KS${match[1]}D-KK${match[1]}`;
@@ -203,7 +204,8 @@ export const WorkerDashboard = () => {
             <View style={s.infoTop}>
               <View style={{ flex: 1, marginRight: 8 }}>
                 <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
-                <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.sku)} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.displaySku || item.sku)} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                {item.subItemLabel ? <Text style={s.subItemTag}>{item.subItemLabel}</Text> : null}
               </View>
               <StageBadge stage={getEffectiveStage(item)} />
             </View>
@@ -458,6 +460,7 @@ const s = StyleSheet.create({
   infoTop:       { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 4 },
   productName:   { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   orderId:       { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
+  subItemTag:    { alignSelf: 'flex-start', marginTop: 6, paddingHorizontal: 8, paddingVertical: 3, borderRadius: Radius.sm, backgroundColor: Colors.info + '18', color: Colors.info, ...Typography.xs, fontWeight: '900' },
   customer:      { ...Typography.xs, color: Colors.textSecondary, marginTop: 6, fontWeight: '500' },
   notePreviewWrap: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: Colors.border },
   notePreviewText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '600' },

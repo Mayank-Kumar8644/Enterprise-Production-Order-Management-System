@@ -109,7 +109,7 @@ export const OrderDetailScreen = () => {
       setOrder(nextOrder);
       void prefetchItemsMedia(nextOrder.items || []);
       const inventoryEntries = await Promise.all((nextOrder.items || []).map(async (item) => {
-        const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
+        const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.childSku || item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
         return [item.id, invRes.data || []] as const;
       }));
       setInventoryMap(Object.fromEntries(inventoryEntries));
@@ -146,8 +146,15 @@ export const OrderDetailScreen = () => {
       productName: item.productName || '',
       customerPhone: item.customerPhone || '',
       sharedInstructions: item.sharedInstructions || '',
-    });
-  };
+  });
+};
+
+const formatOrderDate = (value?: string) => {
+  if (!value) return 'N/A';
+  const stamp = new Date(value);
+  if (Number.isNaN(stamp.getTime())) return 'N/A';
+  return stamp.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
 
   const handleSaveItem = async () => {
     if (!editingItem) return;
@@ -286,8 +293,8 @@ export const OrderDetailScreen = () => {
               <Text style={s.value}>{order.orderNumber}</Text>
             </View>
             <View style={s.infoBlock}>
-              <Text style={s.label}>Due Date</Text>
-              <Text style={[s.value, { color: Colors.danger }]}>{order.dueDate}</Text>
+              <Text style={s.label}>Order Date</Text>
+              <Text style={s.value}>{formatOrderDate(order.createdAt)}</Text>
             </View>
           </View>
           <View style={s.customerRow}>
@@ -324,9 +331,19 @@ export const OrderDetailScreen = () => {
           <View style={s.callCard}>
             <Text style={s.callLabel}>Customer Phone</Text>
             <Text style={s.callNumber}>{formatPhoneDisplay(order.phone || '') || 'Not available'}</Text>
-            <TouchableOpacity style={s.callBtn} onPress={callCustomer} disabled={!toDialNumber(order.phone || '')}>
-              <Text style={s.callBtnText}>Call Customer</Text>
-            </TouchableOpacity>
+            <View style={s.customerActions}>
+              <TouchableOpacity style={s.callBtn} onPress={callCustomer} disabled={!toDialNumber(order.phone || '')}>
+                <Ionicons name="call" size={18} color={Colors.white} style={{ marginRight: 6 }} />
+                <Text style={s.callBtnText}>Call Customer</Text>
+              </TouchableOpacity>
+              <TouchableOpacity 
+                style={s.historyBtn} 
+                onPress={() => navigation.navigate('CustomerHistoryScreen', { customerKey: order.customer })}
+              >
+                <Ionicons name="time" size={18} color={Colors.brand} style={{ marginRight: 6 }} />
+                <Text style={s.historyBtnText}>View History</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
 
@@ -389,7 +406,8 @@ export const OrderDetailScreen = () => {
               </View>
               <View style={s.itemInfo}>
                 <Text style={s.itemName}>{item.productName}</Text>
-                <Text style={s.itemMeta}>{item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                <Text style={s.itemMeta}>{item.displaySku || item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                {item.subItemLabel ? <Text style={s.subItemTag}>{item.subItemLabel}</Text> : null}
                 <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
                 {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
                   <View style={s.itemNotesWrap}>
@@ -512,6 +530,7 @@ const s = StyleSheet.create({
   itemInfo:      { flex: 1 },
   itemName:      { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   itemMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
+  subItemTag:    { alignSelf: 'flex-start', marginTop: 6, paddingHorizontal: 8, paddingVertical: 3, borderRadius: Radius.sm, backgroundColor: Colors.info + '18', color: Colors.info, ...Typography.xs, fontWeight: '900' },
   itemNotesWrap: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: Colors.border },
   sharedInstructions: { ...Typography.xs, color: Colors.info, marginTop: 6, fontWeight: '700' },
   itemStageRow:  { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 8 },

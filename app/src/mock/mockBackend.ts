@@ -277,7 +277,10 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
   }
 
   const queueOrderIds = Array.from(new Set(queueItemRows.map((item: any) => String(item.order_id || '').trim()).filter(Boolean)));
-  const ordersRows = await fetchSupabaseRowsByIds('indubindu_orders', 'id', queueOrderIds, { orderBy: 'created_at', ascending: false });
+  const [ordersRows, timelineRows] = await Promise.all([
+    fetchSupabaseRowsByIds('indubindu_orders', 'id', queueOrderIds, { orderBy: 'created_at', ascending: false }),
+    fetchSupabaseRowsByIds('indubindu_timeline_comments', 'order_id', queueOrderIds, { orderBy: 'created_at', ascending: false }),
+  ]);
 
   const users: User[] = usersRows.map((user: any): User => ({
     id: Number(user.id),
@@ -295,6 +298,14 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
   });
 
   const itemsByOrder = new Map<string, any[]>();
+  const commentsByOrder = new Map<string, any[]>();
+  (timelineRows || []).forEach((comment: any) => {
+    const orderId = String(comment.order_id || '').trim();
+    if (!orderId) return;
+    const bucket = commentsByOrder.get(orderId) || [];
+    bucket.push(comment);
+    commentsByOrder.set(orderId, bucket);
+  });
   (queueItemRows || []).forEach((item: any) => {
     const orderId = String(item.order_id || '').trim();
     if (!orderId) return;
@@ -334,12 +345,16 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
         id: String(item.id || ''),
         orderId: String(item.order_id || order.id || ''),
         orderNumber: String(item.order_number || order.order_number || ''),
-        customerNote: String(item.item_notes || raw.customerNote || '').trim() || undefined,
+        customerNote: String(raw.customerNote || '').trim() || undefined,
         adminNote: String(item.item_notes || raw.adminNote || raw.sharedInstructions || '').trim() || undefined,
         sharedInstructions: String(raw.sharedInstructions || raw.adminNote || item.item_notes || '').trim() || undefined,
         productName: String(item.product_name || '').trim(),
         productType: String(raw.productType || item.product_type || '').trim() || undefined,
-        sku: String(item.sku || item.product_code || '').trim(),
+        sku: String(raw.displaySku || item.sku || item.product_code || '').trim(),
+        displaySku: String(raw.displaySku || '').trim() || undefined,
+        parentSku: String(raw.parentSku || item.product_code || '').trim() || undefined,
+        childSku: String(raw.childSku || item.sku || '').trim() || undefined,
+        subItemLabel: String(raw.subItemLabel || '').trim() || subItemLabelForSku(raw.childSku || item.sku) || undefined,
         size: String(item.size || 'NA').trim() || 'NA',
         quantity: Math.max(1, Number(item.quantity || 1)),
         productImage: String(item.image_url || raw.productImage || '').trim() || undefined,
@@ -401,6 +416,13 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
       awbNumber: String(order.awb_number || '').trim() || undefined,
       cancelReason: String(order.cancel_reason || '').trim() || undefined,
       cancelledAt: String(order.cancelled_at || '').trim() || undefined,
+      timelineComments: (commentsByOrder.get(String(order.id || '').trim()) || []).map((comment: any) => ({
+        id: String(comment.id || '').trim(),
+        authorName: String(comment.author_name || 'System').trim(),
+        authorRole: String(comment.author_role || '').trim() || undefined,
+        message: String(comment.message || '').trim(),
+        createdAt: String(comment.created_at || '').trim(),
+      })).filter((comment) => comment.message),
       items: orderItems,
     } as Order;
   }).sort(sortOrdersByPriority);
@@ -494,7 +516,7 @@ const syncMutationToPostgres = async (pathname: string, data: any) => {
       inventory_status: data.inventoryReviewed ? 'settled' : 'pending',
       inventory_used: !!data.inventoryAvailable,
       inventory_quantity_used: data.inventoryQuantityUsed || 0,
-      item_notes: data.itemNotes || data.adminNote || data.sharedInstructions || data.customerNote || null,
+      item_notes: data.itemNotes || data.adminNote || data.sharedInstructions || null,
       raw: data
     };
     await client.from('indubindu_order_items').update(patch).eq('id', data.id);
@@ -550,6 +572,19 @@ const splitProductionCodesForCatalogCode = (value: unknown) => {
   if (!match) return [code].filter(Boolean);
   const body = match[1];
   return [`KK${body}`, `KP${body}`];
+};
+
+const displaySkuForPiece = (sourceSku: string, childSku: string) => {
+  const source = String(sourceSku || '').trim().toUpperCase();
+  const child = String(childSku || '').trim().toUpperCase();
+  return source && child && source !== child ? `${source}-${child}` : child || source;
+};
+
+const subItemLabelForSku = (value: unknown) => {
+  const token = String(value || '').trim().toUpperCase();
+  if (token.startsWith('KK')) return 'Kurta';
+  if (token.startsWith('KP')) return 'Pants';
+  return '';
 };
 
 const extractBundleOrdinalFromItemId = (itemId: string) => {
@@ -804,12 +839,12 @@ const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase
 const FABRIC_FREE_READMADE_TOKENS = ['saree', 'dupatta'];
 
 const isFabricFreeReadymadeItem = (item: ManufacturingItem) => {
-  const haystack = `${normalizeName(item.productName)} ${normalizeSku(item.sku)}`;
+  const haystack = `${normalizeName(item.productName)} ${normalizeSku(item.childSku || item.sku)}`;
   return FABRIC_FREE_READMADE_TOKENS.some((token) => haystack.includes(token));
 };
 
 const getApplicableFabricRules = (db: MockDatabase, item: ManufacturingItem) => {
-  const sku = normalizeSku(item.sku);
+  const sku = normalizeSku(item.childSku || item.sku);
   const productName = normalizeName(item.productName);
 
   const bySku = db.productFabricRules.filter(rule => normalizeSku(rule.sku) === sku);
@@ -858,7 +893,7 @@ const deductFabricForCutting = (db: MockDatabase, item: ManufacturingItem) => {
 
   pushNotification(db, {
     title: 'Fabric deducted with fallback rule',
-    message: `No fabric usage rules found for ${item.sku || item.productName}. Using fallback deduction.`,
+    message: `No fabric usage rules found for ${item.childSku || item.sku || item.productName}. Using fallback deduction.`,
     level: 'warning',
     relatedItemId: item.id,
     relatedOrderId: item.orderId,
@@ -1281,6 +1316,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           const canonicalBarcode = buildCanonicalBarcode(orderId, itemId);
           const upstreamBarcode = String(item.sku || item.barcode || '').trim();
           const pieceSku = productionCodes[pieceIndex] || sourceSku;
+          const displaySku = displaySkuForPiece(sourceSku, pieceSku);
 
           const defaultStage: ManufacturingItem['currentStage'] =
             status === 'shipped' ? 'shipped'
@@ -1298,7 +1334,11 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
             productImage: itemImages[0],
             productImages: itemImages,
             measurementImage: undefined,
-            sku: pieceSku,
+            sku: displaySku,
+            displaySku,
+            parentSku: sourceSku,
+            childSku: pieceSku,
+            subItemLabel: subItemLabelForSku(pieceSku) || undefined,
             size: String(item.variantTitle || item.size || 'N/A'),
             quantity: 1,
             bundleIndex: pieceOrdinal,
@@ -2106,7 +2146,8 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
     const preferredInventory = body.inventoryId
       ? db.inventory.find(entry => entry.id === body.inventoryId)
       : undefined;
-    const fallbackInventory = db.inventory.find(entry => entry.sku === item.sku && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size) && entry.quantity > 0);
+    const inventorySku = item.childSku || item.sku;
+    const fallbackInventory = db.inventory.find(entry => entry.sku === inventorySku && normalizeSizeToken(entry.size) === normalizeSizeToken(item.size) && entry.quantity > 0);
     const invItem = preferredInventory && Number(preferredInventory.quantity || 0) > 0
       ? preferredInventory
       : fallbackInventory;

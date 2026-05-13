@@ -93,6 +93,10 @@ export interface ManufacturingItem {
   productImages?: string[];
   measurementImage?: string;
   sku: string;
+  displaySku?: string;
+  parentSku?: string;
+  childSku?: string;
+  subItemLabel?: string;
   size: string;
   quantity: number;
   bundleIndex?: number;
@@ -152,6 +156,15 @@ export interface Order {
   shippingMethod?: string;
   awbNumber?: string;
   sizeVerified?: boolean;
+  timelineComments?: OrderTimelineComment[];
+}
+
+export interface OrderTimelineComment {
+  id: string;
+  authorName: string;
+  authorRole?: string;
+  message: string;
+  createdAt: string;
 }
 
 export interface FabricInventory {
