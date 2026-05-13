@@ -641,9 +641,14 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
     lineItems.forEach((lineItem: any, lineIndex: number) => {
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
+      const productionCodes = productionCodesForCatalogCode(productCode);
+      const pieceCount = Math.max(1, productionCodes.length);
+      const totalPieces = quantity * pieceCount;
       for (let qtyIndex = 0; qtyIndex < quantity; qtyIndex += 1) {
+        for (let pieceIndex = 0; pieceIndex < pieceCount; pieceIndex += 1) {
+        const pieceCode = productionCodes[pieceIndex] || productCode || normalizeText(lineItem?.sku) || null;
         const itemId = normalizeText(lineItem?.id).replace(/^gid:\/\/shopify\/LineItem\//, '') || `${orderId}-${lineIndex + 1}`;
-        const stableItemId = stableManufacturingItemId(orderId, rawId, itemId, qtyIndex);
+        const stableItemId = stableManufacturingItemId(orderId, rawId, itemId, (qtyIndex * pieceCount) + pieceIndex);
         const unitPrice = previewLineItemUnitPrice(lineItem);
         const linePrice = quantity > 1 ? unitPrice : previewLineItemLinePrice(lineItem);
         items.push({
@@ -652,8 +657,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
           order_number: normalizeText(order?.name) || `#${rawId || orderIndex + 1}`,
           product_name: normalizeText(lineItem?.title) || 'Shopify Item',
           product_code: productCode || null,
-          production_codes: productionCodesForCatalogCode(productCode),
-          sku: normalizeText(lineItem?.sku) || null,
+          production_codes: productionCodes.length > 1 ? productionCodes : productionCodesForCatalogCode(pieceCode || productCode),
+          sku: pieceCode || normalizeText(lineItem?.sku) || null,
           size: normalizeSize(lineItem?.variantTitle || lineItem?.variant?.title),
           quantity: 1,
           unit_price: unitPrice,
@@ -670,6 +675,7 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
           due_date: createdAt.slice(0, 10) || null,
           raw: lineItem,
         });
+        }
       }
     });
   });

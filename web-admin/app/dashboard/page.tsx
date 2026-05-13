@@ -420,6 +420,11 @@ const productionCodesForCatalogCode = (value: unknown) => {
   return [`${code} - ${kk}`, `${code} - KP${body}`];
 };
 
+const displayDualSku = (value: unknown) => {
+  const codes = productionCodesForCatalogCode(value).filter(Boolean);
+  return codes.length > 1 ? codes.join('-') : (codes[0] || String(value || '').trim());
+};
+
 const stageOptions = [
   'confirmed',
   'readyForCutting',
@@ -1738,7 +1743,7 @@ export default function DashboardPage() {
           label: item.productName,
           value: String(item.barcode || '').trim(),
           orderNumber: order.orderNumber,
-          sku: item.sku,
+          sku: displayDualSku(item.sku),
           size: item.size,
           quantity: Number(item.quantity || 1),
           orderStatus: order.status,
@@ -4332,7 +4337,7 @@ export default function DashboardPage() {
                 </div>
                 {item.productImage ? <Image src={item.productImage} alt={item.productName} className="review-thumb" width={720} height={420} sizes="(max-width: 860px) 100vw, 50vw" unoptimized /> : null}
                 <p>{item.reviewCustomer}</p>
-                <p>{item.productName} • {item.sku} • Qty {item.quantity} • {item.currentStage}</p>
+                <p>{item.productName} • {displayDualSku(item.sku)} • Qty {item.quantity} • {item.currentStage}</p>
                 <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? `In Inventory${item.inventoryQuantityUsed ? ` (${item.inventoryQuantityUsed})` : ''}` : 'Not In Inventory') : 'Pending'}</p>
                 <div className="action-row">
                   <button className="ghost-btn" onClick={(e) => { e.stopPropagation(); void decideInventory(item, true); }} disabled={saving || isShopifyReadOnly}>In Inventory</button>
@@ -4585,7 +4590,7 @@ export default function DashboardPage() {
                   <div className="code-row-copy">
                     <strong>{row.label}</strong>
                     <p>Order {row.orderNumber} • {row.orderStatus}</p>
-                    <p>SKU {row.sku} • Size {row.size} • Qty {row.quantity} • {row.inventoryTag}</p>
+                    <p>SKU {displayDualSku(row.sku)} • Size {row.size} • Qty {row.quantity} • {row.inventoryTag}</p>
                     <p>Barcode {row.value}</p>
                   </div>
                 </div>
