@@ -401,6 +401,7 @@ textarea {
 .status-confirmed,
 .status-readyForCutting,
 .status-readyForStitching,
+.status-readyForHandwork,
 .status-readyForQc,
 .status-readyForPackaging,
 .status-readyForShipping {

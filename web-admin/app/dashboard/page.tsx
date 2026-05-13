@@ -201,7 +201,7 @@ type ViewTab =
 
 type OrdersTab = 'all' | 'cod' | 'prepaid';
 
-type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'qc' | 'ready';
+type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc' | 'ready';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -826,7 +826,7 @@ export default function DashboardPage() {
   useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboard(stateId, false, true);
-    }, 300000);
+    }, 15000);
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
 
@@ -1124,6 +1124,7 @@ export default function DashboardPage() {
         batch: batchPayload,
       }, stateId);
       applyItemPatch(updatedItem);
+      void loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Item updated successfully.');
@@ -1152,6 +1153,7 @@ export default function DashboardPage() {
         itemNotes: nextNote,
       }, stateId);
       applyItemPatch(updatedItem);
+      void loadDashboard(stateId, false, true);
       showNotice('success', 'Item note updated.');
     } catch (err) {
       const message = (err as Error).message || 'Could not save item note.';
@@ -1217,6 +1219,7 @@ export default function DashboardPage() {
         inventoryQuantityUsed,
       }, stateId);
       applyItemPatch(updatedItem);
+      void loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Inventory decision saved.');
@@ -1257,6 +1260,7 @@ export default function DashboardPage() {
     }, stateId);
 
     applyItemPatch(updatedItem);
+    void loadDashboard(stateId, false, true);
     if (exactCandidate) {
       applyInventoryPatch({
         ...exactCandidate,
@@ -1303,6 +1307,7 @@ export default function DashboardPage() {
     }, stateId);
 
     applyItemPatch(updatedItem);
+    void loadDashboard(stateId, false, true);
     if (activeOrder) setActiveOrderId(activeOrder.id);
     setFocusedItemId(item.id);
     return updatedItem;
@@ -1345,8 +1350,9 @@ export default function DashboardPage() {
         action: 'transition',
         nextStage,
       }, stateId);
-      applyItemPatch(updatedItem);
-      if (activeOrder) setActiveOrderId(activeOrder.id);
+    applyItemPatch(updatedItem);
+    void loadDashboard(stateId, false, true);
+    if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Item stage advanced.');
     } catch (err) {
@@ -2668,7 +2674,7 @@ export default function DashboardPage() {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
       const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
       const isLocallyConfirmedForInventory = stage === 'confirmed' && inventoryStatus === 'pending';
-      const needsInventoryCheck = !entry.qrGeneratedAt && isLocallyConfirmedForInventory;
+      const needsInventoryCheck = isLocallyConfirmedForInventory;
       if (manufacturingTab === 'all') {
         if (stage === 'confirmed') return false;
         return MANUFACTURING_ALL_STAGES.has(stage) || !!entry.qrGeneratedAt;
@@ -2679,6 +2685,7 @@ export default function DashboardPage() {
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
       }
+      if (manufacturingTab === 'handwork') return ['readyForHandwork', 'inHandwork'].includes(stage);
       if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && (stage === 'readyForQc' || !!entry.qcDecision);
       return ['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
@@ -2743,7 +2750,7 @@ export default function DashboardPage() {
   }, [visibleManufacturingRows, selectedPendingItems, manufacturingTab]);
 
   const selectedManufacturingItemIds = useMemo(() => {
-    if (!['qr', 'master-cutter', 'tailor', 'qc', 'all'].includes(manufacturingTab)) return [] as string[];
+    if (!['qr', 'master-cutter', 'tailor', 'handwork', 'qc', 'all'].includes(manufacturingTab)) return [] as string[];
     return visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]).map((entry) => entry.id);
   }, [visibleManufacturingRows, selectedManufacturingItems, manufacturingTab]);
 
@@ -2864,7 +2871,7 @@ export default function DashboardPage() {
   }, [visibleManufacturingRows, manufacturingTab, selectedPendingItems, showNotice]);
 
   const toggleAllManufacturingItems = useCallback(() => {
-    if (!['qr', 'master-cutter', 'tailor', 'qc', 'all'].includes(manufacturingTab)) return;
+    if (!['qr', 'master-cutter', 'tailor', 'handwork', 'qc', 'all'].includes(manufacturingTab)) return;
     if (!visibleManufacturingRows.length) {
       showNotice('info', 'No rows available in this manufacturing stage.');
       return;
@@ -3407,6 +3414,7 @@ export default function DashboardPage() {
                     <button className={manufacturingTab === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('all')}>All</button>
                     <button className={manufacturingTab === 'master-cutter' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('master-cutter')}>Master Cutter</button>
                     <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
+                    <button className={manufacturingTab === 'handwork' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('handwork')}>Handwork</button>
                     <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>
                     <button className={manufacturingTab === 'ready' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('ready')}>Ready Products</button>
                   </div>
