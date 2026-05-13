@@ -25,6 +25,13 @@ const ROLE_STAGES: Record<string, string[]> = {
 
 const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage || item.workflowStatus || '').trim();
 
+const formatDualSku = (value: string) => {
+  const token = String(value || '').trim().toUpperCase();
+  const match = token.match(/^KS(.+)D$/);
+  if (!match) return token;
+  return `KS${match[1]}D-KK${match[1]}`;
+};
+
 const getTimelineWorker = (item: ManufacturingItem, stageName: string) => {
   const entry = [...(item.stageTimeline || [])].reverse().find((row) => row.stage === stageName);
   return entry?.workerName || '';
@@ -196,7 +203,7 @@ export const WorkerDashboard = () => {
             <View style={s.infoTop}>
               <View style={{ flex: 1, marginRight: 8 }}>
                 <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
-                <Text style={s.orderId}>{item.orderNumber} · {item.sku} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.sku)} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
               </View>
               <StageBadge stage={getEffectiveStage(item)} />
             </View>

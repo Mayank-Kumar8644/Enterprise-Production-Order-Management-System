@@ -165,6 +165,13 @@ const getTouchDistance = (touches: Array<{ pageX: number; pageY: number }>) => {
 
 const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.currentStage || item?.workflowStatus || '').trim();
 
+const formatDualSku = (value: string) => {
+  const token = String(value || '').trim().toUpperCase();
+  const match = token.match(/^KS(.+)D$/);
+  if (!match) return token;
+  return `KS${match[1]}D-KK${match[1]}`;
+};
+
 export const ItemDetailScreen = () => {
   const route = useRoute<any>();
   const navigation = useNavigation<any>();
@@ -257,13 +264,14 @@ export const ItemDetailScreen = () => {
   const itemStage = resolveEffectiveStage(item);
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
+  const qcReady = itemStage === 'readyForQc';
 
   const actions = useMemo(() => {
     if (!item) return [];
-    if (!orderConfirmed) return [];
+    if (!orderConfirmed && !qcReady) return [];
     if (assignedToAnother) return [];
     return WORKER_ACTIONS[user?.role || '']?.[itemStage] || [];
-  }, [assignedToAnother, item, itemStage, orderConfirmed, user?.role]);
+  }, [assignedToAnother, item, itemStage, orderConfirmed, qcReady, user?.role]);
 
   const canManageAssignment = false;
   const canAssignWorkers = canManageAssignment && !assignedToAnother;
@@ -335,7 +343,7 @@ export const ItemDetailScreen = () => {
   };
 
   const handleAction = async (nextStage: string, actionLabel?: string) => {
-    if (!item || !orderConfirmed || !canAct) {
+    if (!item || !(orderConfirmed || qcReady) || !canAct) {
       Alert.alert('Scan required', 'Scan the item QR before starting work.');
       return;
     }
@@ -367,7 +375,7 @@ export const ItemDetailScreen = () => {
   };
 
   const handleQc = async (approved: boolean) => {
-    if (!item || !orderConfirmed || !canAct) {
+    if (!item || !(orderConfirmed || qcReady) || !canAct) {
       Alert.alert('Scan required', 'Scan the item QR before QC.');
       return;
     }
@@ -413,7 +421,7 @@ export const ItemDetailScreen = () => {
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
-    if (!item || !orderConfirmed || !canAct) {
+    if (!item || !(orderConfirmed || qcReady) || !canAct) {
       Alert.alert('Scan required', 'Scan the item QR before making an inventory decision.');
       return;
     }
@@ -535,7 +543,7 @@ export const ItemDetailScreen = () => {
             <View style={{ flex: 1, marginRight: 16 }}>
               <Text style={s.prodName}>{item.productName}</Text>
               <Text style={s.skuSize}>Order: {item.orderNumber}</Text>
-              <Text style={s.skuSize}>{item.sku} · Size {item.size} · Qty {item.quantity}</Text>
+              <Text style={s.skuSize}>{formatDualSku(item.sku)} · Size {item.size} · Qty {item.quantity}</Text>
             </View>
             <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}> 
               <Text style={[s.stageText, { color: (Colors.stages as any)[itemStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[itemStage as any] || itemStage}</Text>
