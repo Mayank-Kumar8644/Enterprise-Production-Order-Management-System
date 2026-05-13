@@ -544,6 +544,14 @@ const stampShopifyInternalAudit = (db: MockDatabase, config: AxiosRequestConfig,
 const normalizeUpperToken = (value: string) => String(value || '').trim().toUpperCase();
 const normalizePieceToken = (value: unknown) => String(value || '').trim().toLowerCase();
 
+const splitProductionCodesForCatalogCode = (value: unknown) => {
+  const code = String(value || '').trim().toUpperCase();
+  const match = code.match(/^KS(.+)D$/);
+  if (!match) return [code].filter(Boolean);
+  const body = match[1];
+  return [`KK${body}`, `KP${body}`];
+};
+
 const extractBundleOrdinalFromItemId = (itemId: string) => {
   const match = String(itemId || '').match(/-(\d+)$/);
   const ordinal = Number(match?.[1] || 1);
@@ -1257,55 +1265,63 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           .filter(Boolean)
           .join(' | ')
         : '';
-      for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
-        const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
-        const rawLineItemToken = String(item.id || '').replace(/^gid:\/\/shopify\/LineItem\//, '').trim();
-        const lineItemToken = (rawLineItemToken || String(itemIndex + 1))
-          .replace(/[^a-zA-Z0-9_-]+/g, '-')
-          .replace(/^-+|-+$/g, '');
-        const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineItemToken}-${bundleIndex + 1}`;
-        const canonicalBarcode = buildCanonicalBarcode(orderId, itemId);
-        const upstreamBarcode = String(item.sku || item.barcode || '').trim();
-        
-        const defaultStage: ManufacturingItem['currentStage'] =
-          status === 'shipped' ? 'shipped'
-            : status === 'delivered' ? 'delivered'
-              : status === 'cancelled' ? 'cancelled'
-                : 'confirmed';
+      const orderId = /^\d+$/.test(rawOrderId) ? `O-${rawOrderId}` : rawOrderId;
+      const rawLineItemToken = String(item.id || '').replace(/^gid:\/\/shopify\/LineItem\//, '').trim();
+      const lineItemToken = (rawLineItemToken || String(itemIndex + 1))
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const sourceSku = String(item.sku || item.variantSku || `${orderId}-${itemIndex + 1}`);
+      const productionCodes = splitProductionCodesForCatalogCode(sourceSku);
+      const totalPieces = quantity * productionCodes.length;
 
-        expanded.push({
-          id: itemId,
-          orderId,
-          orderNumber: String(orderName || orderId),
-          customerNote: itemNotes || String(orderNote || '').trim() || undefined,
-          adminNote: undefined,
-          productName: String(item.title || 'Shopify Item'),
-          productImage: itemImages[0],
-          productImages: itemImages,
-          measurementImage: undefined,
-          sku: String(item.sku || item.variantSku || `${orderId}-${itemIndex + 1}`),
-          size: String(item.variantTitle || item.size || 'N/A'),
-          quantity: 1,
-          bundleIndex: bundleIndex + 1,
-          bundleCount: quantity,
-          bundleLabel: quantity > 1 ? `${bundleIndex + 1}/${quantity}` : undefined,
-          fabricConsumptionMeters: 1.5,
-          barcode: canonicalBarcode || upstreamBarcode,
-          legacyBarcodes: upstreamBarcode && normalizeUpperToken(upstreamBarcode) !== normalizeUpperToken(canonicalBarcode) ? [upstreamBarcode] : undefined,
-          currentStage: defaultStage,
-          handworkRequired: false,
-          inventoryAvailable: false,
-          assignedWorkerId: undefined,
-          assignedWorkerName: undefined,
-          priority: 'medium',
-          customer: orderCustomerName,
-          customerPhone: String(item.customerPhone || ''),
-          dueDate: toDatePlusDays(createdAt, 7),
-          createdAt,
-          stageTimeline: [{ stage: defaultStage, startedAt: createdAtIso }],
-          qcDecision: undefined,
-          rejectionReason: undefined,
-        } as ManufacturingItem);
+      for (let bundleIndex = 0; bundleIndex < quantity; bundleIndex += 1) {
+        for (let pieceIndex = 0; pieceIndex < productionCodes.length; pieceIndex += 1) {
+          const pieceOrdinal = (bundleIndex * productionCodes.length) + pieceIndex + 1;
+          const itemId = `MI-SH-${orderId.replace(/^O-/, '')}-${lineItemToken}-${pieceOrdinal}`;
+          const canonicalBarcode = buildCanonicalBarcode(orderId, itemId);
+          const upstreamBarcode = String(item.sku || item.barcode || '').trim();
+          const pieceSku = productionCodes[pieceIndex] || sourceSku;
+
+          const defaultStage: ManufacturingItem['currentStage'] =
+            status === 'shipped' ? 'shipped'
+              : status === 'delivered' ? 'delivered'
+                : status === 'cancelled' ? 'cancelled'
+                  : 'confirmed';
+
+          expanded.push({
+            id: itemId,
+            orderId,
+            orderNumber: String(orderName || orderId),
+            customerNote: itemNotes || String(orderNote || '').trim() || undefined,
+            adminNote: undefined,
+            productName: String(item.title || 'Shopify Item'),
+            productImage: itemImages[0],
+            productImages: itemImages,
+            measurementImage: undefined,
+            sku: pieceSku,
+            size: String(item.variantTitle || item.size || 'N/A'),
+            quantity: 1,
+            bundleIndex: pieceOrdinal,
+            bundleCount: totalPieces,
+            bundleLabel: totalPieces > 1 ? `${pieceOrdinal}/${totalPieces}` : undefined,
+            fabricConsumptionMeters: 1.5,
+            barcode: canonicalBarcode || upstreamBarcode,
+            legacyBarcodes: upstreamBarcode && normalizeUpperToken(upstreamBarcode) !== normalizeUpperToken(canonicalBarcode) ? [upstreamBarcode] : undefined,
+            currentStage: defaultStage,
+            handworkRequired: false,
+            inventoryAvailable: false,
+            assignedWorkerId: undefined,
+            assignedWorkerName: undefined,
+            priority: 'medium',
+            customer: orderCustomerName,
+            customerPhone: String(item.customerPhone || ''),
+            dueDate: toDatePlusDays(createdAt, 7),
+            createdAt,
+            stageTimeline: [{ stage: defaultStage, startedAt: createdAtIso }],
+            qcDecision: undefined,
+            rejectionReason: undefined,
+          } as ManufacturingItem);
+        }
       }
     });
 
