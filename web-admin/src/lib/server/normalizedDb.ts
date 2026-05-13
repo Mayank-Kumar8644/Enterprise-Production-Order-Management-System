@@ -65,6 +65,13 @@ const splitProductionPiecesForCatalogCode = (value: unknown) => {
   }));
 };
 
+const subItemLabelForSku = (value: unknown) => {
+  const token = normalizeText(value).toUpperCase();
+  if (token.startsWith('KK')) return 'Kurta';
+  if (token.startsWith('KP')) return 'Pants';
+  return '';
+};
+
 export const productCodeForInventory = (row: Pick<ReadyInventory, 'sku' | 'productTitle'>) => {
   return extractCatalogCode(row.sku) || extractCatalogCode(row.productTitle) || normalizeText(row.sku).toUpperCase();
 };
@@ -459,6 +466,7 @@ export async function syncNormalizedState(state: AppState, options?: { affectedO
         displaySku: item.displaySku || normalizeText(item.sku) || productCode || undefined,
         parentSku: item.parentSku || productCode || undefined,
         childSku: item.childSku || normalizeText(item.sku) || undefined,
+        subItemLabel: item.subItemLabel || subItemLabelForSku(item.childSku || item.sku) || undefined,
       };
       return {
         id: item.id,
@@ -703,6 +711,7 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
             displaySku,
             parentSku: productCode || piece?.sourceSku || undefined,
             childSku: pieceCode || undefined,
+            subItemLabel: subItemLabelForSku(pieceCode) || undefined,
             splitPieceIndex: piece ? piece.pieceIndex + 1 : 1,
             splitPieceCount: piece?.pieceCount || 1,
           }),
@@ -1647,6 +1656,7 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     displaySku: normalizeText(raw.displaySku) || undefined,
     parentSku: normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined,
     childSku: normalizeText(raw.childSku) || normalizeText(item.sku) || undefined,
+    subItemLabel: normalizeText(raw.subItemLabel) || subItemLabelForSku(raw.childSku || item.sku) || undefined,
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),

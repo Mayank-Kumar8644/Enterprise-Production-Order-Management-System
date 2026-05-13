@@ -62,6 +62,10 @@ type ItemRow = {
   adminNote?: string;
   productImage?: string;
   sku: string;
+  parentSku?: string;
+  childSku?: string;
+  displaySku?: string;
+  subItemLabel?: string;
   size: string;
   quantity: number;
   barcode: string;
@@ -424,6 +428,16 @@ const displayDualSku = (value: unknown) => {
   const codes = productionCodesForCatalogCode(value).filter(Boolean);
   return codes.length > 1 ? codes.join('-') : (codes[0] || String(value || '').trim());
 };
+
+const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
+  if (item.subItemLabel) return item.subItemLabel;
+  const token = String(item.childSku || item.sku || '').trim().toUpperCase();
+  if (token.startsWith('KK')) return 'Kurta';
+  if (token.startsWith('KP')) return 'Pants';
+  return '';
+};
+
+const getInventorySku = (item: Pick<ItemRow, 'childSku' | 'sku'>) => String(item.childSku || item.sku || '').trim();
 
 const stageOptions = [
   'confirmed',
@@ -2650,11 +2664,12 @@ export default function DashboardPage() {
     return payload.allOrders.flatMap((order) => order.items.map((item) => ({ ...item, order })));
   }, [payload]);
 
-  const inventoryRowsForItem = useCallback((item: Pick<ItemRow, 'sku' | 'size'>) => {
+  const inventoryRowsForItem = useCallback((item: Pick<ItemRow, 'sku' | 'childSku' | 'size'>) => {
     if (!payload) return [] as InventoryRow[];
     const targetSize = normalizeInventorySizeToken(item.size);
+    const targetSku = getInventorySku(item);
     return payload.readyInventory
-      .filter((inv) => String(inv.sku || '').trim() === String(item.sku || '').trim())
+      .filter((inv) => String(inv.sku || '').trim() === targetSku)
       .sort((a, b) => {
         const aExact = normalizeInventorySizeToken(a.size) === targetSize ? 0 : 1;
         const bExact = normalizeInventorySizeToken(b.size) === targetSize ? 0 : 1;
@@ -3484,7 +3499,7 @@ export default function DashboardPage() {
                       {visibleManufacturingRows.map((entry) => {
                         const stage = String(entry.currentStage || entry.workflowStatus || '');
                         const exactInventoryMatch = (payload?.readyInventory || []).some((inv) =>
-                          String(inv.sku || '').trim() === String(entry.sku || '').trim()
+                          String(inv.sku || '').trim() === getInventorySku(entry)
                           && normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(entry.size)
                           && Number(inv.quantity || 0) > 0
                         );
@@ -3508,11 +3523,14 @@ export default function DashboardPage() {
                             <td><button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button></td>
                             <td>
                               {entry.productName}
+                              {getSubItemLabel(entry) ? (
+                                <span className="status-pill status-confirmed" style={{ marginLeft: 8 }}>{getSubItemLabel(entry)}</span>
+                              ) : null}
                               {manufacturingTab === 'pending' && entry.qrDownloadedAt ? (
                                 <span className="status-pill status-confirmed" style={{ marginLeft: 8 }}>Downloaded</span>
                               ) : null}
                             </td>
-                            <td>{entry.sku} • {entry.size}</td>
+                            <td>{entry.displaySku || entry.sku} • {entry.size}</td>
                             {manufacturingTab === 'qr' ? (
                               <td>
                                 {Array.isArray(renderInventorySummary(entry)) ? (

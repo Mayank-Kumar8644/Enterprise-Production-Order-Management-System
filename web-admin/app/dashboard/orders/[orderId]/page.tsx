@@ -20,6 +20,10 @@ type ItemRow = {
   orderId: string;
   productName: string;
   sku: string;
+  parentSku?: string;
+  childSku?: string;
+  displaySku?: string;
+  subItemLabel?: string;
   size: string;
   quantity: number;
   barcode: string;
@@ -73,6 +77,14 @@ type OrderRow = {
   shippingMethod?: string;
   awbNumber?: string;
   items: ItemRow[];
+};
+
+const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
+  if (item.subItemLabel) return item.subItemLabel;
+  const token = String(item.childSku || item.sku || '').trim().toUpperCase();
+  if (token.startsWith('KK')) return 'Kurta';
+  if (token.startsWith('KP')) return 'Pants';
+  return '';
 };
 
 type ReadyInventoryRow = {
@@ -336,24 +348,29 @@ export default function OrderDetailsPage() {
       unitPrice: number;
       linePrice: number;
       image?: string;
+      subItems: Array<{ label: string; status: string; sku: string }>;
     }>();
 
     source.forEach((item) => {
-      const key = [item.productName, item.sku, item.size].join('::');
+      const isSplit = !!getSubItemLabel(item);
+      const key = [item.productName, isSplit ? (item.parentSku || item.sku) : item.sku, item.size].join('::');
       const entry = groups.get(key) || {
         key,
         title: item.productName,
-        sku: item.sku,
+        sku: isSplit ? (item.parentSku || item.sku) : item.sku,
         size: item.size,
         quantity: 0,
         unitPrice: Number(item.unitPrice || 0),
         linePrice: 0,
         image: item.productImage,
+        subItems: [],
       };
       entry.quantity += Math.max(1, Number(item.quantity || 1));
       entry.linePrice += Number(item.linePrice || item.unitPrice || 0);
       if (!entry.image && item.productImage) entry.image = item.productImage;
       if (!entry.unitPrice && Number(item.unitPrice || 0) > 0) entry.unitPrice = Number(item.unitPrice || 0);
+      const label = getSubItemLabel(item);
+      if (label) entry.subItems.push({ label, status: item.currentStage || item.workflowStatus || 'unknown', sku: item.displaySku || item.sku });
       groups.set(key, entry);
     });
 
@@ -544,6 +561,11 @@ export default function OrderDetailsPage() {
                                   <strong>{item.title}</strong>
                                 )}
                                 <p>{item.sku} • {item.size}</p>
+                                {item.subItems.length ? (
+                                  <p className="field-hint">
+                                    {item.subItems.map((sub) => `${sub.label}: ${sub.status}`).join(' • ')}
+                                  </p>
+                                ) : null}
                               </div>
                             </div>
                             <div className="order-line-price">
@@ -713,7 +735,7 @@ export default function OrderDetailsPage() {
                       ) : null}
                     </td>
                     <td>
-                      <div>{item.sku}</div>
+                      <div>{item.displaySku || item.sku}</div>
                       <input
                         value={itemSizeDraft[item.id] || item.size}
                         onChange={(event) => setItemSizeDraft((prev) => ({ ...prev, [item.id]: event.target.value }))}
@@ -721,7 +743,13 @@ export default function OrderDetailsPage() {
                       />
                     </td>
                     <td>
-                      <span className={`status-pill status-${item.currentStage || 'unknown'}`}>{item.currentStage || item.workflowStatus || 'unknown'}</span>
+                      {getSubItemLabel(item) ? (
+                        <div className="stack-list compact-stack">
+                          <span>{getSubItemLabel(item)}: <span className={`status-pill status-${item.currentStage || 'unknown'}`}>{item.currentStage || item.workflowStatus || 'unknown'}</span></span>
+                        </div>
+                      ) : (
+                        <span className={`status-pill status-${item.currentStage || 'unknown'}`}>{item.currentStage || item.workflowStatus || 'unknown'}</span>
+                      )}
                     </td>
                     <td>{item.quantity}</td>
                     <td>

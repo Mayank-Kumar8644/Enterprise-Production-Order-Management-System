@@ -164,6 +164,13 @@ const splitProductionPiecesForCatalogCode = (value: unknown) => {
   }));
 };
 
+const subItemLabelForSku = (value: unknown) => {
+  const token = String(value || '').trim().toUpperCase();
+  if (token.startsWith('KK')) return 'Kurta';
+  if (token.startsWith('KP')) return 'Pants';
+  return '';
+};
+
 const isGenericVariantSku = (value: unknown) => {
   const token = String(value || '').trim();
   if (!token) return true;
@@ -1073,6 +1080,7 @@ export const buildShopifyPreviewState = (
             displaySku: piece?.displaySku || pieceCode,
             parentSku: piece?.sourceSku || sourceSku,
             childSku: pieceCode,
+            subItemLabel: subItemLabelForSku(pieceCode) || undefined,
             size: String(lineItem?.variantTitle || 'N/A'),
             quantity: 1,
             productImage: imageUrl,

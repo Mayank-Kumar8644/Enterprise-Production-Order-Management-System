@@ -136,6 +136,7 @@ export type OrderItem = {
   displaySku?: string;
   parentSku?: string;
   childSku?: string;
+  subItemLabel?: string;
   size: string;
   quantity: number;
   productImage?: string;
