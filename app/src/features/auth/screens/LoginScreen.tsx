@@ -3,18 +3,22 @@ import {
   View, Text, TextInput, TouchableOpacity, ActivityIndicator, Image,
   Alert, KeyboardAvoidingView, Platform, StyleSheet,
   ScrollView,
+  NativeModules,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { supabaseClient } from '../../../lib/supabase';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
-import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
-import { GoogleSignin } from '@react-native-google-signin/google-signin';
+import auth, { FirebaseAuthTypes, GoogleAuthProvider } from '@react-native-firebase/auth';
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
+const getNativeGoogleAuth = () => NativeModules.InduGoogleAuth as undefined | {
+  signIn: (webClientId: string) => Promise<{ idToken?: string; email?: string; name?: string }>;
+  signOut: () => Promise<boolean>;
+};
 const googleSignInEnabled = Boolean(googleWebClientId);
 const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
 const isTransientSignInDataError = (message: string) => /timeout|network|network request failed|failed to fetch|connect/i.test(message);
@@ -28,7 +32,7 @@ const readableSignInError = (error: any, fallback: string) => {
 };
 
 const resetGoogleAuthSession = async () => {
-  try { await GoogleSignin.signOut(); } catch { /* ignore */ }
+  try { await getNativeGoogleAuth()?.signOut(); } catch { /* ignore */ }
   try { await auth().signOut(); } catch { /* ignore */ }
 };
 
@@ -145,19 +149,6 @@ export const LoginScreen = () => {
       auth().settings.forceRecaptchaFlowForTesting = false;
     } catch (e) {
       console.log('Firebase auth settings could not be applied.');
-    }
-  }, []);
-
-  useEffect(() => {
-    if (googleSignInEnabled) {
-      try {
-        GoogleSignin.configure({
-          webClientId: googleWebClientId,
-          scopes: ['email', 'profile'],
-        });
-      } catch (e) {
-        console.log('GoogleSignin configure failed:', e);
-      }
     }
   }, []);
 
@@ -278,36 +269,29 @@ export const LoginScreen = () => {
     setLoading(true);
     setLoadingMessage('Signing in with Google...');
     try {
-      GoogleSignin.configure({
-        webClientId: googleWebClientId,
-        scopes: ['email', 'profile'],
-      });
+      const nativeGoogleAuth = getNativeGoogleAuth();
+      if (!nativeGoogleAuth) {
+        throw new Error('Native Google sign-in module is missing from this build.');
+      }
       await resetGoogleAuthSession();
 
-      if (Platform.OS === 'android') {
-        try { await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true }); } catch (e) { /* play services not available */ }
-      }
-      const response = await GoogleSignin.signIn();
-      if (!response) {
-        throw new Error('Google Sign-In is not available in this build.');
-      }
-      if (response.type !== 'success') return;
-
-      const googleUser = response.data;
-      const idToken = googleUser.idToken || (await GoogleSignin.getTokens())?.idToken;
+      const googleUser = await nativeGoogleAuth.signIn(googleWebClientId);
+      const idToken = googleUser.idToken;
       if (!idToken) {
         throw new Error('Google sign-in did not return an ID token.');
       }
 
-      await auth().signInWithCredential(auth.GoogleAuthProvider.credential(idToken));
-      const teamUser = await loadTeamUserByEmail(googleUser.user.email);
+      const googleCredential = GoogleAuthProvider.credential(idToken);
+      await auth().signInWithCredential(googleCredential);
+      const firebaseUser = auth().currentUser;
+      const signedInEmail = googleUser.email || firebaseUser?.email || '';
+      const teamUser = await loadTeamUserByEmail(signedInEmail);
       if (!teamUser) {
-        throw new Error('Google account is not registered in the production team list.');
+        throw new Error(`Google account ${signedInEmail || '(no email returned)'} is not registered in the production team list.`);
       }
       if (!teamUser.isActive || !APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
         throw new Error('This account is not allowed in the mobile app.');
       }
-      const firebaseUser = auth().currentUser;
       const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
       login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
     } catch (error: any) {

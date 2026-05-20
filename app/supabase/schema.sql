@@ -21,8 +21,8 @@ create table if not exists public.indubindu_shopify_credentials (
 create index if not exists indubindu_shopify_credentials_active_idx
   on public.indubindu_shopify_credentials (is_active, updated_at desc);
 
-alter table public.indubindu_app_state disable row level security;
-alter table public.indubindu_shopify_credentials disable row level security;
+alter table public.indubindu_app_state enable row level security;
+alter table public.indubindu_shopify_credentials enable row level security;
 
 create extension if not exists pg_trgm with schema extensions;
 
@@ -152,10 +152,10 @@ create index if not exists indubindu_order_items_sku_idx on public.indubindu_ord
 create index if not exists indubindu_order_items_product_name_trgm_idx on public.indubindu_order_items using gin (product_name extensions.gin_trgm_ops);
 create index if not exists indubindu_inventory_variants_product_code_idx on public.indubindu_inventory_variants (product_code, size);
 
-alter table public.indubindu_customers disable row level security;
-alter table public.indubindu_orders disable row level security;
-alter table public.indubindu_order_items disable row level security;
-alter table public.indubindu_inventory_products disable row level security;
-alter table public.indubindu_inventory_variants disable row level security;
-alter table public.indubindu_team_users disable row level security;
-alter table public.indubindu_timeline_comments disable row level security;
+alter table public.indubindu_customers enable row level security;
+alter table public.indubindu_orders enable row level security;
+alter table public.indubindu_order_items enable row level security;
+alter table public.indubindu_inventory_products enable row level security;
+alter table public.indubindu_inventory_variants enable row level security;
+alter table public.indubindu_team_users enable row level security;
+alter table public.indubindu_timeline_comments enable row level security;

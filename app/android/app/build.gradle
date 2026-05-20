@@ -4,7 +4,7 @@ apply plugin: "com.facebook.react"
 apply plugin: "com.google.gms.google-services"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
-def nodeBinary = System.getenv('NODE_BINARY') ?: '/home/raid/jdks/node-v20.19.4-linux-x64/bin/node'
+def nodeBinary = System.getenv('NODE_BINARY') ?: 'node'
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -171,6 +171,7 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    implementation("com.google.android.gms:play-services-auth:21.4.0")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";
