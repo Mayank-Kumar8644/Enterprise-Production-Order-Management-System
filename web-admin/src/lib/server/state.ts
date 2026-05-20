@@ -147,21 +147,11 @@ const splitProductionCodesForCatalogCode = (value: unknown) => {
 
 const splitProductionPiecesForCatalogCode = (value: unknown) => {
   const sourceSku = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
-  const match = sourceSku.match(/^KS(.+)D$/);
-  if (!match) {
-    return sourceSku
-      ? [{ sourceSku, childSku: sourceSku, displaySku: sourceSku, pieceIndex: 0, pieceCount: 1 }]
-      : [];
-  }
-  const body = match[1];
-  const childSkus = [`KK${body}`, `KP${body}`];
-  return childSkus.map((childSku, pieceIndex) => ({
-    sourceSku,
-    childSku,
-    displaySku: `${sourceSku}-${childSku}`,
-    pieceIndex,
-    pieceCount: childSkus.length,
-  }));
+  // KS dual-SKU items are now kept as a single production piece in the database.
+  // Dual QR card generation (Kurta / Pants) is handled at the dashboard print layer.
+  return sourceSku
+    ? [{ sourceSku, childSku: sourceSku, displaySku: sourceSku, pieceIndex: 0, pieceCount: 1 }]
+    : [];
 };
 
 const subItemLabelForSku = (value: unknown) => {

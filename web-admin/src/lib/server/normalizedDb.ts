@@ -46,23 +46,15 @@ export const productionCodesForCatalogCode = (value: unknown) => {
   return [`${code}-KK${body}`, `${code}-KP${body}`];
 };
 
+const DUAL_SET_PATTERN = /^KS\d{1,3}[A-Z]\d{2,5}D$/;
+
 const splitProductionPiecesForCatalogCode = (value: unknown) => {
   const sourceSku = extractCatalogCode(value) || normalizeText(value).toUpperCase();
-  const match = sourceSku.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
-  if (!match) {
-    return sourceSku
-      ? [{ sourceSku, childSku: sourceSku, displaySku: sourceSku, pieceIndex: 0, pieceCount: 1 }]
-      : [];
-  }
-  const body = match[1];
-  const childSkus = [`KK${body}`, `KP${body}`];
-  return childSkus.map((childSku, pieceIndex) => ({
-    sourceSku,
-    childSku,
-    displaySku: `${sourceSku}-${childSku}`,
-    pieceIndex,
-    pieceCount: childSkus.length,
-  }));
+  // KS dual-SKU items are now kept as a single production piece in the database.
+  // Dual QR card generation (Kurta / Pants) is handled at the dashboard print layer.
+  return sourceSku
+    ? [{ sourceSku, childSku: sourceSku, displaySku: sourceSku, pieceIndex: 0, pieceCount: 1 }]
+    : [];
 };
 
 const subItemLabelForSku = (value: unknown) => {
@@ -71,6 +63,8 @@ const subItemLabelForSku = (value: unknown) => {
   if (token.startsWith('KP')) return 'Pants';
   return '';
 };
+
+const isDualSetSku = (value: unknown) => DUAL_SET_PATTERN.test(normalizeText(value).toUpperCase());
 
 export const productCodeForInventory = (row: Pick<ReadyInventory, 'sku' | 'productTitle'>) => {
   return extractCatalogCode(row.sku) || extractCatalogCode(row.productTitle) || normalizeText(row.sku).toUpperCase();
@@ -1183,20 +1177,173 @@ const lineItemDedupeKey = (item: any) => {
   return `${normalizeText(item.order_id)}:${normalizeText(item.variant_id)}:${normalizeText(item.sku)}:${normalizeSize(item.size)}:${normalizeText(item.product_name)}`;
 };
 
+const dualSetParentSkuForItem = (item: any) => {
+  const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
+  const candidates = [
+    raw.parentSku,
+    item?.product_code,
+    extractCatalogCode(raw.parentSku),
+    extractCatalogCode(item?.product_code),
+    extractCatalogCode(item?.sku),
+    extractCatalogCode(raw.displaySku),
+  ];
+  return candidates
+    .map((candidate) => normalizeText(candidate).toUpperCase())
+    .find((candidate) => isDualSetSku(candidate)) || '';
+};
+
+const baseLineItemToken = (item: any) => {
+  const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
+  const itemId = normalizeText(item.id);
+  const rawId = normalizeText(raw.id);
+  return (rawId.startsWith('gid://shopify/LineItem/') ? rawId.replace(/^gid:\/\/shopify\/LineItem\//, '') : '')
+    || rawId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
+    || itemId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
+    || normalizeText(item.variant_id)
+    || itemId;
+};
+
+const stageScore = (value: unknown) => {
+  const stage = normalizeText(value);
+  const table = new Map<string, number>([
+    ['pendingConfirmation', 0],
+    ['confirmed', 10],
+    ['readyForQc', 20],
+    ['readyForCutting', 30],
+    ['inCutting', 40],
+    ['readyForStitching', 50],
+    ['inStitching', 60],
+    ['readyForHandwork', 70],
+    ['inHandwork', 80],
+    ['readyForRework', 90],
+    ['inRework', 100],
+    ['rework', 110],
+    ['readyForPackaging', 120],
+    ['inPackaging', 130],
+    ['readyForShipping', 140],
+    ['shipped', 150],
+    ['delivered', 160],
+    ['cancelled', -10],
+  ]);
+  return table.get(stage) ?? 0;
+};
+
 const itemRank = (item: any) => {
   let score = 0;
   const id = normalizeText(item.id);
   const stage = normalizeText(item.workflow_status);
   if (id.startsWith('MI-SH-')) score += 20;
   if (stage && stage !== 'pendingConfirmation') score += 100;
+  score += stageScore(stage);
   if (normalizeText(item.inventory_status)) score += 50;
   if (Number(item.unit_price || 0) > 0 || Number(item.line_price || 0) > 0) score += 10;
   return score;
 };
 
+const mergedTimelineFromRows = (rows: any[]) => {
+  const seen = new Set<string>();
+  return rows
+    .flatMap((row) => {
+      const raw = row?.raw && typeof row.raw === 'object' ? row.raw : {};
+      return Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [];
+    })
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry: any) => ({
+      stage: normalizeText(entry.stage),
+      startedAt: normalizeText(entry.startedAt),
+    }))
+    .filter((entry) => entry.stage && entry.startedAt)
+    .sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0))
+    .filter((entry) => {
+      const key = `${entry.stage}::${entry.startedAt}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+};
+
+const mergeLegacyDualSetRows = (rows: any[]) => {
+  const ranked = [...rows].sort((a, b) => itemRank(b) - itemRank(a) || normalizeText(a.id).localeCompare(normalizeText(b.id)));
+  const best = ranked[0];
+  if (!best) return null;
+  const parentSku = dualSetParentSkuForItem(best);
+  if (!parentSku) return best;
+
+  const bestRaw = best.raw && typeof best.raw === 'object' && !Array.isArray(best.raw) ? best.raw as Record<string, any> : {};
+  const mergedNote = rows
+    .map((row) => normalizeText(row.item_notes))
+    .find(Boolean) || normalizeText(bestRaw.itemNotes) || normalizeText(bestRaw.adminNote) || '';
+  const mergedTimeline = mergedTimelineFromRows(rows);
+  const mergedCodes = Array.from(new Set(
+    rows.flatMap((row) => Array.isArray(row.production_codes) ? row.production_codes : [])
+      .concat(productionCodesForCatalogCode(parentSku))
+      .map((code) => normalizeText(code))
+      .filter(Boolean)
+  ));
+  const inventoryWinner = ranked.find((row) => typeof row.inventory_used === 'boolean' || normalizeText(row.inventory_status)) || best;
+
+  const mergedRaw: Record<string, any> = {
+    ...bestRaw,
+    displaySku: parentSku,
+    parentSku: parentSku,
+    childSku: parentSku,
+    splitPieceIndex: 1,
+    splitPieceCount: 1,
+    dualQrCodes: productionCodesForCatalogCode(parentSku),
+    stageTimeline: mergedTimeline,
+  };
+  delete mergedRaw.subItemLabel;
+
+  if (mergedNote) {
+    mergedRaw.itemNotes = mergedNote;
+    mergedRaw.adminNote = mergedNote;
+    mergedRaw.sharedInstructions = mergedNote;
+  } else {
+    delete mergedRaw.itemNotes;
+    delete mergedRaw.adminNote;
+    delete mergedRaw.sharedInstructions;
+  }
+
+  return {
+    ...best,
+    sku: parentSku,
+    product_code: parentSku,
+    production_codes: mergedCodes,
+    quantity: Math.max(...rows.map((row) => Math.max(1, Number(row.quantity || 1)))),
+    unit_price: Math.max(...rows.map((row) => Number(row.unit_price || 0))),
+    line_price: Math.max(...rows.map((row) => Number(row.line_price || 0))),
+    barcode: normalizeText(best.barcode) || normalizeText(rows.find((row) => normalizeText(row.barcode))?.barcode) || null,
+    workflow_status: normalizeText(best.workflow_status) || 'pendingConfirmation',
+    inventory_status: normalizeText(inventoryWinner.inventory_status) || null,
+    inventory_used: typeof inventoryWinner.inventory_used === 'boolean' ? inventoryWinner.inventory_used : null,
+    inventory_quantity_used: Math.max(...rows.map((row) => Math.max(0, Number(row.inventory_quantity_used || 0)))),
+    item_notes: mergedNote || null,
+    raw: mergedRaw,
+  };
+};
+
 const dedupeDbItems = (items: any[] = []) => {
-  const bestByKey = new Map<string, any>();
+  const mergedDualGroups = new Map<string, any[]>();
+  const regularItems: any[] = [];
+
   for (const item of items) {
+    const parentSku = dualSetParentSkuForItem(item);
+    if (!parentSku) {
+      regularItems.push(item);
+      continue;
+    }
+    const groupKey = `${normalizeText(item.order_id)}:${parentSku}:${normalizeSize(item.size)}:${baseLineItemToken(item)}`;
+    const bucket = mergedDualGroups.get(groupKey) || [];
+    bucket.push(item);
+    mergedDualGroups.set(groupKey, bucket);
+  }
+
+  const collapsedItems = [
+    ...regularItems,
+    ...Array.from(mergedDualGroups.values()).map((rows) => mergeLegacyDualSetRows(rows)).filter(Boolean),
+  ];
+  const bestByKey = new Map<string, any>();
+  for (const item of collapsedItems) {
     const key = lineItemDedupeKey(item);
     const existing = bestByKey.get(key);
     if (!existing || itemRank(item) > itemRank(existing)) {
@@ -1649,16 +1796,21 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
   const resolvedStage = normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation';
   const resolvedUnitPrice = Number(item.unit_price || 0) || previewLineItemUnitPrice(raw) || Number(fallbackUnitPrice || 0);
   const resolvedLinePrice = Number(item.line_price || 0) || previewLineItemLinePrice(raw) || (resolvedUnitPrice * Math.max(1, Number(item.quantity || 1))) || (Number(fallbackUnitPrice || 0) * Math.max(1, Number(item.quantity || 1)));
+  const parentSku = normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined;
+  const isDualSet = isDualSetSku(parentSku);
+  const normalizedSku = isDualSet
+    ? parentSku
+    : (normalizeText(raw.displaySku) || normalizeText(item.sku) || normalizeText(item.product_code) || extractCatalogCode(item.product_name));
   return {
     id: String(item.id || ''),
     orderId: String(item.order_id || fallbackOrderId),
     orderNumber: normalizeText(item.order_number),
     productName: normalizeText(item.product_name),
-    sku: normalizeText(raw.displaySku) || normalizeText(item.sku) || normalizeText(item.product_code) || extractCatalogCode(item.product_name),
-    displaySku: normalizeText(raw.displaySku) || undefined,
-    parentSku: normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined,
-    childSku: normalizeText(raw.childSku) || normalizeText(item.sku) || undefined,
-    subItemLabel: normalizeText(raw.subItemLabel) || subItemLabelForSku(raw.childSku || item.sku) || undefined,
+    sku: normalizedSku,
+    displaySku: isDualSet ? parentSku : (normalizeText(raw.displaySku) || undefined),
+    parentSku,
+    childSku: isDualSet ? parentSku : (normalizeText(raw.childSku) || normalizeText(item.sku) || undefined),
+    subItemLabel: isDualSet ? undefined : (normalizeText(raw.subItemLabel) || subItemLabelForSku(raw.childSku || item.sku) || undefined),
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),

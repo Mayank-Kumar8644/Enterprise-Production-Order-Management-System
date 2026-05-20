@@ -429,6 +429,15 @@ const displayDualSku = (value: unknown) => {
   return codes.length > 1 ? codes.join('-') : (codes[0] || String(value || '').trim());
 };
 
+/** Returns the KS body segment if this SKU is a dual Kurta+Pants set, else null. */
+const extractDualBody = (value: unknown): string | null => {
+  const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
+  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
+  return match ? match[1] : null;
+};
+
+const buildDualQrValue = (barcode: string, piece: 'KK' | 'KP') => `${String(barcode || '').trim()}::${piece}`;
+
 const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
   if (item.subItemLabel) return item.subItemLabel;
   const token = String(item.childSku || item.sku || '').trim().toUpperCase();
@@ -1752,21 +1761,61 @@ export default function DashboardPage() {
     const rows = payload.allOrders.flatMap((order) =>
       order.items
         .filter((item) => String(item.barcode || '').trim())
-        .map((item) => ({
-          id: item.id,
-          label: item.productName,
-          value: String(item.barcode || '').trim(),
-          orderNumber: order.orderNumber,
-          sku: displayDualSku(item.sku),
-          size: item.size,
-          quantity: Number(item.quantity || 1),
-          orderStatus: order.status,
-          createdAt: order.createdAt,
-          inventoryTag: typeof item.inventoryUsed !== 'boolean'
-            ? 'IN-P' as const
-            : (item.inventoryUsed ? 'IN-Y' as const : 'IN-N' as const),
-          productionCodes: productionCodesForCatalogCode(item.sku || item.productName),
-        }))
+        .flatMap((item) => {
+          const barcodeValue = String(item.barcode || '').trim();
+          const inventoryTag: 'IN-Y' | 'IN-N' | 'IN-P' = typeof item.inventoryUsed !== 'boolean'
+            ? 'IN-P'
+            : (item.inventoryUsed ? 'IN-Y' : 'IN-N');
+          const dualBody = extractDualBody(item.sku);
+
+          // For KS dual-SKU items, generate two QR cards (Kurta + Pants)
+          // sharing the same barcode value so the scanner resolves to the same DB row.
+          if (dualBody) {
+            const baseSku = extractCatalogCode(item.sku) || String(item.sku || '').trim().toUpperCase();
+            return [
+              {
+                id: `${item.id}::KK`,
+                label: `${item.productName} (Kurta)`,
+                value: buildDualQrValue(barcodeValue, 'KK'),
+                orderNumber: order.orderNumber,
+                sku: `${baseSku}-KK${dualBody}`,
+                size: item.size,
+                quantity: Number(item.quantity || 1),
+                orderStatus: order.status,
+                createdAt: order.createdAt,
+                inventoryTag,
+                productionCodes: [`${baseSku}-KK${dualBody}`],
+              },
+              {
+                id: `${item.id}::KP`,
+                label: `${item.productName} (Pants)`,
+                value: buildDualQrValue(barcodeValue, 'KP'),
+                orderNumber: order.orderNumber,
+                sku: `${baseSku}-KP${dualBody}`,
+                size: item.size,
+                quantity: Number(item.quantity || 1),
+                orderStatus: order.status,
+                createdAt: order.createdAt,
+                inventoryTag,
+                productionCodes: [`${baseSku}-KP${dualBody}`],
+              },
+            ];
+          }
+
+          return [{
+            id: item.id,
+            label: item.productName,
+            value: barcodeValue,
+            orderNumber: order.orderNumber,
+            sku: displayDualSku(item.sku),
+            size: item.size,
+            quantity: Number(item.quantity || 1),
+            orderStatus: order.status,
+            createdAt: order.createdAt,
+            inventoryTag,
+            productionCodes: productionCodesForCatalogCode(item.sku || item.productName),
+          }];
+        })
     );
 
     const unique = new Map<string, CodeRow>();
@@ -2779,7 +2828,7 @@ export default function DashboardPage() {
       showNotice('info', 'Select QR generated items first.');
       return;
     }
-    const rows = codeRows.filter((row) => selectedPendingItemIds.includes(row.id));
+    const rows = codeRows.filter((row) => selectedPendingItemIds.includes(row.id) || selectedPendingItemIds.some((id) => row.id.startsWith(`${id}::`)));
     if (!rows.length) {
       showNotice('error', 'No QR rows available for the selected items.', { durationMs: 5000 });
       return;
@@ -2805,7 +2854,7 @@ export default function DashboardPage() {
       return;
     }
 
-    const rows = codeRows.filter((row) => selectedManufacturingItemIds.includes(row.id));
+    const rows = codeRows.filter((row) => selectedManufacturingItemIds.includes(row.id) || selectedManufacturingItemIds.some((id) => row.id.startsWith(`${id}::`)));
     if (!rows.length) {
       showNotice('error', 'No QR rows available for the selected items.', { durationMs: 5000 });
       return;

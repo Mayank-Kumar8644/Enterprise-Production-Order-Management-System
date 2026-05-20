@@ -13,6 +13,8 @@ const toRecord = (value: unknown): Record<string, unknown> | null => {
     : null;
 };
 
+const stripDualQrSuffix = (value: unknown) => String(value || '').trim().replace(/::(?:KK|KP)$/i, '');
+
 const applyBatchItemUpdate = (
   state: Parameters<typeof updateItem>[0],
   itemId: string,
@@ -79,7 +81,7 @@ export async function GET(
   if (!auth.ok) return auth.response;
 
   try {
-    const itemId = String(context.params.itemId || '').trim();
+    const itemId = stripDualQrSuffix(context.params.itemId);
     if (!itemId) {
       return fail('itemId is required.', 400);
     }
@@ -137,7 +139,7 @@ export async function PATCH(
       return fail('Only admin, manager, or manufacturing manager can assign workers.', 403);
     }
 
-    const itemId = String(context.params.itemId || '').trim();
+    const itemId = stripDualQrSuffix(context.params.itemId);
     if (!itemId) {
       return fail('itemId is required.', 400);
     }
