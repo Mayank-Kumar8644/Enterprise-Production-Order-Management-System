@@ -565,13 +565,11 @@ const stampShopifyInternalAudit = (db: MockDatabase, config: AxiosRequestConfig,
 
 const normalizeUpperToken = (value: string) => String(value || '').trim().toUpperCase();
 const normalizePieceToken = (value: unknown) => String(value || '').trim().toLowerCase();
+const DUAL_SET_PATTERN = /^KS\d{1,3}[A-Z]\d{2,5}D$/;
 
 const splitProductionCodesForCatalogCode = (value: unknown) => {
   const code = String(value || '').trim().toUpperCase();
-  const match = code.match(/^KS(.+)D$/);
-  if (!match) return [code].filter(Boolean);
-  const body = match[1];
-  return [`KK${body}`, `KP${body}`];
+  return [code].filter(Boolean);
 };
 
 const displaySkuForPiece = (sourceSku: string, childSku: string) => {
@@ -586,6 +584,12 @@ const subItemLabelForSku = (value: unknown) => {
   if (token.startsWith('KP')) return 'Pants';
   return '';
 };
+
+const isDualSetSku = (value: unknown) => DUAL_SET_PATTERN.test(String(value || '').trim().toUpperCase());
+
+const buildDualQrAlias = (barcode: string, piece: 'KK' | 'KP') => `${String(barcode || '').trim()}::${piece}`;
+
+const stripDualQrAlias = (value: string) => String(value || '').trim().replace(/::(?:KK|KP)$/i, '');
 
 const extractBundleOrdinalFromItemId = (itemId: string) => {
   const match = String(itemId || '').match(/-(\d+)$/);
@@ -670,7 +674,7 @@ const hasSettledInventoryDecision = (item: ManufacturingItem) => {
 };
 
 const parseOrderItemLookup = (value: string) => {
-  const compact = normalizeUpperToken(value).replace(/\s+/g, '');
+  const compact = normalizeUpperToken(stripDualQrAlias(value)).replace(/\s+/g, '');
   const match = compact.match(/^([A-Z0-9#-]+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
   if (!match) return null;
 
@@ -700,6 +704,14 @@ const getItemBarcodeCandidates = (item: ManufacturingItem) => {
     ...(Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : []),
     buildCanonicalBarcode(item.orderId, item.id),
   ];
+
+  if (isDualSetSku(item.parentSku || item.sku)) {
+    const canonical = String(item.barcode || buildCanonicalBarcode(item.orderId, item.id) || '').trim();
+    if (canonical) {
+      candidates.push(buildDualQrAlias(canonical, 'KK'));
+      candidates.push(buildDualQrAlias(canonical, 'KP'));
+    }
+  }
 
   return Array.from(new Set(candidates.map(entry => normalizeUpperToken(String(entry || ''))).filter(Boolean)));
 };
@@ -1316,7 +1328,12 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
           const canonicalBarcode = buildCanonicalBarcode(orderId, itemId);
           const upstreamBarcode = String(item.sku || item.barcode || '').trim();
           const pieceSku = productionCodes[pieceIndex] || sourceSku;
-          const displaySku = displaySkuForPiece(sourceSku, pieceSku);
+          const displaySku = sourceSku;
+          const legacyBarcodes = Array.from(new Set([
+            upstreamBarcode && normalizeUpperToken(upstreamBarcode) !== normalizeUpperToken(canonicalBarcode) ? upstreamBarcode : '',
+            isDualSetSku(sourceSku) ? buildDualQrAlias(canonicalBarcode, 'KK') : '',
+            isDualSetSku(sourceSku) ? buildDualQrAlias(canonicalBarcode, 'KP') : '',
+          ].filter(Boolean)));
 
           const defaultStage: ManufacturingItem['currentStage'] =
             status === 'shipped' ? 'shipped'
@@ -1337,8 +1354,8 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
             sku: displaySku,
             displaySku,
             parentSku: sourceSku,
-            childSku: pieceSku,
-            subItemLabel: subItemLabelForSku(pieceSku) || undefined,
+            childSku: sourceSku,
+            subItemLabel: undefined,
             size: String(item.variantTitle || item.size || 'N/A'),
             quantity: 1,
             bundleIndex: pieceOrdinal,
@@ -1346,7 +1363,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
             bundleLabel: totalPieces > 1 ? `${pieceOrdinal}/${totalPieces}` : undefined,
             fabricConsumptionMeters: 1.5,
             barcode: canonicalBarcode || upstreamBarcode,
-            legacyBarcodes: upstreamBarcode && normalizeUpperToken(upstreamBarcode) !== normalizeUpperToken(canonicalBarcode) ? [upstreamBarcode] : undefined,
+            legacyBarcodes: legacyBarcodes.length ? legacyBarcodes : undefined,
             currentStage: defaultStage,
             handworkRequired: false,
             inventoryAvailable: false,

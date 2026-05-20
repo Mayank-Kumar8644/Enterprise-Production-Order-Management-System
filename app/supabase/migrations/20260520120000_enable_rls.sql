@@ -35,6 +35,10 @@ ALTER TABLE public.indubindu_timeline_comments     ENABLE ROW LEVEL SECURITY;
 --    The mobile app reads factory state and writes back updates.
 --    DELETE is not granted.
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "app_state_select" ON public.indubindu_app_state;
+DROP POLICY IF EXISTS "app_state_insert" ON public.indubindu_app_state;
+DROP POLICY IF EXISTS "app_state_update" ON public.indubindu_app_state;
+
 CREATE POLICY "app_state_select"
   ON public.indubindu_app_state
   FOR SELECT
@@ -57,6 +61,8 @@ CREATE POLICY "app_state_update"
 -- ---------------------------------------------------------------------------
 -- 4. indubindu_customers — READ ONLY
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "customers_select" ON public.indubindu_customers;
+
 CREATE POLICY "customers_select"
   ON public.indubindu_customers
   FOR SELECT
@@ -66,6 +72,9 @@ CREATE POLICY "customers_select"
 -- ---------------------------------------------------------------------------
 -- 5. indubindu_orders — SELECT + UPDATE (stage transitions)
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "orders_select" ON public.indubindu_orders;
+DROP POLICY IF EXISTS "orders_update" ON public.indubindu_orders;
+
 CREATE POLICY "orders_select"
   ON public.indubindu_orders
   FOR SELECT
@@ -82,6 +91,9 @@ CREATE POLICY "orders_update"
 -- ---------------------------------------------------------------------------
 -- 6. indubindu_order_items — SELECT + UPDATE (stage transitions)
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "order_items_select" ON public.indubindu_order_items;
+DROP POLICY IF EXISTS "order_items_update" ON public.indubindu_order_items;
+
 CREATE POLICY "order_items_select"
   ON public.indubindu_order_items
   FOR SELECT
@@ -98,6 +110,8 @@ CREATE POLICY "order_items_update"
 -- ---------------------------------------------------------------------------
 -- 7. indubindu_inventory_products — READ ONLY
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "inventory_products_select" ON public.indubindu_inventory_products;
+
 CREATE POLICY "inventory_products_select"
   ON public.indubindu_inventory_products
   FOR SELECT
@@ -107,6 +121,8 @@ CREATE POLICY "inventory_products_select"
 -- ---------------------------------------------------------------------------
 -- 8. indubindu_inventory_variants — READ ONLY
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "inventory_variants_select" ON public.indubindu_inventory_variants;
+
 CREATE POLICY "inventory_variants_select"
   ON public.indubindu_inventory_variants
   FOR SELECT
@@ -116,6 +132,8 @@ CREATE POLICY "inventory_variants_select"
 -- ---------------------------------------------------------------------------
 -- 9. indubindu_team_users — READ ONLY
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "team_users_select" ON public.indubindu_team_users;
+
 CREATE POLICY "team_users_select"
   ON public.indubindu_team_users
   FOR SELECT
@@ -127,6 +145,9 @@ CREATE POLICY "team_users_select"
 --     Workers can read the timeline and add comments.
 --     No UPDATE or DELETE.
 -- ---------------------------------------------------------------------------
+DROP POLICY IF EXISTS "timeline_comments_select" ON public.indubindu_timeline_comments;
+DROP POLICY IF EXISTS "timeline_comments_insert" ON public.indubindu_timeline_comments;
+
 CREATE POLICY "timeline_comments_select"
   ON public.indubindu_timeline_comments
   FOR SELECT

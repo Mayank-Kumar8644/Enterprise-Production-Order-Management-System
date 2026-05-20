@@ -37,6 +37,8 @@ export const ScannerScreen = () => {
     }
   };
 
+  const stripDualQrSuffix = (value: string) => String(value || '').trim().replace(/::(?:KK|KP)$/i, '');
+
   const extractScanTokens = (value: string) => {
     const tokens = new Set<string>();
 
@@ -47,8 +49,29 @@ export const ScannerScreen = () => {
       const compact = token.replace(/\s+/g, '');
       const decoded = decodeSafe(token);
       const decodedCompact = decoded.replace(/\s+/g, '');
+      const stripped = stripDualQrSuffix(token);
+      const strippedCompact = stripped.replace(/\s+/g, '');
+      const decodedStripped = stripDualQrSuffix(decoded);
+      const decodedStrippedCompact = decodedStripped.replace(/\s+/g, '');
 
-      [token, compact, token.toUpperCase(), compact.toUpperCase(), decoded, decodedCompact, decoded.toUpperCase(), decodedCompact.toUpperCase()]
+      [
+        token,
+        compact,
+        token.toUpperCase(),
+        compact.toUpperCase(),
+        decoded,
+        decodedCompact,
+        decoded.toUpperCase(),
+        decodedCompact.toUpperCase(),
+        stripped,
+        strippedCompact,
+        stripped.toUpperCase(),
+        strippedCompact.toUpperCase(),
+        decodedStripped,
+        decodedStrippedCompact,
+        decodedStripped.toUpperCase(),
+        decodedStrippedCompact.toUpperCase(),
+      ]
         .filter(Boolean)
         .forEach((candidate) => tokens.add(candidate));
     };
