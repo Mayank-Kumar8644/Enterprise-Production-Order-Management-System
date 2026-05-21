@@ -682,7 +682,7 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
           order_number: normalizeText(order?.name) || `#${rawId || orderIndex + 1}`,
           product_name: normalizeText(lineItem?.title) || 'Shopify Item',
           product_code: productCode || null,
-          production_codes: productionCodes.length > 1 ? productionCodes : productionCodesForCatalogCode(pieceCode || productCode),
+          production_codes: productionCodesForCatalogCode(productCode || pieceCode),
           sku: pieceCode || normalizeText(lineItem?.sku) || null,
           size: normalizeSize(lineItem?.variantTitle || lineItem?.variant?.title),
           quantity: 1,

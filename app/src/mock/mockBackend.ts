@@ -388,9 +388,7 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
         orderPaymentType: String(order.payment_type || '').trim() as any,
         orderPriority: undefined,
       } as ManufacturingItem;
-    });
-
-    const mergedItems = mergeKsSiblings(orderItems).sort(sortItemsByPriority);
+    }).sort(sortItemsByPriority);
 
     return {
       id: String(order.id || '').trim(),
@@ -425,7 +423,7 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
         message: String(comment.message || '').trim(),
         createdAt: String(comment.created_at || '').trim(),
       })).filter((comment) => comment.message),
-      items: mergedItems,
+      items: orderItems,
     } as Order;
   }).sort(sortOrdersByPriority);
 
@@ -582,91 +580,6 @@ const displaySkuForPiece = (sourceSku: string, childSku: string) => {
 
 const subItemLabelForSku = (_value: unknown) => {
   return '';
-};
-
-/**
- * Merge sibling KK/KP rows (Kurta+Pants) that came from the same Shopify line
- * item into a single ManufacturingItem.  The KK item is kept as primary; the
- * KP item's barcode is added to legacyBarcodes so QR scanning of either code
- * still resolves to the merged item.  subItemLabel is left empty.
- */
-const mergeKsSiblings = (items: ManufacturingItem[]): ManufacturingItem[] => {
-  // Detect siblings: same orderId, and their IDs differ only in the trailing
-  // numeric ordinal (e.g. …-lineitem-1 vs …-lineitem-2).
-  const getBaseId = (id: string) => String(id || '').replace(/-\d+$/, '');
-  const isKkItem = (item: ManufacturingItem) =>
-    /^KK/i.test(String(item.parentSku || item.childSku || item.sku || '').trim());
-  const isKpItem = (item: ManufacturingItem) =>
-    /^KP/i.test(String(item.parentSku || item.childSku || item.sku || '').trim());
-
-  const mergedIds = new Set<string>();
-  const result: ManufacturingItem[] = [];
-
-  for (const item of items) {
-    if (mergedIds.has(item.id)) continue;
-
-    // Only attempt merge for KK items (primary piece)
-    if (!isKkItem(item)) {
-      result.push(item);
-      continue;
-    }
-
-    const baseId = getBaseId(item.id);
-    // Find the matching KP sibling in the same order
-    const sibling = items.find(
-      (s) =>
-        s !== item &&
-        s.orderId === item.orderId &&
-        getBaseId(s.id) === baseId &&
-        isKpItem(s) &&
-        !mergedIds.has(s.id),
-    );
-
-    if (!sibling) {
-      result.push(item);
-      continue;
-    }
-
-    mergedIds.add(item.id);
-    mergedIds.add(sibling.id);
-
-    // Build merged barcodes list
-    const allBarcodes = Array.from(
-      new Set(
-        [
-          item.barcode,
-          sibling.barcode,
-          ...(Array.isArray(item.legacyBarcodes) ? item.legacyBarcodes : []),
-          ...(Array.isArray(sibling.legacyBarcodes) ? sibling.legacyBarcodes : []),
-        ]
-          .map((b) => String(b || '').trim().toUpperCase())
-          .filter(Boolean),
-      ),
-    );
-
-    const primaryBarcode = allBarcodes[0] || item.barcode;
-    const extraBarcodes = allBarcodes.slice(1);
-
-    // Derive the parent KS sku from the KK item's sku or parentSku
-    const rawKkSku = String(item.parentSku || item.childSku || item.sku || '').trim().toUpperCase();
-    const ksSku = rawKkSku.replace(/^KK/i, 'KS');
-
-    result.push({
-      ...item,
-      sku: ksSku || item.sku,
-      displaySku: ksSku || item.displaySku,
-      parentSku: ksSku || item.parentSku,
-      childSku: undefined,
-      subItemLabel: undefined,
-      barcode: primaryBarcode,
-      legacyBarcodes: extraBarcodes.length ? extraBarcodes : undefined,
-      // Use the more advanced (later) stage of the two siblings
-      bundleCount: 1,
-      bundleLabel: undefined,
-    } as ManufacturingItem);
-  }
-
-  return result;
 };
 
 const isDualSetSku = (value: unknown) => DUAL_SET_PATTERN.test(String(value || '').trim().toUpperCase());
