@@ -76,14 +76,17 @@ const mapTeamUser = (row: TeamUserRow) => ({
 });
 
 const loadTeamUsers = async () => {
-  if (!supabaseClient) return null;
+  if (!supabaseClient) {
+    console.warn('supabaseClient is not initialized! Check EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY.');
+    throw new Error('Database connection is not initialized. Please ensure environment variables are configured correctly.');
+  }
   const { data, error } = await withTimeout<{
     data: TeamUserRow[] | null;
     error: { message?: string } | null;
   }>(
     supabaseClient
       .from('indubindu_team_users')
-      .select('id, name, role, phone, email, employee_id, is_active'),
+      .select('id, name, role, phone, email, employee_id, is_active') as any,
     'Team list lookup',
   );
 

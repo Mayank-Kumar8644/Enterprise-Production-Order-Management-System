@@ -13,7 +13,7 @@ const toRecord = (value: unknown): Record<string, unknown> | null => {
     : null;
 };
 
-const stripDualQrSuffix = (value: unknown) => String(value || '').trim().replace(/::(?:KK|KP)$/i, '');
+const stripDualQrSuffix = (value: unknown) => String(value || '').trim().replace(/(?:::|-)(?:KK|KP)$/i, '');
 
 const applyBatchItemUpdate = (
   state: Parameters<typeof updateItem>[0],

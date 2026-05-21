@@ -58,9 +58,6 @@ const splitProductionPiecesForCatalogCode = (value: unknown) => {
 };
 
 const subItemLabelForSku = (value: unknown) => {
-  const token = normalizeText(value).toUpperCase();
-  if (token.startsWith('KK')) return 'Kurta';
-  if (token.startsWith('KP')) return 'Pants';
   return '';
 };
 

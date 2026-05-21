@@ -155,9 +155,6 @@ const splitProductionPiecesForCatalogCode = (value: unknown) => {
 };
 
 const subItemLabelForSku = (value: unknown) => {
-  const token = String(value || '').trim().toUpperCase();
-  if (token.startsWith('KK')) return 'Kurta';
-  if (token.startsWith('KP')) return 'Pants';
   return '';
 };
 
@@ -2039,6 +2036,28 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
     await syncNormalizedStateQuietly(payload);
   } else {
     payload = normalizeState(unwrapStoredStatePayload(data.payload));
+  }
+
+  // Always keep cached payload users up to date with the indubindu_team_users table
+  try {
+    const { data: dbUsers, error: dbUsersError } = await supabaseClient
+      .from('indubindu_team_users')
+      .select('id, name, role, phone, email, employee_id, is_active')
+      .order('name', { ascending: true });
+
+    if (dbUsers && dbUsers.length > 0 && !dbUsersError) {
+      payload.users = dbUsers.map((user: any) => ({
+        id: Number(user.id),
+        name: String(user.name || '').trim(),
+        role: user.role,
+        phone: String(user.phone || '').trim() || undefined,
+        email: String(user.email || '').trim().toLowerCase() || undefined,
+        employeeId: String(user.employee_id || '').trim() || undefined,
+        isActive: user.is_active !== false,
+      }));
+    }
+  } catch (e) {
+    console.error('Failed to sync team users in loadState:', e);
   }
 
   if (data?.payload) {

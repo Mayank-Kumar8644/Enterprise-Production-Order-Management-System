@@ -4,7 +4,7 @@ apply plugin: "com.facebook.react"
 apply plugin: "com.google.gms.google-services"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
-def nodeBinary = System.getenv('NODE_BINARY') ?: 'node'
+def nodeBinary = project.findProperty('nodeBinary') ?: System.getenv('NODE_BINARY') ?: 'node'
 
 /**
  * This is the configuration block to customize your React Native Android app.

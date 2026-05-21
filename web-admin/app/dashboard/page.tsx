@@ -440,9 +440,6 @@ const buildDualQrValue = (barcode: string, piece: 'KK' | 'KP') => `${String(barc
 
 const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
   if (item.subItemLabel) return item.subItemLabel;
-  const token = String(item.childSku || item.sku || '').trim().toUpperCase();
-  if (token.startsWith('KK')) return 'Kurta';
-  if (token.startsWith('KP')) return 'Pants';
   return '';
 };
 

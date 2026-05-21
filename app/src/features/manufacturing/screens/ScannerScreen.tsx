@@ -37,7 +37,7 @@ export const ScannerScreen = () => {
     }
   };
 
-  const stripDualQrSuffix = (value: string) => String(value || '').trim().replace(/::(?:KK|KP)$/i, '');
+  const stripDualQrSuffix = (value: string) => String(value || '').trim().replace(/(?:::|-)(?:KK|KP)$/i, '');
 
   const extractScanTokens = (value: string) => {
     const tokens = new Set<string>();
