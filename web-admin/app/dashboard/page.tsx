@@ -423,7 +423,11 @@ const productionCodesForCatalogCode = (value: unknown) => {
 };
 
 const displayDualSku = (value: unknown) => {
-  const raw = String(value || '').trim();
+  const raw = String(value || '').trim().toUpperCase();
+  const parent = extractCatalogCode(raw);
+  if (parent && /^KS\d{1,3}[A-Z]\d{2,5}D$/.test(parent)) {
+    return parent;
+  }
   if (raw.includes('-')) return raw.replace(/\s*-\s*/g, '-');
   const codes = productionCodesForCatalogCode(value).filter(Boolean);
   return codes.length > 1 ? codes.join('-') : (codes[0] || String(value || '').trim());
