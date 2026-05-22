@@ -27,10 +27,9 @@ const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage 
 
 const formatDualSku = (value: string) => {
   const token = String(value || '').trim().toUpperCase();
-  if (token.includes('-')) return token.replace(/\s*-\s*/g, '-');
-  const match = token.match(/^KS(.+)D$/);
-  if (!match) return token;
-  return `KS${match[1]}D-KK${match[1]}`;
+  const match = token.match(/(KS\d{1,3}[A-Z]\d{2,5}D)/);
+  if (match) return match[1];
+  return token.replace(/\s*-\s*/g, '-');
 };
 
 const getTimelineWorker = (item: ManufacturingItem, stageName: string) => {

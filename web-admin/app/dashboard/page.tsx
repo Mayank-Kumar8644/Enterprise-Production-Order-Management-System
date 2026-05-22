@@ -416,18 +416,15 @@ const extractCatalogCode = (value: unknown) => {
 
 const productionCodesForCatalogCode = (value: unknown) => {
   const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
-  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
-  if (!match) return code ? [code] : [];
-  const body = match[1];
+  const body = extractDualBody(code);
+  if (!body) return code ? [code] : [];
   return [`${code}-KK${body}`, `${code}-KP${body}`];
 };
 
 const displayDualSku = (value: unknown) => {
   const raw = String(value || '').trim().toUpperCase();
-  const parent = extractCatalogCode(raw);
-  if (parent && /^KS\d{1,3}[A-Z]\d{2,5}D$/.test(parent)) {
-    return parent;
-  }
+  const match = raw.match(/(KS\d{1,3}[A-Z]\d{2,5}D)/);
+  if (match) return match[1];
   if (raw.includes('-')) return raw.replace(/\s*-\s*/g, '-');
   const codes = productionCodesForCatalogCode(value).filter(Boolean);
   return codes.length > 1 ? codes.join('-') : (codes[0] || String(value || '').trim());
@@ -435,15 +432,21 @@ const displayDualSku = (value: unknown) => {
 
 /** Returns the KS body segment if this SKU is a dual Kurta+Pants set, else null. */
 const extractDualBody = (value: unknown): string | null => {
-  const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
-  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
-  return match ? match[1] : null;
+  const code = String(value || '').trim().toUpperCase();
+  if (!code.includes('KS')) return null;
+  const match = code.match(/KS(\d{1,3}[A-Z]\d{2,5})D/);
+  if (match) return match[1];
+  // Fallback for non-standard KS SKUs
+  const idx = code.indexOf('KS');
+  let body = code.slice(idx + 2);
+  if (body.endsWith('D')) body = body.slice(0, -1);
+  body = body.replace(/^[^A-Z0-9]+|[^A-Z0-9]+$/gi, '');
+  return body || 'SET';
 };
 
 const buildDualQrValue = (barcode: string, piece: 'KK' | 'KP') => `${String(barcode || '').trim()}::${piece}`;
 
 const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
-  if (item.subItemLabel) return item.subItemLabel;
   return '';
 };
 

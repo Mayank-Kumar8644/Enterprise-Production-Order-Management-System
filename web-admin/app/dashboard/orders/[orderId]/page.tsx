@@ -84,10 +84,16 @@ type OrderRow = {
   items: ItemRow[];
 };
 
-const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
-  if (item.subItemLabel) return item.subItemLabel;
-  return '';
+const displayDualSku = (value: unknown) => {
+  const raw = String(value || '').trim().toUpperCase();
+  const match = raw.match(/(KS\d{1,3}[A-Z]\d{2,5}D)/);
+  if (match) return match[1];
+  if (raw.includes('-')) return raw.replace(/\s*-\s*/g, '-');
+  return raw;
 };
+
+
+
 
 type ReadyInventoryRow = {
   id: string;
@@ -336,7 +342,7 @@ export default function OrderDetailsPage() {
       .map((item) => ({
         id: item.id,
         productName: item.productName,
-        label: getSubItemLabel(item) || item.displaySku || item.sku,
+        label: item.displaySku || item.sku,
         reason: item.qcDecision?.rejectionReason || 'No reason provided.',
         inspectedAt: item.qcDecision?.inspectedAt || '',
       }));
@@ -354,7 +360,6 @@ export default function OrderDetailsPage() {
       image?: string;
       representativeId: string;
       representativeItem: ItemRow;
-      subItems: Array<{ label: string; status: string; sku: string }>;
     }>();
 
     source.forEach((item) => {
@@ -370,15 +375,12 @@ export default function OrderDetailsPage() {
         image: item.productImage,
         representativeId: item.id,
         representativeItem: item,
-        subItems: [],
       };
       entry.quantity = Math.max(entry.quantity, Math.max(1, Number(item.quantity || 1)));
       entry.linePrice = Math.max(entry.linePrice, Number(item.linePrice || item.unitPrice || 0));
       if (!entry.image && item.productImage) entry.image = item.productImage;
       if (!entry.unitPrice && Number(item.unitPrice || 0) > 0) entry.unitPrice = Number(item.unitPrice || 0);
-      const label = getSubItemLabel(item);
-      if (label) entry.subItems.push({ label, status: item.currentStage || item.workflowStatus || 'unknown', sku: item.displaySku || item.sku });
-      if (!entry.representativeId || (entry.subItems.length && label === 'Kurta')) {
+      if (!entry.representativeId) {
         entry.representativeId = item.id;
         entry.representativeItem = item;
       }
@@ -556,7 +558,7 @@ export default function OrderDetailsPage() {
                   <div className="order-detail-main">
                     <section className="order-detail-card">
                       <div className="shopify-section-head">
-                        <h3>Unfulfilled ({groupedItems.length})</h3>
+                        <h3>{formatFulfillmentLabel(order.fulfillmentStatus)} ({groupedItems.length})</h3>
                       </div>
                       <div className="order-line-list">
                         {groupedItems.map((item) => (
@@ -580,7 +582,7 @@ export default function OrderDetailsPage() {
                                 ) : (
                                   <strong>{item.title}</strong>
                                 )}
-                                <p>{item.sku} • {item.size}</p>
+                                <p>{displayDualSku(item.sku)} • {item.size}</p>
                               </div>
                             </div>
                             <div className="order-line-price">
@@ -595,7 +597,7 @@ export default function OrderDetailsPage() {
                     <section className="order-detail-card">
                       <h3>Payment Summary</h3>
                       <div className="history-grid">
-                        <div className="mini-row"><strong>Subtotal</strong><span>Rs {subtotal.toLocaleString('en-IN')}</span></div>
+                        <div className="mini-row"><strong>Pre-Discount Total</strong><span>Rs {subtotal.toLocaleString('en-IN')}</span></div>
                         <div className="mini-row"><strong>Total</strong><span>Rs {order.orderValue.toLocaleString('en-IN')}</span></div>
                         <div className="mini-row"><strong>Payment</strong><span>{order.financialStatus || order.paymentType.toUpperCase()}</span></div>
                         <div className="mini-row"><strong>Fulfillment</strong><span>{formatFulfillmentLabel(order.fulfillmentStatus)}</span></div>
@@ -650,7 +652,7 @@ export default function OrderDetailsPage() {
                         <div className="mini-row"><strong>Address</strong><span>{order.address || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Pincode</strong><span>{order.pincode || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Method</strong><span>{order.shippingMethod || 'N/A'}</span></div>
-                        <div className="mini-row"><strong>AWB</strong><span>{order.awbNumber || 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Tracking ID</strong><span>{order.awbNumber || 'N/A'}</span></div>
                       </div>
                     </section>
                   </div>
@@ -766,28 +768,15 @@ export default function OrderDetailsPage() {
                       ) : null}
                     </td>
                     <td>
-                      <div>{item.sku}</div>
+                      <div>{displayDualSku(item.sku)}</div>
                       <input
                         value={itemSizeDraft[item.representativeId] || item.size}
                         onChange={(event) => setItemSizeDraft((prev) => ({ ...prev, [item.representativeId]: event.target.value }))}
                         style={{ marginTop: 6 }}
                       />
-                      {item.subItems.length ? (
-                        <div className="field-hint" style={{ marginTop: 6 }}>
-                          {item.subItems.map((sub) => sub.label).join(' • ')}
-                        </div>
-                      ) : null}
                     </td>
                     <td>
-                      {item.subItems.length ? (
-                        <div className="stack-list compact-stack">
-                          {item.subItems.map((sub) => (
-                            <span key={`${item.key}:${sub.label}`}>{sub.label}: <span className={`status-pill status-${sub.status || 'unknown'}`}>{sub.status || 'unknown'}</span></span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className={`status-pill status-${item.representativeItem.currentStage || 'unknown'}`}>{item.representativeItem.currentStage || item.representativeItem.workflowStatus || 'unknown'}</span>
-                      )}
+                      <span className={`status-pill status-${item.representativeItem.currentStage || 'unknown'}`}>{item.representativeItem.currentStage || item.representativeItem.workflowStatus || 'unknown'}</span>
                     </td>
                     <td>{item.quantity}</td>
                     <td>

@@ -157,10 +157,16 @@ const getOrderPincode = (row: any) => {
 const previewLineItemUnitPrice = (lineItem: any) => previewMoney(
   lineItem?.discountedUnitPriceSet?.shopMoney?.amount,
   lineItem?.originalUnitPriceSet?.shopMoney?.amount,
-  lineItem?.variant?.price,
   lineItem?.priceSet?.shopMoney?.amount,
+  lineItem?.price_set?.shop_money?.amount,
+  lineItem?.price_set?.shopMoney?.amount,
   lineItem?.originalUnitPrice,
+  lineItem?.original_unit_price,
   lineItem?.discountedUnitPrice,
+  lineItem?.discounted_unit_price,
+  lineItem?.unitPrice,
+  lineItem?.unit_price,
+  lineItem?.variant?.price,
   lineItem?.price
 );
 
@@ -168,10 +174,14 @@ const previewLineItemLinePrice = (lineItem: any) => previewMoney(
   lineItem?.discountedTotalSet?.shopMoney?.amount,
   lineItem?.currentTotalPriceSet?.shopMoney?.amount,
   lineItem?.currentTotalPrice,
+  lineItem?.current_total_price,
   lineItem?.originalTotalSet?.shopMoney?.amount,
   lineItem?.originalTotal,
+  lineItem?.original_total,
   lineItem?.discountedTotal,
+  lineItem?.discounted_total,
   lineItem?.linePrice,
+  lineItem?.line_price,
   previewLineItemUnitPrice(lineItem) * Math.max(1, Number(lineItem?.quantity || 1))
 );
 
@@ -959,6 +969,17 @@ export async function getOrderDetailsFromDb(orderId: string) {
     dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
   }));
 
+  const rawObj = (order.raw && typeof order.raw === 'object' && !Array.isArray(order.raw)) ? (order.raw as Record<string, any>) : {};
+  const trackingFallback = rawObj.fulfillments?.find((f: any) => f?.tracking_number || f?.trackingNumber)?.tracking_number 
+    || rawObj.fulfillments?.find((f: any) => f?.tracking_number || f?.trackingNumber)?.trackingNumber 
+    || undefined;
+  const finalAwbNumber = normalizeText(order.awb_number) || trackingFallback || undefined;
+
+  const orderStatus = normalizeText(order.status).toLowerCase();
+  const allItemsDelivered = mappedItems.length > 0 && mappedItems.every((item: any) => item.currentStage === 'delivered');
+  const finalStatus = (orderStatus !== 'cancelled' && allItemsDelivered) ? 'delivered' : order.status;
+  const finalFulfillment = (orderStatus !== 'cancelled' && allItemsDelivered) ? 'fulfilled' : (normalizeText(order.fulfillment_status) || undefined);
+
   return {
     order: {
       id: String(order.id || ''),
@@ -971,9 +992,9 @@ export async function getOrderDetailsFromDb(orderId: string) {
       pincode: getOrderPincode(order),
       paymentType: normalizeText(order.payment_type) as 'cod' | 'prepaid',
       financialStatus: normalizeText(order.financial_status) || undefined,
-      fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
+      fulfillmentStatus: finalFulfillment,
       orderValue: Number(order.order_value || 0),
-      status: normalizeText(order.status) as any,
+      status: finalStatus as any,
       orderNotes: normalizeText(order.order_notes) || undefined,
       timelineComments: (comments || []).map((comment: any) => ({
         id: String(comment.id || ''),
@@ -988,7 +1009,7 @@ export async function getOrderDetailsFromDb(orderId: string) {
       updatedAt: normalizeText(order.updated_at) || normalizeText(order.created_at) || new Date().toISOString(),
       dueDate: normalizeText(order.due_date) || normalizeText(order.created_at).slice(0, 10),
       shippingMethod: normalizeText(order.shipping_method) || undefined,
-      awbNumber: normalizeText(order.awb_number) || undefined,
+      awbNumber: finalAwbNumber,
       cancelledAt: normalizeText(order.cancelled_at) || undefined,
       items: mappedItems,
     },
@@ -1042,7 +1063,7 @@ export async function listOrdersPageFromDb(options?: {
   if (search) {
     const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%,customer_email.ilike.%${search}%`;
     query = matchingOrderIds?.length
-      ? query.or(`${orderSearch},id.in.(${matchingOrderIds.map((id) => `"${id}"`).join(',')})`)
+      ? query.or(`${orderSearch},id.in.(${matchingOrderIds.join(',')})`)
       : query.or(orderSearch);
   }
 
