@@ -2061,6 +2061,12 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   } else if (item.currentStage.startsWith('in') && nextStage.startsWith('ready')) {
     const currentTimeline = item.stageTimeline.find(stage => stage.stage === item.currentStage);
     if (currentTimeline) currentTimeline.completedAt = now;
+    item.stageTimeline.push({ stage: nextStage as any, startedAt: now, workerId: body.workerId, workerName: body.workerName });
+  } else {
+    const latestStage = [...item.stageTimeline].reverse().find(stage => stage.stage === nextStage && !stage.completedAt);
+    if (!latestStage) {
+      item.stageTimeline.push({ stage: nextStage as any, startedAt: now, workerId: body.workerId, workerName: body.workerName });
+    }
   }
 
   if (nextStage === 'inCutting') {
