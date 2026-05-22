@@ -192,6 +192,7 @@ export const ItemDetailScreen = () => {
   const [selectedImage, setSelectedImage] = useState('');
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [activeAssignedItem, setActiveAssignedItem] = useState<ManufacturingItem | null>(null);
   const pinchStartDistanceRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef(1);
   const panStartPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -226,6 +227,16 @@ export const ItemDetailScreen = () => {
         const orderRes = await apiClient.get<Order>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null as Order | null }));
         setOrderTimeline(orderRes.data?.timelineComments || []);
         setWorkers(workerRes.data || []);
+        if (user?.id) {
+          const assignedRes = await apiClient.get<ManufacturingItem[]>('/items', { params: { assignedTo: user.id } }).catch(() => ({ data: [] as ManufacturingItem[] }));
+          const activeAssigned = (assignedRes.data || []).find((entry) => {
+            const stage = resolveEffectiveStage(entry);
+            return entry.id !== nextItem?.id && ASSIGNABLE_ROLES_BY_STAGE[stage]?.includes(user.role as any);
+          }) || null;
+          setActiveAssignedItem(activeAssigned);
+        } else {
+          setActiveAssignedItem(null);
+        }
         void prefetchItemMedia(nextItem);
       };
 
@@ -263,7 +274,8 @@ export const ItemDetailScreen = () => {
   const images = useMemo(() => (item ? getItemImages(item) : []), [item]);
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
-  const canAct = !!item && hasValidScanFor(item.barcode) && !assignedToAnother;
+  const busyWithAnotherItem = !!activeAssignedItem && activeAssignedItem.id !== item?.id;
+  const canAct = !!item && hasValidScanFor(item.barcode) && !assignedToAnother && !busyWithAnotherItem;
   const itemStage = resolveEffectiveStage(item);
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
@@ -346,6 +358,10 @@ export const ItemDetailScreen = () => {
   };
 
   const handleAction = async (nextStage: string, actionLabel?: string) => {
+    if (busyWithAnotherItem) {
+      Alert.alert('Action locked', `Finish ${activeAssignedItem?.orderNumber || 'your assigned item'} before starting another item.`);
+      return;
+    }
     if (!item || !(orderConfirmed || qcReady) || !canAct) {
       Alert.alert('Scan required', 'Scan the item QR before starting work.');
       return;
@@ -557,8 +573,12 @@ export const ItemDetailScreen = () => {
 
           {!canAct && orderConfirmed && (
             <View style={s.scanWarning}>
-              <Text style={s.scanWarningTitle}>Scan required before work</Text>
-              <Text style={s.scanWarningText}>Actions like cutting, stitching, handwork, QC, packing and assignment stay locked until this item is scanned.</Text>
+              <Text style={s.scanWarningTitle}>{busyWithAnotherItem ? 'Finish assigned item first' : 'Scan required before work'}</Text>
+              <Text style={s.scanWarningText}>
+                {busyWithAnotherItem
+                  ? `Actions are locked because ${activeAssignedItem?.orderNumber || 'another item'} is already assigned to you.`
+                  : 'Actions like cutting, stitching, handwork, QC, packing and assignment stay locked until this item is scanned.'}
+              </Text>
               <TouchableOpacity style={s.scanAgainBtn} onPress={() => navigation.navigate('ScannerScreen')}>
                 <Text style={s.scanAgainText}>Open Scanner</Text>
               </TouchableOpacity>

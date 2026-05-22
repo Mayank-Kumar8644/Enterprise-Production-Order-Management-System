@@ -180,27 +180,26 @@ export const WorkerDashboard = () => {
     // Only show items assigned to the current worker
     base = base.filter((i) => i.assignedWorkerId === user?.id);
     
-    // Only show the item the worker scans and has been assigned to him
     if (scannedBarcode) {
-      base = base.filter(i => 
-        String(i.barcode || '').trim().toLowerCase() === String(scannedBarcode || '').trim().toLowerCase() ||
-        String(i.id || '').trim().toLowerCase() === String(scannedBarcode || '').trim().toLowerCase()
-      );
-    } else {
-      base = [];
+      const token = String(scannedBarcode || '').trim().toLowerCase();
+      return [...base].sort((a, b) => {
+        const aMatch = String(a.barcode || '').trim().toLowerCase() === token || String(a.id || '').trim().toLowerCase() === token;
+        const bMatch = String(b.barcode || '').trim().toLowerCase() === token || String(b.id || '').trim().toLowerCase() === token;
+        return Number(bMatch) - Number(aMatch);
+      });
     }
     return base;
   }, [filtered, stageFilter, getEffectiveStage, user?.id, scannedBarcode]);
 
   const emptyTitle = useMemo(() => {
     if (search) return 'No matches';
-    if (!scannedBarcode) return 'No active item';
+    if (!scannedBarcode) return 'No active assignment';
     return 'Not assigned to you';
   }, [search, scannedBarcode]);
 
   const emptyText = useMemo(() => {
     if (search) return 'No items match your search.';
-    if (!scannedBarcode) return 'No items are currently scanned. Scan a barcode to view and start working.';
+    if (!scannedBarcode) return 'No item is currently assigned to you.';
     return 'The scanned item is not currently assigned to you, or is not in a stage for your role.';
   }, [search, scannedBarcode]);
 
