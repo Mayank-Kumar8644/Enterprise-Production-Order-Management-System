@@ -407,7 +407,6 @@ const formatOrderDate = (value?: string) => {
               <View style={s.itemInfo}>
                 <Text style={s.itemName}>{item.productName}</Text>
                 <Text style={s.itemMeta}>{item.displaySku || item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
-                {item.subItemLabel ? <Text style={s.subItemTag}>{item.subItemLabel}</Text> : null}
                 <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
                 {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
                   <View style={s.itemNotesWrap}>
@@ -530,7 +529,6 @@ const s = StyleSheet.create({
   itemInfo:      { flex: 1 },
   itemName:      { ...Typography.base, color: Colors.textPrimary, fontWeight: '800' },
   itemMeta:      { ...Typography.sm, color: Colors.textMuted, marginTop: 4 },
-  subItemTag:    { alignSelf: 'flex-start', marginTop: 6, paddingHorizontal: 8, paddingVertical: 3, borderRadius: Radius.sm, backgroundColor: Colors.info + '18', color: Colors.info, ...Typography.xs, fontWeight: '900' },
   itemNotesWrap: { marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderTopColor: Colors.border },
   sharedInstructions: { ...Typography.xs, color: Colors.info, marginTop: 6, fontWeight: '700' },
   itemStageRow:  { flexDirection: 'row', alignItems: 'center', marginTop: 8, gap: 8 },

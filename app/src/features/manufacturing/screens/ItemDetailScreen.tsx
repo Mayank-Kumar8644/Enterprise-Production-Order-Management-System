@@ -547,7 +547,6 @@ export const ItemDetailScreen = () => {
               <Text style={s.prodName}>{item.productName}</Text>
               <Text style={s.skuSize}>Order: {item.orderNumber}</Text>
               <Text style={s.skuSize}>{formatDualSku(item.displaySku || item.sku)} · Size {item.size} · Qty {item.quantity}</Text>
-              {item.subItemLabel ? <Text style={s.subItemTag}>{item.subItemLabel}</Text> : null}
             </View>
             <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}> 
               <Text style={[s.stageText, { color: (Colors.stages as any)[itemStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[itemStage as any] || itemStage}</Text>
@@ -927,7 +926,6 @@ const s = StyleSheet.create({
   titleRow:      { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 16 },
   prodName:      { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
   skuSize:       { ...Typography.base, color: Colors.textSecondary, marginTop: 6, fontWeight: '600' },
-  subItemTag:    { alignSelf: 'flex-start', marginTop: 6, paddingHorizontal: 8, paddingVertical: 3, borderRadius: Radius.sm, backgroundColor: Colors.info + '18', color: Colors.info, ...Typography.xs, fontWeight: '900' },
   stageBadge:    { paddingHorizontal: 12, paddingVertical: 6, borderRadius: Radius.sm },
   stageText:     { ...Typography.sm, fontWeight: '900' },
   divider:       { height: 1, backgroundColor: Colors.border, marginVertical: 20 },
