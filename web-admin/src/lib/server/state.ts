@@ -139,10 +139,7 @@ const extractCatalogCode = (value: unknown) => {
 
 const splitProductionCodesForCatalogCode = (value: unknown) => {
   const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
-  const match = code.match(/^KS(.+)D$/);
-  if (!match) return [code].filter(Boolean);
-  const body = match[1];
-  return [`KK${body}`, `KP${body}`];
+  return [code].filter(Boolean);
 };
 
 const splitProductionPiecesForCatalogCode = (value: unknown) => {
@@ -155,6 +152,7 @@ const splitProductionPiecesForCatalogCode = (value: unknown) => {
 };
 
 const subItemLabelForSku = (value: unknown) => {
+  void value;
   return '';
 };
 
@@ -1067,7 +1065,6 @@ export const buildShopifyPreviewState = (
             displaySku: piece?.displaySku || pieceCode,
             parentSku: piece?.sourceSku || sourceSku,
             childSku: pieceCode,
-            subItemLabel: subItemLabelForSku(pieceCode) || undefined,
             size: String(lineItem?.variantTitle || 'N/A'),
             quantity: 1,
             productImage: imageUrl,

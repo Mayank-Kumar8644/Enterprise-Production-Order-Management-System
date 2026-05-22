@@ -417,9 +417,7 @@ const extractCatalogCode = (value: unknown) => {
 
 const productionCodesForCatalogCode = (value: unknown) => {
   const code = extractCatalogCode(value) || String(value || '').trim().toUpperCase();
-  const body = extractDualBody(code);
-  if (!body) return code ? [code] : [];
-  return [`${code}-KK${body}`, `${code}-KP${body}`];
+  return code ? [code] : [];
 };
 
 const displayDualSku = (value: unknown) => {
@@ -446,10 +444,6 @@ const extractDualBody = (value: unknown): string | null => {
 };
 
 const buildDualQrValue = (barcode: string, piece: 'KK' | 'KP') => `${String(barcode || '').trim()}::${piece}`;
-
-const getSubItemLabel = (item: Pick<ItemRow, 'childSku' | 'sku' | 'subItemLabel'>) => {
-  return '';
-};
 
 const getInventorySku = (item: Pick<ItemRow, 'childSku' | 'sku'>) => String(item.childSku || item.sku || '').trim();
 
@@ -3577,9 +3571,6 @@ export default function DashboardPage() {
                             <td><button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button></td>
                             <td>
                               {entry.productName}
-                              {getSubItemLabel(entry) ? (
-                                <span className="status-pill status-confirmed" style={{ marginLeft: 8 }}>{getSubItemLabel(entry)}</span>
-                              ) : null}
                               {manufacturingTab === 'pending' && entry.qrDownloadedAt ? (
                                 <span className="status-pill status-confirmed" style={{ marginLeft: 8 }}>Downloaded</span>
                               ) : null}

@@ -93,9 +93,6 @@ const displayDualSku = (value: unknown) => {
   return raw;
 };
 
-
-
-
 type ReadyInventoryRow = {
   id: string;
   sku: string;
@@ -701,7 +698,7 @@ export default function OrderDetailsPage() {
                   <div className="stack-list">
                     {qcRejections.map((entry) => (
                       <div key={entry.id} className="mini-row">
-                        <strong>{entry.productName} - {entry.label}</strong>
+                        <strong>{entry.productName} ({entry.label})</strong>
                         <span>{entry.reason}</span>
                       </div>
                     ))}

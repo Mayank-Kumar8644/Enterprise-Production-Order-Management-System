@@ -40,10 +40,7 @@ export const extractCatalogCode = (value: unknown) => {
 
 export const productionCodesForCatalogCode = (value: unknown) => {
   const code = extractCatalogCode(value) || normalizeText(value).toUpperCase();
-  const match = code.match(/^KS(\d{1,3}[A-Z]\d{2,5})D$/);
-  if (!match) return code ? [code] : [];
-  const body = match[1];
-  return [`${code}-KK${body}`, `${code}-KP${body}`];
+  return code ? [code] : [];
 };
 
 const DUAL_SET_PATTERN = /^KS\d{1,3}[A-Z]\d{2,5}D$/;
@@ -58,6 +55,7 @@ const splitProductionPiecesForCatalogCode = (value: unknown) => {
 };
 
 const subItemLabelForSku = (value: unknown) => {
+  void value;
   return '';
 };
 
@@ -467,7 +465,6 @@ export async function syncNormalizedState(state: AppState, options?: { affectedO
         displaySku: item.displaySku || normalizeText(item.sku) || productCode || undefined,
         parentSku: item.parentSku || productCode || undefined,
         childSku: item.childSku || normalizeText(item.sku) || undefined,
-        subItemLabel: item.subItemLabel || subItemLabelForSku(item.childSku || item.sku) || undefined,
       };
       return {
         id: item.id,
@@ -612,6 +609,13 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
         return sum + linePrice;
       }, 0)
     );
+    const lineItemsSubtotal = lineItems.reduce((sum: number, item: any) => {
+      const qty = Math.max(1, Number(item?.quantity || 1));
+      return sum + (previewLineItemLinePrice(item) || (previewLineItemUnitPrice(item) * qty));
+    }, 0);
+    const orderPriceRatio = orderValue > 0 && lineItemsSubtotal > 0
+      ? Math.min(1, orderValue / lineItemsSubtotal)
+      : 1;
 
     const customer = customers.get(customerId) || {
       id: customerId,
@@ -684,8 +688,10 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
         const displaySku = piece?.displaySku || pieceCode;
         const itemId = normalizeText(lineItem?.id).replace(/^gid:\/\/shopify\/LineItem\//, '') || `${orderId}-${lineIndex + 1}`;
         const stableItemId = stableManufacturingItemId(orderId, rawId, itemId, (qtyIndex * pieceCount) + pieceIndex);
-        const unitPrice = previewLineItemUnitPrice(lineItem);
-        const linePrice = quantity > 1 ? unitPrice : previewLineItemLinePrice(lineItem);
+        const sourceLinePrice = previewLineItemLinePrice(lineItem) || (previewLineItemUnitPrice(lineItem) * quantity);
+        const allocatedLinePrice = sourceLinePrice * orderPriceRatio;
+        const unitPrice = Number((allocatedLinePrice / quantity).toFixed(2)) || previewLineItemUnitPrice(lineItem);
+        const linePrice = quantity > 1 ? unitPrice : Number(allocatedLinePrice.toFixed(2));
         items.push({
           id: stableItemId,
           order_id: orderId,
@@ -712,7 +718,6 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
             displaySku,
             parentSku: productCode || piece?.sourceSku || undefined,
             childSku: pieceCode || undefined,
-            subItemLabel: subItemLabelForSku(pieceCode) || undefined,
             splitPieceIndex: piece ? piece.pieceIndex + 1 : 1,
             splitPieceCount: piece?.pieceCount || 1,
           }),
@@ -1320,7 +1325,6 @@ const mergeLegacyDualSetRows = (rows: any[]) => {
     childSku: parentSku,
     splitPieceIndex: 1,
     splitPieceCount: 1,
-    dualQrCodes: productionCodesForCatalogCode(parentSku),
     stageTimeline: mergedTimeline,
   };
   delete mergedRaw.subItemLabel;
