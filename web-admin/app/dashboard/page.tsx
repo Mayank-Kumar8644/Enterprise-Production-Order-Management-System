@@ -507,8 +507,18 @@ const getAssignedNameForStage = (item: ItemRow) => {
 };
 
 const getQcStatusLabel = (item: ItemRow) => {
+  const stage = String(item.currentStage || item.workflowStatus || '').trim();
+  if (stage === 'readyForQc') return 'To be checked';
+  if (['readyForRework', 'inRework', 'rework'].includes(stage)) return 'Rejected';
   if (!item.qcDecision) return 'To be checked';
   return item.qcDecision.approved ? 'Accepted' : 'Rejected';
+};
+
+const getQcStatusClassName = (item: ItemRow) => {
+  const label = getQcStatusLabel(item);
+  if (label === 'Accepted') return 'status-confirmed';
+  if (label === 'Rejected') return 'status-cancelled';
+  return 'status-pending';
 };
 
 const formatStageLabel = (value?: string) => {
@@ -3603,7 +3613,7 @@ export default function DashboardPage() {
                               <td>{getAssignedNameForStage(entry)}</td>
                             ) : null}
                             {manufacturingTab === 'qc' ? (
-                              <td><span className={`status-pill ${entry.qcDecision ? (entry.qcDecision.approved ? 'status-confirmed' : 'status-cancelled') : 'status-pending'}`}>{getQcStatusLabel(entry)}</span></td>
+                              <td><span className={`status-pill ${getQcStatusClassName(entry)}`}>{getQcStatusLabel(entry)}</span></td>
                             ) : null}
                             {['qr', 'pending', 'ready'].includes(manufacturingTab) ? (
                               <td>

@@ -175,6 +175,30 @@ const formatStageLabel = (value?: string) => {
     .replace(/^./, (match) => match.toUpperCase());
 };
 
+const timelineStamp = (entry: StageTimelineEntry) => entry.completedAt || entry.startedAt || '';
+
+const formatTimelineStamp = (entry: StageTimelineEntry) => {
+  const stamp = timelineStamp(entry);
+  if (!stamp) return 'Time not recorded';
+  return formatShopifyDateTime(stamp);
+};
+
+const mapTimelineRows = (item: ItemRow) => {
+  return [...(item.stageTimeline || [])]
+    .filter((entry) => String(entry.stage || '').trim())
+    .sort((a, b) => {
+      const aTime = Date.parse(timelineStamp(a));
+      const bTime = Date.parse(timelineStamp(b));
+      return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
+    })
+    .map((entry) => ({
+      ...entry,
+      stageLabel: formatStageLabel(entry.stage),
+      timeLabel: formatTimelineStamp(entry),
+      actorLabel: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+    }));
+};
+
 const ORDER_STAGE_PRIORITY = [
   'pendingConfirmation',
   'confirmed',
@@ -344,6 +368,12 @@ export default function OrderDetailsPage() {
         reason: item.qcDecision?.rejectionReason || 'No reason provided.',
         inspectedAt: item.qcDecision?.inspectedAt || '',
       }));
+  }, [order?.items]);
+  const productStatusHistory = useMemo(() => {
+    return (order?.items || []).map((item) => ({
+      item,
+      rows: mapTimelineRows(item),
+    }));
   }, [order?.items]);
   const groupedItems = useMemo(() => {
     const source = order?.items || [];
@@ -686,6 +716,41 @@ export default function OrderDetailsPage() {
                     </article>
                   )) : (
                     <p className="field-hint">No timeline comments yet.</p>
+                  )}
+                </div>
+              </section>
+
+              <section className="panel shopify-orders-panel">
+                <div className="shopify-section-head">
+                  <h3>Product Status History</h3>
+                  <span className="field-hint">Every stage transition with date/time and actor.</span>
+                </div>
+                <div className="timeline-feed">
+                  {productStatusHistory.length ? productStatusHistory.map(({ item, rows }) => (
+                    <article key={item.id} className="timeline-entry">
+                      <div className="timeline-entry-head">
+                        <strong>{item.productName}</strong>
+                        <span className={`status-pill status-${item.currentStage || item.workflowStatus || 'unknown'}`}>
+                          {formatStageLabel(item.currentStage || item.workflowStatus)}
+                        </span>
+                      </div>
+                      <p className="field-hint">{displayDualSku(item.displaySku || item.sku)}{item.size ? ` • ${item.size}` : ''}</p>
+                      {rows.length ? (
+                        <ol className="item-timeline-list">
+                          {rows.map((entry, index) => (
+                            <li key={`${item.id}-history-${entry.stage}-${index}`}>
+                              <strong>{entry.stageLabel}</strong>
+                              <span>{entry.timeLabel}</span>
+                              <span>{entry.actorLabel}</span>
+                            </li>
+                          ))}
+                        </ol>
+                      ) : (
+                        <p className="field-hint">No product status history yet.</p>
+                      )}
+                    </article>
+                  )) : (
+                    <p className="field-hint">No product status history yet.</p>
                   )}
                 </div>
               </section>
