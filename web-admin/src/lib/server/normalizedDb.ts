@@ -1040,7 +1040,8 @@ export async function listOrdersPageFromDb(options?: {
   const to = from + pageSize - 1;
 
   let matchingOrderIds: string[] | null = null;
-  if (search) {
+  const isNumeric = /^\d+$/.test(search);
+  if (search && !isNumeric) {
     const { data: matchedItems, error: matchedItemsError } = await supabase
       .from('indubindu_order_items')
       .select('order_id')
@@ -1061,10 +1062,14 @@ export async function listOrdersPageFromDb(options?: {
   if (dateFrom) query = query.gte('created_at', dateFrom);
   if (dateTo) query = query.lte('created_at', dateTo);
   if (search) {
-    const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_phone.ilike.%${search}%,customer_email.ilike.%${search}%`;
-    query = matchingOrderIds?.length
-      ? query.or(`${orderSearch},id.in.(${matchingOrderIds.join(',')})`)
-      : query.or(orderSearch);
+    if (isNumeric) {
+      query = query.or(`order_number.eq.${search},customer_phone.ilike.%${search}%`);
+    } else {
+      const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_email.ilike.%${search}%`;
+      query = matchingOrderIds?.length
+        ? query.or(`${orderSearch},id.in.(${matchingOrderIds.map(id => `"${id}"`).join(',')})`)
+        : query.or(orderSearch);
+    }
   }
 
   const { data, error, count } = await query.range(from, to);
@@ -1187,12 +1192,20 @@ const lineItemDedupeKey = (item: any) => {
   const rawId = normalizeText(raw.id);
   const rawChildSku = normalizeText(raw.childSku);
   const rawDisplaySku = normalizeText(raw.displaySku);
+  
+  // Extract unique piece suffix (e.g. -1, -2) from database ID or raw ID to preserve separate garments
+  const pieceSuffix = itemId.match(/-(\d+)$/)?.[1]
+    || rawId.match(/-(\d+)$/)?.[1]
+    || '';
+
   const rawLineId = (rawId.startsWith('gid://shopify/LineItem/') ? rawId.replace(/^gid:\/\/shopify\/LineItem\//, '') : '')
     || rawId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
     || itemId.match(/(?:MI-SH-|^O-)\d+-(\d+)-\d+$/)?.[1]
     || '';
-  if (rawLineId) return `${normalizeText(item.order_id)}:${rawLineId}:${rawChildSku || rawDisplaySku || normalizeText(item.sku)}:${normalizeSize(item.size)}`;
-  return `${normalizeText(item.order_id)}:${normalizeText(item.variant_id)}:${normalizeText(item.sku)}:${normalizeSize(item.size)}:${normalizeText(item.product_name)}`;
+  
+  const suffixPart = pieceSuffix ? `:${pieceSuffix}` : '';
+  if (rawLineId) return `${normalizeText(item.order_id)}:${rawLineId}:${rawChildSku || rawDisplaySku || normalizeText(item.sku)}:${normalizeSize(item.size)}${suffixPart}`;
+  return `${normalizeText(item.order_id)}:${normalizeText(item.variant_id)}:${normalizeText(item.sku)}:${normalizeSize(item.size)}:${normalizeText(item.product_name)}${suffixPart}`;
 };
 
 const dualSetParentSkuForItem = (item: any) => {
@@ -1346,7 +1359,8 @@ const dedupeDbItems = (items: any[] = []) => {
 
   for (const item of items) {
     const parentSku = dualSetParentSkuForItem(item);
-    if (!parentSku) {
+    const isSplit = parentSku && (String(item.sku).toUpperCase().includes('-KK') || String(item.sku).toUpperCase().includes('-KP'));
+    if (!isSplit) {
       regularItems.push(item);
       continue;
     }
@@ -1844,6 +1858,7 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     linePrice: resolvedLinePrice,
     createdAt: normalizeText(item.created_at),
     dueDate: normalizeText(item.due_date),
+    productionCodes: Array.isArray(item.production_codes) ? item.production_codes : (Array.isArray(raw.productionCodes) ? raw.productionCodes : []),
     productImage: normalizeText(item.image_url) || undefined,
     variantId: normalizeText(item.variant_id) || undefined,
     assignedWorkerId: raw.assignedWorkerId ? Number(raw.assignedWorkerId) : undefined,

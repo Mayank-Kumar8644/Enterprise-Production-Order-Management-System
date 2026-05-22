@@ -87,6 +87,7 @@ type ItemRow = {
   createdAt?: string;
   qcDecision?: QcDecision;
   stageTimeline?: StageTimelineEntry[];
+  productionCodes?: string[];
 };
 
 type OrderRow = {

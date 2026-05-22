@@ -50,6 +50,7 @@ type ItemRow = {
     rejectionReason?: string;
     inspectedAt?: string;
   };
+  productionCodes?: string[];
 };
 
 type OrderRow = {
@@ -376,8 +377,8 @@ export default function OrderDetailsPage() {
         representativeId: item.id,
         representativeItem: item,
       };
-      entry.quantity = Math.max(entry.quantity, Math.max(1, Number(item.quantity || 1)));
-      entry.linePrice = Math.max(entry.linePrice, Number(item.linePrice || item.unitPrice || 0));
+      entry.quantity += Math.max(1, Number(item.quantity || 1));
+      entry.linePrice += Number(item.linePrice || item.unitPrice || 0);
       if (!entry.image && item.productImage) entry.image = item.productImage;
       if (!entry.unitPrice && Number(item.unitPrice || 0) > 0) entry.unitPrice = Number(item.unitPrice || 0);
       if (!entry.representativeId) {
