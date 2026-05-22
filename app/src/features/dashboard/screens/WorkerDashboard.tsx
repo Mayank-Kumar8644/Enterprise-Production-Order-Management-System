@@ -6,6 +6,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../../../store/useAuthStore';
+import { useScanStore } from '../../../store/useScanStore';
 import { APP_NAME } from '../../../constants/appConfig';
 import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
@@ -75,6 +76,7 @@ function TrendBars({ dailySeries }: { dailySeries: Array<{ date: string; complet
 
 export const WorkerDashboard = () => {
   const { user, logout } = useAuthStore();
+  const { scannedBarcode } = useScanStore();
   const navigation = useNavigation<any>();
   const [allItems, setAllItems] = useState<ManufacturingItem[]>([]);
   const [filtered, setFiltered]   = useState<ManufacturingItem[]>([]);
@@ -175,8 +177,32 @@ export const WorkerDashboard = () => {
     if (stageFilter === 'all') {
       base = base.filter(i => getEffectiveStage(i) !== 'confirmed');
     }
+    // Only show items assigned to the current worker
+    base = base.filter((i) => i.assignedWorkerId === user?.id);
+    
+    // Only show the item the worker scans and has been assigned to him
+    if (scannedBarcode) {
+      base = base.filter(i => 
+        String(i.barcode || '').trim().toLowerCase() === String(scannedBarcode || '').trim().toLowerCase() ||
+        String(i.id || '').trim().toLowerCase() === String(scannedBarcode || '').trim().toLowerCase()
+      );
+    } else {
+      base = [];
+    }
     return base;
-  }, [filtered, stageFilter, getEffectiveStage]);
+  }, [filtered, stageFilter, getEffectiveStage, user?.id, scannedBarcode]);
+
+  const emptyTitle = useMemo(() => {
+    if (search) return 'No matches';
+    if (!scannedBarcode) return 'No active item';
+    return 'Not assigned to you';
+  }, [search, scannedBarcode]);
+
+  const emptyText = useMemo(() => {
+    if (search) return 'No items match your search.';
+    if (!scannedBarcode) return 'No items are currently scanned. Scan a barcode to view and start working.';
+    return 'The scanned item is not currently assigned to you, or is not in a stage for your role.';
+  }, [search, scannedBarcode]);
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
     const isAssigned = item.assignedWorkerId === user?.id;
@@ -359,10 +385,8 @@ export const WorkerDashboard = () => {
               contentContainerStyle={s.empty}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
             >
-              <Text style={s.emptyTitle}>Queue is clear</Text>
-              <Text style={s.emptyText}>
-                {search ? 'No items match your search.' : stageFilter === 'all' ? 'No items assigned to your stage right now.' : 'No items match the selected stage.'}
-              </Text>
+              <Text style={s.emptyTitle}>{emptyTitle}</Text>
+              <Text style={s.emptyText}>{emptyText}</Text>
               <TouchableOpacity style={s.scanBtn2} onPress={() => navigation.navigate('ScannerScreen')}>
                 <Text style={s.scanBtn2Text}>Scan a barcode</Text>
               </TouchableOpacity>

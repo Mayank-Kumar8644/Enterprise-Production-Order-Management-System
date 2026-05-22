@@ -624,10 +624,10 @@ export const ItemDetailScreen = () => {
                 </View>
               </View>
             ))}
-            {orderTimeline.length ? (
+            {(orderTimeline || []).length ? (
               <>
                 <Text style={s.timelineTitle}>Order Timeline</Text>
-                {orderTimeline.map((comment) => (
+                {(orderTimeline || []).map((comment) => (
                   <View key={comment.id} style={s.timelineRow}>
                     <View style={[s.timelineDot, { backgroundColor: Colors.info }]} />
                     <View style={s.timelineContent}>
