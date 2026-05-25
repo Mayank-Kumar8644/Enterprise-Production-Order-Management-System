@@ -1547,8 +1547,8 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
 
   const { data: locallyConfirmedOrders, error: locallyConfirmedOrdersError } = await supabase
     .from('indubindu_orders')
-    .select('id')
-    .in('status', ['confirmed', 'inManufacturing'])
+    .select('id, status, updated_at')
+    .in('status', ['confirmed', 'inManufacturing', 'readyForShipping', 'shipped'])
     .order('created_at', { ascending: false })
     .limit(2000);
   if (locallyConfirmedOrdersError) throw new Error(locallyConfirmedOrdersError.message);
