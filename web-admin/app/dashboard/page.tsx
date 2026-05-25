@@ -153,6 +153,7 @@ type OrderDetailsPayload = {
 
 type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
 type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
+type ShipmentTab = 'all' | 'partiallyReady' | 'readyForShipping';
 
 type SessionUser = {
   id: number;
@@ -525,29 +526,44 @@ const getQcStatusClassName = (item: ItemRow) => {
 
 const getShipmentSummary = (order: OrderRow) => {
   const items = Array.isArray(order.items) ? order.items : [];
-  const terminalOrder = TERMINAL_ORDER_STATUSES.has(String(order.status || '').trim());
-  const readyItems = items.filter((item) => String(item.currentStage || item.workflowStatus || '').trim() === 'readyForShipping');
-  const terminalItems = items.filter((item) => TERMINAL_ITEM_STAGES.has(String(item.currentStage || item.workflowStatus || '').trim()));
-  const activeItems = items.filter((item) => !TERMINAL_ITEM_STAGES.has(String(item.currentStage || item.workflowStatus || '').trim()));
-  const totalCount = terminalOrder ? items.length : Math.max(items.length, activeItems.length);
+  const orderStatus = String(order.status || '').trim();
+  const terminalOrder = TERMINAL_ORDER_STATUSES.has(orderStatus);
+  const normalizeShipmentStage = (item: ItemRow) => {
+    const stage = String(item.currentStage || item.workflowStatus || '').trim();
+    if (stage === 'readyForPackaging' || stage === 'inPackaging') return 'readyForShipping';
+    return stage;
+  };
+  const formatShipmentItemLabel = (item: ItemRow) => {
+    const sizeLabel = displaySizeLabel(item.size || '');
+    return sizeLabel && sizeLabel !== 'N/A'
+      ? `${item.productName} (${sizeLabel})`
+      : item.productName;
+  };
+  const readyItems = items.filter((item) => normalizeShipmentStage(item) === 'readyForShipping');
+  const shippedItems = items.filter((item) => ['shipped', 'delivered'].includes(String(item.currentStage || item.workflowStatus || '').trim()));
+  const totalCount = items.length;
   const readyCount = readyItems.length;
 
-  const shipmentStatus = terminalOrder
-    ? String(order.status || 'shipped')
+  const shipmentStatus = orderStatus === 'cancelled'
+    ? 'pending'
+    : terminalOrder
+    ? 'shipped'
     : readyCount > 0 && readyCount < totalCount
       ? 'partiallyReady'
       : readyCount > 0 && totalCount > 0
         ? 'readyForShipping'
-        : terminalItems.length > 0
+        : shippedItems.length === totalCount && totalCount > 0
           ? 'shipped'
           : 'pending';
 
   const itemsReadyLabel = shipmentStatus === 'readyForShipping'
-    ? `${totalCount}/${totalCount || readyCount || 0}`
-    : `${readyCount}/${totalCount || 0}`;
+    ? `${totalCount}`
+    : shipmentStatus === 'shipped'
+      ? `${totalCount}`
+      : `${readyCount}/${totalCount || 0}`;
 
   const readyItemSummary = shipmentStatus === 'partiallyReady'
-    ? `${readyCount} item${readyCount === 1 ? '' : 's'} ready`
+    ? readyItems.map(formatShipmentItemLabel).join(', ')
     : shipmentStatus === 'readyForShipping'
       ? `${totalCount} item${totalCount === 1 ? '' : 's'} ready`
       : shipmentStatus === 'shipped'
@@ -666,9 +682,19 @@ export default function DashboardPage() {
   const [codePage, setCodePage] = useState(1);
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [manageSearch, setManageSearch] = useState('');
-  const [manageStatusFilter, setManageStatusFilter] = useState<'all' | 'partiallyReady' | 'readyForShipping' | 'shipped'>('all');
+  const [manageStatusFilter, setManageStatusFilter] = useState<ShipmentTab>('all');
   const [manageFrom, setManageFrom] = useState('');
   const [manageTo, setManageTo] = useState('');
+  const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
+    all: 1,
+    partiallyReady: 1,
+    readyForShipping: 1,
+  });
+  const [managePageDrafts, setManagePageDrafts] = useState<Record<ShipmentTab, string>>({
+    all: '1',
+    partiallyReady: '1',
+    readyForShipping: '1',
+  });
   const [selectedManageOrders, setSelectedManageOrders] = useState<Record<string, boolean>>({});
   const [selectedManageItems, setSelectedManageItems] = useState<Record<string, boolean>>({});
   const [exportingCodes, setExportingCodes] = useState(false);
@@ -1672,7 +1698,6 @@ export default function DashboardPage() {
         }
         if (manageStatusFilter === 'partiallyReady') return summary.shipmentStatus === 'partiallyReady';
         if (manageStatusFilter === 'readyForShipping') return summary.shipmentStatus === 'readyForShipping';
-        if (manageStatusFilter === 'shipped') return summary.shipmentStatus === 'shipped';
         return order.status === manageStatusFilter;
       })
       .filter(({ order }) => {
@@ -1703,6 +1728,27 @@ export default function DashboardPage() {
       })
       .map(({ order }) => order);
   }, [payload, manageSearch, manageStatusFilter, manageFrom, manageTo]);
+
+  const managePageCount = useMemo(
+    () => Math.max(1, Math.ceil(manageOrders.length / SHIPMENT_PAGE_SIZE)),
+    [manageOrders.length],
+  );
+
+  const activeManagePage = Math.min(managePages[manageStatusFilter] || 1, managePageCount);
+
+  const pagedManageOrders = useMemo(() => {
+    const start = (activeManagePage - 1) * SHIPMENT_PAGE_SIZE;
+    return manageOrders.slice(start, start + SHIPMENT_PAGE_SIZE);
+  }, [activeManagePage, manageOrders]);
+
+  const goToManagePage = useCallback(() => {
+    const raw = managePageDrafts[manageStatusFilter] || '1';
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed)) return;
+    const nextPage = Math.min(Math.max(parsed, 1), managePageCount);
+    setManagePages((prev) => ({ ...prev, [manageStatusFilter]: nextPage }));
+    setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: String(nextPage) }));
+  }, [managePageCount, managePageDrafts, manageStatusFilter]);
 
   const manageOrderById = useMemo(() => {
     return Object.fromEntries(manageOrders.map((order) => [order.id, order]));
@@ -1783,7 +1829,7 @@ export default function DashboardPage() {
       if (errors.length) {
         showNotice('error', `Bulk ship partially completed (${shippedCount} updated). First issue: ${errors[0]}`, { durationMs: 8000 });
       } else {
-        showNotice('success', `Bulk ship completed (${shippedCount} updated). Auto-removal happens after 2 days.`);
+        showNotice('success', `Bulk ship completed (${shippedCount} updated).`);
       }
     } catch (err) {
       const message = (err as Error).message || 'Bulk ship action failed.';
@@ -2784,14 +2830,14 @@ export default function DashboardPage() {
     const rows = manufacturingItems.filter((entry) => {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
       const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
-      const isLocallyConfirmedForInventory = stage === 'confirmed' && inventoryStatus === 'pending';
-      const needsInventoryCheck = isLocallyConfirmedForInventory;
+      const isAwaitingInventory = ['pendingConfirmation', 'confirmed', 'readyForQc'].includes(stage);
+      const needsInventoryCheck = isAwaitingInventory && (inventoryStatus === 'pending' || inventoryStatus === '');
       if (manufacturingTab === 'all') {
         if (stage === 'confirmed') return false;
         return MANUFACTURING_ALL_STAGES.has(stage) || !!entry.qrGeneratedAt;
       }
-      if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt;
-      if (manufacturingTab === 'qr') return needsInventoryCheck;
+      if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt && !TERMINAL_ITEM_STAGES.has(stage);
+      if (manufacturingTab === 'qr') return needsInventoryCheck || !!entry.qrGeneratedAt;
       if (manufacturingTab === 'master-cutter') return ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
@@ -4394,20 +4440,39 @@ export default function DashboardPage() {
             </div>
           </div>
           <div className="control-row">
+            <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
+            <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
+            <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
+          </div>
+          <div className="control-row">
             <input
               className="search-input"
               placeholder="Search order/customer/SKU/barcode"
               value={manageSearch}
-              onChange={(event) => setManageSearch(event.target.value)}
+              onChange={(event) => {
+                setManageSearch(event.target.value);
+                setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+              }}
             />
-            <select value={manageStatusFilter} onChange={(event) => setManageStatusFilter(event.target.value as 'all' | 'partiallyReady' | 'readyForShipping' | 'shipped')}>
-              <option value="all">All</option>
-              <option value="partiallyReady">Partially Ready</option>
-              <option value="readyForShipping">Ready for Shipment</option>
-              <option value="shipped">Shipped</option>
-            </select>
-            <input type="date" value={manageFrom} onChange={(event) => setManageFrom(event.target.value)} />
-            <input type="date" value={manageTo} onChange={(event) => setManageTo(event.target.value)} />
+            <input
+              type="date"
+              value={manageFrom}
+              onChange={(event) => {
+                setManageFrom(event.target.value);
+                setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+              }}
+            />
+            <input
+              type="date"
+              value={manageTo}
+              onChange={(event) => {
+                setManageTo(event.target.value);
+                setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+              }}
+            />
           </div>
 
           <div className="shopify-table-wrap">
@@ -4426,13 +4491,15 @@ export default function DashboardPage() {
                 </tr>
               </thead>
               <tbody>
-            {manageOrders.length ? manageOrders.map((order) => {
+            {pagedManageOrders.length ? pagedManageOrders.map((order) => {
               const summary = getShipmentSummary(order);
               const selectable = summary.hasSelectableRows;
-              const statusLabel = summary.shipmentStatus === 'partiallyReady'
+              const statusLabel = manageStatusFilter === 'partiallyReady'
+                ? summary.readyItemSummary
+                : summary.shipmentStatus === 'partiallyReady'
                 ? 'Partially Ready'
                 : summary.shipmentStatus === 'readyForShipping'
-                  ? 'ReadyForShipment'
+                  ? 'readyForShipping'
                   : summary.shipmentStatus;
               return (
                 <tr key={order.id}>
@@ -4459,17 +4526,50 @@ export default function DashboardPage() {
                   </td>
                   <td>{order.customer}</td>
                   <td>{summary.itemsReadyLabel}</td>
-                  <td>{order.items.length}</td>
+                  <td><strong>Rs {Number(order.orderValue || 0).toLocaleString('en-IN')}</strong></td>
                   <td><span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span></td>
                   <td><span className="status-pill status-confirmed">{order.fulfillmentStatus || 'unfulfilled'}</span></td>
                   <td>{formatShopifyDateTime(order.createdAt)}</td>
-                  <td><span className={`status-pill ${summary.shipmentStatus === 'shipped' ? 'status-shipped' : summary.shipmentStatus === 'readyForShipping' ? 'status-readyForShipping' : 'status-confirmed'}`}>{summary.shipmentStatus === 'partiallyReady' ? summary.readyItemSummary : statusLabel}</span></td>
+                  <td><span className={`status-pill ${summary.shipmentStatus === 'shipped' ? 'status-shipped' : summary.shipmentStatus === 'readyForShipping' ? 'status-readyForShipping' : 'status-confirmed'}`}>{statusLabel}</span></td>
                 </tr>
               );
             }) : <tr><td colSpan={9}><p className="empty-text">No orders match these filters.</p></td></tr>}
               </tbody>
             </table>
           </div>
+          {manageOrders.length > SHIPMENT_PAGE_SIZE ? (
+            <div className="pager-row">
+              <button
+                className="ghost-btn"
+                onClick={() => setManagePages((prev) => ({ ...prev, [manageStatusFilter]: Math.max(1, activeManagePage - 1) }))}
+                disabled={activeManagePage <= 1}
+              >
+                Previous
+              </button>
+              <span>Page {activeManagePage} / {managePageCount} • {manageOrders.length.toLocaleString('en-IN')} orders</span>
+              <div className="page-jump">
+                <input
+                  aria-label="Go to shipment page"
+                  type="number"
+                  min={1}
+                  max={managePageCount}
+                  value={managePageDrafts[manageStatusFilter] || '1'}
+                  onChange={(event) => setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: event.target.value }))}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') goToManagePage();
+                  }}
+                />
+                <button className="ghost-btn" onClick={goToManagePage}>Go</button>
+              </div>
+              <button
+                className="ghost-btn"
+                onClick={() => setManagePages((prev) => ({ ...prev, [manageStatusFilter]: Math.min(managePageCount, activeManagePage + 1) }))}
+                disabled={activeManagePage >= managePageCount}
+              >
+                Next
+              </button>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
