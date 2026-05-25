@@ -5,7 +5,7 @@ import { createTeamUser, listTeamUsers } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { assertCanCreateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
 
-const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
+const ALLOWED_ROLES = ['admin', 'manager'] as const;
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, [...ALLOWED_ROLES]);

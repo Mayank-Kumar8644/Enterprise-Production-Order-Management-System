@@ -9,7 +9,7 @@ export async function GET(
   request: Request,
   context: { params: { orderId: string } }
 ) {
-  const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
+  const auth = await requireRoles(request, ['admin', 'manager']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -80,7 +80,7 @@ export async function PATCH(
   request: Request,
   context: { params: { orderId: string } }
 ) {
-  const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
+  const auth = await requireRoles(request, ['admin', 'manager']);
   if (!auth.ok) return auth.response;
 
   try {

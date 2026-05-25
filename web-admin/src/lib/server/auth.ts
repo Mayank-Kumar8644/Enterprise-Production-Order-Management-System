@@ -30,8 +30,6 @@ type AuthResult =
 const ROLES: UserRole[] = [
   'admin',
   'manager',
-  'manufacturing_manager',
-  'customer_support',
   'cutting',
   'tailor',
   'handwork',

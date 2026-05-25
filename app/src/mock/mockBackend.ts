@@ -85,8 +85,6 @@ const DAILY_EARNING_RATE: Record<string, number> = {
 const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   admin: [],
   manager: [],
-  manufacturing_manager: [],
-  customer_support: [],
   cutting: ['readyForCutting', 'inCutting'],
   tailor: ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],

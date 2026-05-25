@@ -32,8 +32,8 @@ type ProductFabricRule = {
 const PRIORITY_SCORE: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const PAYMENT_SCORE: Record<string, number> = { prepaid: 0, cod: 1 };
 const ADD_USER_ROLE_OPTIONS_BY_ROLE: Record<'admin' | 'manager', UserRole[]> = {
-  admin: ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc'],
-  manager: ['customer_support', 'cutting', 'tailor', 'handwork', 'qc'],
+  admin: ['manager', 'cutting', 'tailor', 'handwork', 'qc'],
+  manager: ['cutting', 'tailor', 'handwork', 'qc'],
 };
 const INITIAL_ORDER_RENDER = 80;
 const INITIAL_ITEM_RENDER = 120;
@@ -1027,7 +1027,7 @@ export const AdminDashboard = () => {
                     setNewUserName('');
                     setNewUserPhone('');
                     setNewUserEmail('');
-                    setNewUserRole(isAdmin ? 'customer_support' : 'tailor');
+                    setNewUserRole(isAdmin ? 'manager' : 'tailor');
                     setShowAddUser(true);
                   }}
                 >
@@ -1108,7 +1108,7 @@ export const AdminDashboard = () => {
             </View>
 
             <View style={s.modalActions}>
-              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); setNewUserName(''); setNewUserPhone(''); setNewUserEmail(''); setNewUserRole(isAdmin ? 'customer_support' : 'tailor'); }}>
+              <TouchableOpacity style={[s.mBtn, s.mCancelBtn]} onPress={() => { setShowAddUser(false); setEditingUserId(null); setNewUserName(''); setNewUserPhone(''); setNewUserEmail(''); setNewUserRole(isAdmin ? 'manager' : 'tailor'); }}>
                 <Text style={s.mCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity style={[s.mBtn, s.mSaveBtn]} onPress={handleSaveUser} disabled={actionLoading}>

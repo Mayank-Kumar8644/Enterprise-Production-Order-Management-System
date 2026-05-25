@@ -8,7 +8,7 @@ import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
 import { displayCatalogCode, displaySizeLabel, sortSizes } from '@/lib/client/catalog';
-import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User } from '@/lib/server/domain';
+import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
 
 type InventoryRow = {
@@ -398,7 +398,7 @@ const renderCodeDataUrl = async (
   return canvas.toDataURL('image/png');
 };
 
-const MANAGER_TEAM_ROLES = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc'];
+const MANAGER_TEAM_ROLES = ['manager', 'cutting', 'tailor', 'handwork', 'qc'];
 const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc'];
 const TEAM_PAGE_SIZE = 6;
 const REVIEW_PAGE_SIZE = 8;
@@ -610,6 +610,11 @@ export default function DashboardPage() {
     amountPerUnit: '',
   });
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
+  const [editingProfileName, setEditingProfileName] = useState('');
+  const [editingProfilePhone, setEditingProfilePhone] = useState('');
+  const [editingProfileEmail, setEditingProfileEmail] = useState('');
+  const [editingProfileRole, setEditingProfileRole] = useState<UserRole>('tailor');
+  const [editingProfileEmpId, setEditingProfileEmpId] = useState('');
   const [codeMode, setCodeMode] = useState<CodeMode>('barcode');
   const [codeSearch, setCodeSearch] = useState('');
   const [codeFilterPreset, setCodeFilterPreset] = useState<CodeFilterPreset>('all');
@@ -629,27 +634,24 @@ export default function DashboardPage() {
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(cachedDashboard?.activeOrderId || null);
   const autoSyncStartedRef = useRef(false);
+  const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
   const isShopifyReadOnly = false;
   const canAssignWorkers = currentUser?.role === 'admin'
-    || currentUser?.role === 'manager'
-    || currentUser?.role === 'manufacturing_manager';
+    || currentUser?.role === 'manager';
   const canManageTeamUsers = currentUser?.role === 'admin'
-    || currentUser?.role === 'manager'
-    || currentUser?.role === 'manufacturing_manager';
+    || currentUser?.role === 'manager';
 
   const manageableRoles = useMemo(() => {
     if (currentUser?.role === 'admin') return [...MANAGER_TEAM_ROLES];
     if (currentUser?.role === 'manager') return [...MANAGER_TEAM_ROLES];
-    if (currentUser?.role === 'manufacturing_manager') return [...MANUFACTURING_TEAM_ROLES];
     return [] as string[];
   }, [currentUser?.role]);
 
   const canManageMember = useCallback((user: TeamUser) => {
     if (currentUser?.role === 'admin') return user.role !== 'admin';
     if (currentUser?.role === 'manager') return MANAGER_TEAM_ROLES.includes(user.role);
-    if (currentUser?.role === 'manufacturing_manager') return MANUFACTURING_TEAM_ROLES.includes(user.role);
     return false;
   }, [currentUser?.role]);
 
@@ -721,7 +723,54 @@ export default function DashboardPage() {
       dailySeries: (worker.dailySeries && worker.dailySeries.length ? worker.dailySeries : teamMatch?.dailySeries) || [],
     };
     setWorkerProfile(profile);
+    setEditingProfileName(profile.name || '');
+    setEditingProfilePhone(String(profile.phone || '').replace(/\D/g, '').slice(-10));
+    setEditingProfileEmail(profile.email || '');
+    setEditingProfileRole(profile.role || 'tailor');
+    setEditingProfileEmpId(profile.employeeId || '');
   }, [teamUsers]);
+
+  const saveProfileDetails = useCallback(async () => {
+    if (!workerProfile) return;
+    if (!ensureWritableState()) return;
+
+    const cleanName = String(editingProfileName || '').trim();
+    const cleanPhone = String(editingProfilePhone || '').replace(/\D/g, '').slice(-10);
+    const cleanEmail = String(editingProfileEmail || '').trim().toLowerCase();
+
+    const hasValidPhone = cleanPhone.length === 10;
+    const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+
+    if (!cleanName || (!hasValidPhone && !hasValidEmail)) {
+      showNotice('error', 'Please enter a valid name and either a 10-digit phone number or email.');
+      return;
+    }
+
+    if (!manageableRoles.includes(editingProfileRole)) {
+      showNotice('error', 'You do not have permission to assign this role.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const payload = {
+        name: cleanName,
+        phone: hasValidPhone ? cleanPhone : '',
+        email: hasValidEmail ? cleanEmail : '',
+        role: editingProfileRole,
+        employeeId: editingProfileEmpId,
+      };
+
+      const nextUsers = await apiPatch<TeamUser[]>(`/api/users/${workerProfile.id}`, payload, stateId);
+      setTeamUsers(nextUsers);
+      setWorkerProfile(prev => prev ? { ...prev, ...payload } : null);
+      showNotice('success', 'Profile details updated successfully.');
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Could not save profile details.');
+    } finally {
+      setSaving(false);
+    }
+  }, [workerProfile, editingProfileName, editingProfilePhone, editingProfileEmail, editingProfileRole, editingProfileEmpId, stateId, ensureWritableState, manageableRoles, showNotice]);
 
   const redirectToLogin = useCallback(() => {
     router.replace('/login');
@@ -766,7 +815,7 @@ export default function DashboardPage() {
 
       setPayload(data);
       setFabricRules(data.productFabricRules || []);
-      if (!['admin', 'manager', 'manufacturing_manager'].includes(auth.user.role)) {
+      if (!['admin', 'manager'].includes(auth.user.role)) {
         setTeamUsers([]);
         setTeamLoaded(false);
       } else if (Array.isArray(teamSnapshot)) {
@@ -922,8 +971,6 @@ export default function DashboardPage() {
       redirectToLogin();
     }
   };
-
-  const ensureWritableState = useCallback(() => true, []);
 
   const currentOrders = useMemo(() => {
     if (!payload) return [];
@@ -3762,8 +3809,6 @@ export default function DashboardPage() {
                   >
                     <option value="all">All Roles</option>
                     <option value="manager">manager</option>
-                    <option value="manufacturing_manager">manufacturing_manager</option>
-                    <option value="customer_support">customer_support</option>
                     <option value="cutting">cutting</option>
                     <option value="tailor">tailor</option>
                     <option value="handwork">handwork</option>
@@ -3783,12 +3828,8 @@ export default function DashboardPage() {
                       <p>Employee ID: {member.employeeId || 'N/A'}</p>
                       <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
                       <p>
-                        Earnings: Today Rs {member.earningsToday || 0} • Week Rs {member.earningsWeek || 0} • Month Rs {member.earningsMonth || 0}
-                      </p>
-                      <p>
                         Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
                       </p>
-                      {renderWorkerTrend(member.dailySeries)}
                       <div className="action-row">
                         <button type="button" className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
                         <button type="button" className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
@@ -3828,27 +3869,62 @@ export default function DashboardPage() {
 
         {workerProfile ? (
           <div className="modal-overlay" onClick={() => setWorkerProfile(null)}>
-            <div className="modal-card worker-profile-modal" onClick={(event) => event.stopPropagation()}>
-              <h3>Worker Profile</h3>
-              <div className="worker-profile-head">
-                <strong>{workerProfile.name}</strong>
-                <span className="status-pill status-confirmed team-role-pill">{workerProfile.role}</span>
+            <div className="modal-card worker-profile-modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: '640px', width: '90%' }}>
+              <h3>Worker Profile & Settings</h3>
+              
+              <div className="worker-profile-edit-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                  Name
+                  <input 
+                    value={editingProfileName} 
+                    onChange={(e) => setEditingProfileName(e.target.value)} 
+                    style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                  Role
+                  <select 
+                    value={editingProfileRole} 
+                    onChange={(e) => setEditingProfileRole(e.target.value as UserRole)}
+                    style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px', height: '37px' }}
+                  >
+                    {manageableRoles.map((role) => (
+                      <option key={role} value={role}>{role}</option>
+                    ))}
+                  </select>
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                  Phone (optional)
+                  <input 
+                    value={editingProfilePhone} 
+                    onChange={(e) => setEditingProfilePhone(e.target.value.replace(/\D/g, '').slice(0, 10))} 
+                    placeholder="10-digit number"
+                    style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                  Email (optional if phone entered)
+                  <input 
+                    value={editingProfileEmail} 
+                    onChange={(e) => setEditingProfileEmail(e.target.value)} 
+                    style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px', gridColumn: 'span 2' }}>
+                  Employee ID
+                  <input 
+                    value={editingProfileEmpId} 
+                    onChange={(e) => setEditingProfileEmpId(e.target.value)} 
+                    style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                  />
+                </label>
               </div>
-              <p>{workerProfile.phone || 'No phone'} • {workerProfile.email || 'No email'} • Employee ID {workerProfile.employeeId || 'N/A'}</p>
 
-              <div className="worker-profile-stats">
-                <div><strong>Active</strong><span>{workerProfile.activeItems}</span></div>
-                <div><strong>Done Today</strong><span>{workerProfile.completedToday}</span></div>
-                <div><strong>Earnings Today</strong><span>Rs {workerProfile.earningsToday || 0}</span></div>
-                <div><strong>Earnings Week</strong><span>Rs {workerProfile.earningsWeek || 0}</span></div>
-                <div><strong>Earnings Month</strong><span>Rs {workerProfile.earningsMonth || 0}</span></div>
-                <div><strong>Productivity</strong><span>{workerProfile.productivityScore || 0}%</span></div>
-                <div><strong>Avg Lead</strong><span>{workerProfile.averageLeadHours || 0}h</span></div>
-              </div>
-
-              <div>
-                <strong>7-Day Earnings Trend</strong>
-                {renderWorkerTrend(workerProfile.dailySeries)}
+              <div className="worker-profile-stats" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '16px', backgroundColor: '#f3f4f6', padding: '12px', borderRadius: '6px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Active</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.activeItems}</span></div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Done Today</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.completedToday}</span></div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Productivity</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.productivityScore || 0}%</span></div>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Avg Lead</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.averageLeadHours || 0}h</span></div>
               </div>
 
               <div className="worker-profile-activity">
@@ -3864,8 +3940,9 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="action-row">
+              <div className="action-row" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '16px' }}>
                 <button className="ghost-btn" onClick={() => setWorkerProfile(null)}>Close</button>
+                <button className="solid-btn" onClick={() => void saveProfileDetails()} disabled={saving || isShopifyReadOnly}>Save Details</button>
               </div>
             </div>
           </div>
@@ -4530,8 +4607,6 @@ export default function DashboardPage() {
               >
                 <option value="all">All Roles</option>
                 <option value="manager">manager</option>
-                <option value="manufacturing_manager">manufacturing_manager</option>
-                <option value="customer_support">customer_support</option>
                 <option value="cutting">cutting</option>
                 <option value="tailor">tailor</option>
                 <option value="handwork">handwork</option>
@@ -4551,12 +4626,8 @@ export default function DashboardPage() {
                 <p>Employee ID: {member.employeeId || 'N/A'}</p>
                 <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
                 <p>
-                  Earnings: Today Rs {member.earningsToday || 0} • Week Rs {member.earningsWeek || 0} • Month Rs {member.earningsMonth || 0}
-                </p>
-                <p>
                   Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
                 </p>
-                {renderWorkerTrend(member.dailySeries)}
                 <div className="action-row">
                   <button type="button" className="ghost-btn" onClick={() => openWorkerProfile(member)} disabled={saving}>Profile</button>
                     <button type="button" className="ghost-btn" onClick={() => openEditUser(member)} disabled={saving || isShopifyReadOnly}>Edit</button>
@@ -4682,27 +4753,62 @@ export default function DashboardPage() {
 
       {workerProfile ? (
         <div className="modal-overlay" onClick={() => setWorkerProfile(null)}>
-          <div className="modal-card worker-profile-modal" onClick={(event) => event.stopPropagation()}>
-            <h3>Worker Profile</h3>
-            <div className="worker-profile-head">
-              <strong>{workerProfile.name}</strong>
-              <span className="status-pill status-confirmed team-role-pill">{workerProfile.role}</span>
+          <div className="modal-card worker-profile-modal" onClick={(event) => event.stopPropagation()} style={{ maxWidth: '640px', width: '90%' }}>
+            <h3>Worker Profile & Settings</h3>
+            
+            <div className="worker-profile-edit-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                Name
+                <input 
+                  value={editingProfileName} 
+                  onChange={(e) => setEditingProfileName(e.target.value)} 
+                  style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                Role
+                <select 
+                  value={editingProfileRole} 
+                  onChange={(e) => setEditingProfileRole(e.target.value as UserRole)}
+                  style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px', height: '37px' }}
+                >
+                  {manageableRoles.map((role) => (
+                    <option key={role} value={role}>{role}</option>
+                  ))}
+                </select>
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                Phone (optional)
+                <input 
+                  value={editingProfilePhone} 
+                  onChange={(e) => setEditingProfilePhone(e.target.value.replace(/\D/g, '').slice(0, 10))} 
+                  placeholder="10-digit number"
+                  style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px' }}>
+                Email (optional if phone entered)
+                <input 
+                  value={editingProfileEmail} 
+                  onChange={(e) => setEditingProfileEmail(e.target.value)} 
+                  style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px', gridColumn: 'span 2' }}>
+                Employee ID
+                <input 
+                  value={editingProfileEmpId} 
+                  onChange={(e) => setEditingProfileEmpId(e.target.value)} 
+                  style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                />
+              </label>
             </div>
-            <p>{workerProfile.phone || 'No phone'} • {workerProfile.email || 'No email'} • Employee ID {workerProfile.employeeId || 'N/A'}</p>
 
-            <div className="worker-profile-stats">
-              <div><strong>Active</strong><span>{workerProfile.activeItems}</span></div>
-              <div><strong>Done Today</strong><span>{workerProfile.completedToday}</span></div>
-              <div><strong>Earnings Today</strong><span>Rs {workerProfile.earningsToday || 0}</span></div>
-              <div><strong>Earnings Week</strong><span>Rs {workerProfile.earningsWeek || 0}</span></div>
-              <div><strong>Earnings Month</strong><span>Rs {workerProfile.earningsMonth || 0}</span></div>
-              <div><strong>Productivity</strong><span>{workerProfile.productivityScore || 0}%</span></div>
-              <div><strong>Avg Lead</strong><span>{workerProfile.averageLeadHours || 0}h</span></div>
-            </div>
-
-            <div>
-              <strong>7-Day Earnings Trend</strong>
-              {renderWorkerTrend(workerProfile.dailySeries)}
+            <div className="worker-profile-stats" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', marginBottom: '16px', backgroundColor: '#f3f4f6', padding: '12px', borderRadius: '6px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Active</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.activeItems}</span></div>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Done Today</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.completedToday}</span></div>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Productivity</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.productivityScore || 0}%</span></div>
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}><strong style={{ fontSize: '12px', color: '#6b7280' }}>Avg Lead</strong><span style={{ fontSize: '18px', fontWeight: 'bold' }}>{workerProfile.averageLeadHours || 0}h</span></div>
             </div>
 
             <div className="worker-profile-activity">
@@ -4718,8 +4824,9 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            <div className="action-row">
+            <div className="action-row" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '16px' }}>
               <button className="ghost-btn" onClick={() => setWorkerProfile(null)}>Close</button>
+              <button className="solid-btn" onClick={() => void saveProfileDetails()} disabled={saving || isShopifyReadOnly}>Save Details</button>
             </div>
           </div>
         </div>

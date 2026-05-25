@@ -130,7 +130,7 @@ export const ScannerScreen = () => {
       }
       const role = user.role;
       // If user is a manager/admin, bypass production validation rules
-      if (role === 'admin' || role === 'manager' || role === 'manufacturing_manager' || role === 'customer_support') {
+      if (role === 'admin' || role === 'manager') {
         markScan(resolvedBarcode, 'scanner');
         navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
         return true;

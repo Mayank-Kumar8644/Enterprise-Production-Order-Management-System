@@ -2,7 +2,7 @@ import type { User, UserRole } from './domain';
 
 export type WebInterfaceRole = 'admin' | 'manager';
 
-const MANAGER_ROLES = new Set<UserRole>(['manager', 'manufacturing_manager', 'customer_support']);
+const MANAGER_ROLES = new Set<UserRole>(['manager']);
 
 function normalizeEmail(value: string | undefined | null) {
   return String(value || '').trim().toLowerCase();

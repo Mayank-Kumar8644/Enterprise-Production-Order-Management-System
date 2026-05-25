@@ -70,8 +70,6 @@ export async function GET(
   const auth = await requireRoles(request, [
     'admin',
     'manager',
-    'manufacturing_manager',
-    'customer_support',
     'cutting',
     'tailor',
     'handwork',
@@ -118,7 +116,6 @@ export async function PATCH(
   const auth = await requireRoles(request, [
     'admin',
     'manager',
-    'manufacturing_manager',
     'cutting',
     'tailor',
     'handwork',

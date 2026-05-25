@@ -3,7 +3,7 @@ import { fail, ok } from '@/lib/server/http';
 import { setProductFabricRules } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 
-const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
+const ALLOWED_ROLES = ['admin', 'manager'] as const;
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, [...ALLOWED_ROLES]);

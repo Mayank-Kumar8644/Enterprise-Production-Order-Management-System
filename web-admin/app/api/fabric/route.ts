@@ -3,7 +3,7 @@ import { fail, ok } from '@/lib/server/http';
 import { getStateIdFromRequest, loadState } from '@/lib/server/state';
 
 export async function GET(request: Request) {
-  const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
+  const auth = await requireRoles(request, ['admin', 'manager']);
   if (!auth.ok) return auth.response;
 
   try {

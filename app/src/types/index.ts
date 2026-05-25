@@ -5,8 +5,6 @@
 export type UserRole =
   | 'admin'
   | 'manager'
-  | 'manufacturing_manager'
-  | 'customer_support'
   | 'cutting'
   | 'tailor'
   | 'handwork'

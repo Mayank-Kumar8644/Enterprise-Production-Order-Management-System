@@ -1,12 +1,9 @@
 import type { UserRole } from './domain';
 
-const MANAGER_TARGET_ROLES: UserRole[] = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
-const MANUFACTURING_MANAGER_TARGET_ROLES: UserRole[] = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
+const MANAGER_TARGET_ROLES: UserRole[] = ['manager', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
 const ALL_ROLES: UserRole[] = [
   'admin',
   'manager',
-  'manufacturing_manager',
-  'customer_support',
   'cutting',
   'tailor',
   'handwork',
@@ -28,14 +25,7 @@ export function assertCanCreateTeamUser(actorRole: UserRole, nextRole: UserRole)
 
   if (actorRole === 'manager') {
     if (!MANAGER_TARGET_ROLES.includes(nextRole)) {
-      throw new Error('Managers can create customer support and worker roles only.');
-    }
-    return;
-  }
-
-  if (actorRole === 'manufacturing_manager') {
-    if (!MANUFACTURING_MANAGER_TARGET_ROLES.includes(nextRole)) {
-      throw new Error('Manufacturing managers can create cutting/tailor/handwork/qc/packing users only.');
+      throw new Error('Managers can create manager and worker roles only.');
     }
     return;
   }
@@ -56,20 +46,10 @@ export function assertCanMutateTeamUser(actorRole: UserRole, targetRole: UserRol
 
   if (actorRole === 'manager') {
     if (!MANAGER_TARGET_ROLES.includes(targetRole)) {
-      throw new Error('Managers can only change customer support and worker users.');
+      throw new Error('Managers can only change manager and worker users.');
     }
     if (nextRole && !MANAGER_TARGET_ROLES.includes(nextRole)) {
-      throw new Error('Managers cannot promote users outside customer support and worker roles.');
-    }
-    return;
-  }
-
-  if (actorRole === 'manufacturing_manager') {
-    if (!MANUFACTURING_MANAGER_TARGET_ROLES.includes(targetRole)) {
-      throw new Error('Manufacturing managers can only change cutting/tailor/handwork/qc/packing users.');
-    }
-    if (nextRole && !MANUFACTURING_MANAGER_TARGET_ROLES.includes(nextRole)) {
-      throw new Error('Manufacturing managers cannot promote users outside manufacturing worker roles.');
+      throw new Error('Managers cannot promote users outside manager and worker roles.');
     }
     return;
   }

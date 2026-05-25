@@ -5,8 +5,6 @@ const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const ROLE_PREFIX: Record<User['role'], string> = {
   admin: 'ADM',
   manager: 'MGR',
-  manufacturing_manager: 'MMG',
-  customer_support: 'SUP',
   cutting: 'CUT',
   tailor: 'TLR',
   handwork: 'HND',
@@ -1228,7 +1226,7 @@ export function setProductFabricRules(state: AppState, rules: ProductFabricRule[
 
 export function normalizeRole(role: string | undefined | null): User['role'] {
   const token = String(role || '').trim().toLowerCase();
-  if (token === 'admin' || token === 'manager' || token === 'manufacturing_manager' || token === 'customer_support' || token === 'cutting' || token === 'tailor' || token === 'handwork' || token === 'qc' || token === 'packing') {
+  if (token === 'admin' || token === 'manager' || token === 'cutting' || token === 'tailor' || token === 'handwork' || token === 'qc' || token === 'packing') {
     return token;
   }
   return 'manager';

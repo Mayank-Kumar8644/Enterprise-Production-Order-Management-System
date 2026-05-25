@@ -5,7 +5,7 @@ import { listTeamUsers, removeTeamUser, updateTeamUser } from '@/lib/server/oper
 import { getStateIdFromRequest, mutateState } from '@/lib/server/state';
 import { assertCanMutateTeamUser, toUserRole } from '@/lib/server/teamPermissions';
 
-const ALLOWED_ROLES = ['admin', 'manager', 'manufacturing_manager'] as const;
+const ALLOWED_ROLES = ['admin', 'manager'] as const;
 
 const parseUserId = (value: string) => {
   const id = Number(value);

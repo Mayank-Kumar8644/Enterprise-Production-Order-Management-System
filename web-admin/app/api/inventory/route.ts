@@ -9,7 +9,7 @@ const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 const supabase = SUPABASE_URL && supabaseKey ? createClient(SUPABASE_URL, supabaseKey, { auth: { persistSession: false } }) : null;
 
 export async function GET(request: Request) {
-  const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager', 'customer_support']);
+  const auth = await requireRoles(request, ['admin', 'manager']);
   if (!auth.ok) return auth.response;
 
   try {
@@ -73,7 +73,7 @@ export async function GET(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const auth = await requireRoles(request, ['admin', 'manager', 'manufacturing_manager']);
+  const auth = await requireRoles(request, ['admin', 'manager']);
   if (!auth.ok) return auth.response;
 
   try {

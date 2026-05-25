@@ -120,8 +120,6 @@ export const STAGE_LABELS: Record<string, string> = {
 export const ROLE_LABELS: Record<string, string> = {
   admin:                 'Administrator',
   manager:               'Manager',
-  manufacturing_manager: 'Manufacturing Manager',
-  customer_support:      'Customer Support',
   cutting:               'Cutting Master',
   tailor:                'Tailor',
   handwork:              'Handwork',
