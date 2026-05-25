@@ -286,13 +286,29 @@ const formatFulfillmentLabel = (value?: string) => {
 };
 
 const DASHBOARD_CACHE_KEY = 'indubindu:web-admin:dashboard-cache';
+const DASHBOARD_CACHE_VERSION = 2;
 
 type DashboardCacheSnapshot = {
+  version: number;
   payload: DashboardPayload;
   currentUser: SessionUser | null;
   viewTab: ViewTab;
   activeOrderId: string | null;
   savedAt: string;
+};
+
+const isDashboardPayload = (value: unknown): value is DashboardPayload => {
+  if (!value || typeof value !== 'object') return false;
+  const payload = value as Partial<DashboardPayload>;
+  return Array.isArray(payload.allOrders)
+    && Array.isArray(payload.readyInventory)
+    && Array.isArray(payload.workers)
+    && Array.isArray(payload.fabricInventory)
+    && Array.isArray(payload.productFabricRules)
+    && Array.isArray(payload.codPendingOrders)
+    && Array.isArray(payload.prepaidPendingOrders)
+    && typeof payload.stats === 'object'
+    && payload.stats !== null;
 };
 
 const readDashboardCache = (): DashboardCacheSnapshot | null => {
@@ -301,9 +317,13 @@ const readDashboardCache = (): DashboardCacheSnapshot | null => {
     const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DashboardCacheSnapshot> | null;
-    if (!parsed?.payload) return null;
+    if (parsed?.version !== DASHBOARD_CACHE_VERSION || !isDashboardPayload(parsed.payload)) {
+      window.localStorage.removeItem(DASHBOARD_CACHE_KEY);
+      return null;
+    }
     return {
-      payload: parsed.payload as DashboardPayload,
+      version: DASHBOARD_CACHE_VERSION,
+      payload: parsed.payload,
       currentUser: (parsed.currentUser as SessionUser | null) || null,
       viewTab: (parsed.viewTab as ViewTab) || 'home',
       activeOrderId: typeof parsed.activeOrderId === 'string' ? parsed.activeOrderId : null,
@@ -317,7 +337,10 @@ const readDashboardCache = (): DashboardCacheSnapshot | null => {
 const writeDashboardCache = (snapshot: DashboardCacheSnapshot) => {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(snapshot));
+    window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify({
+      ...snapshot,
+      version: DASHBOARD_CACHE_VERSION,
+    }));
   } catch {
     // Ignore storage failures.
   }
@@ -986,6 +1009,7 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!payload) return;
     writeDashboardCache({
+      version: DASHBOARD_CACHE_VERSION,
       payload,
       currentUser,
       viewTab,
