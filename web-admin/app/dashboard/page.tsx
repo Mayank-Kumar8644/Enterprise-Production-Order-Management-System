@@ -85,6 +85,7 @@ type ItemRow = {
   qrQueueRemovedAt?: string;
   qcQueueRemovedAt?: string;
   createdAt?: string;
+  updatedAt?: string;
   qcDecision?: QcDecision;
   stageTimeline?: StageTimelineEntry[];
   productionCodes?: string[];
@@ -227,6 +228,41 @@ type FabricRuleForm = {
   skuPrefix: string;
   productName: string;
   amountPerUnit: string;
+};
+
+const itemFreshness = (item: Pick<ItemRow, 'updatedAt' | 'createdAt' | 'stageTimeline'> | null | undefined) => {
+  if (!item) return 0;
+  const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+  const timelineTime = timeline.reduce((latest, entry) => {
+    const stamp = Date.parse(String(entry.completedAt || entry.startedAt || '')) || 0;
+    return Math.max(latest, stamp);
+  }, 0);
+  return Math.max(
+    Date.parse(String(item.updatedAt || '')) || 0,
+    timelineTime,
+    Date.parse(String(item.createdAt || '')) || 0,
+  );
+};
+
+const mergeFreshOrderList = (incoming: OrderRow[], previousItems: Map<string, ItemRow>) => {
+  return incoming.map((order) => ({
+    ...order,
+    items: order.items.map((item) => {
+      const previous = previousItems.get(item.id);
+      return previous && itemFreshness(previous) > itemFreshness(item) ? previous : item;
+    }),
+  }));
+};
+
+const mergeFreshDashboardPayload = (previous: DashboardPayload | null, incoming: DashboardPayload) => {
+  if (!previous) return incoming;
+  const previousItems = new Map(previous.allOrders.flatMap((order) => order.items.map((item) => [item.id, item] as const)));
+  return {
+    ...incoming,
+    allOrders: mergeFreshOrderList(incoming.allOrders, previousItems),
+    codPendingOrders: mergeFreshOrderList(incoming.codPendingOrders, previousItems),
+    prepaidPendingOrders: mergeFreshOrderList(incoming.prepaidPendingOrders, previousItems),
+  };
 };
 
 type CodeRow = {
@@ -750,6 +786,7 @@ function DashboardPageContent() {
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(null);
+  const dashboardLoadSeqRef = useRef(0);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -929,6 +966,8 @@ function DashboardPageContent() {
   }, []);
 
   const loadDashboard = useCallback(async (selectedStateId?: WebStateId, forceSync?: boolean, silent?: boolean) => {
+    const requestSeq = dashboardLoadSeqRef.current + 1;
+    dashboardLoadSeqRef.current = requestSeq;
     const activeStateId = selectedStateId || getWebStateId();
     if (!silent) {
       setLoading(true);
@@ -944,7 +983,12 @@ function DashboardPageContent() {
 
       setCurrentUser(auth.user);
 
-      setPayload(data);
+      if (requestSeq !== dashboardLoadSeqRef.current) return null;
+      let mergedPayload = data;
+      setPayload((previous) => {
+        mergedPayload = mergeFreshDashboardPayload(previous, data);
+        return mergedPayload;
+      });
       setFabricRules(data.productFabricRules || []);
       if (!['admin', 'manager'].includes(auth.user.role)) {
         setTeamUsers([]);
@@ -954,9 +998,9 @@ function DashboardPageContent() {
         setTeamLoaded(true);
       }
 
-      const firstOrder = data.codPendingOrders[0] || data.prepaidPendingOrders[0] || data.allOrders[0] || null;
+      const firstOrder = mergedPayload.codPendingOrders[0] || mergedPayload.prepaidPendingOrders[0] || mergedPayload.allOrders[0] || null;
       setActiveOrderId((prev) => prev || firstOrder?.id || null);
-      return data;
+      return mergedPayload;
     } catch (err) {
       const message = (err as Error).message || 'Failed to load dashboard';
       if (/unauthorized/i.test(message)) {
@@ -1030,7 +1074,7 @@ function DashboardPageContent() {
   useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboard(stateId, false, true);
-    }, 60000);
+    }, 7000);
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
 
@@ -1160,6 +1204,10 @@ function DashboardPageContent() {
 
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
     if (!updatedItem?.id) return;
+    setItemStageDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.currentStage }));
+    setItemSizeDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.size || '' }));
+    setItemNoteDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.itemNotes || '' }));
+    setItemWorkerDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.assignedWorkerId ? String(updatedItem.assignedWorkerId) : '' }));
     setPayload((prev) => prev ? {
       ...prev,
       allOrders: prev.allOrders.map((order) => ({
@@ -3038,14 +3086,16 @@ function DashboardPageContent() {
     const rows = manufacturingItems.filter((entry) => {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
       const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
-      const isAwaitingInventory = ['pendingConfirmation', 'confirmed', 'readyForQc'].includes(stage);
-      const needsInventoryCheck = isAwaitingInventory && (inventoryStatus === 'pending' || inventoryStatus === '');
+      const orderStatus = String(entry.order?.status || '').trim();
+      const needsInventoryCheck = stage === 'confirmed'
+        && orderStatus === 'confirmed'
+        && (inventoryStatus === 'pending' || inventoryStatus === '');
       if (manufacturingTab === 'all') {
         if (stage === 'confirmed') return false;
         return MANUFACTURING_ALL_STAGES.has(stage) || !!entry.qrGeneratedAt;
       }
       if (manufacturingTab === 'pending') return !!entry.qrGeneratedAt && !entry.qrQueueRemovedAt && !TERMINAL_ITEM_STAGES.has(stage);
-      if (manufacturingTab === 'qr') return needsInventoryCheck || !!entry.qrGeneratedAt;
+      if (manufacturingTab === 'qr') return needsInventoryCheck;
       if (manufacturingTab === 'master-cutter') return ['readyForCutting', 'inCutting'].includes(stage);
       if (manufacturingTab === 'tailor') {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);

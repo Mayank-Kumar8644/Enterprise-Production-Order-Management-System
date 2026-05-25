@@ -1896,7 +1896,9 @@ textarea {
   gap: 12px;
 }
 
-.shopify-orders-panel {
+.shopify-orders-panel,
+.manage-panel,
+.wages-panel {
   min-height: 280px;
   padding: 14px;
 }

@@ -1788,6 +1788,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   }
 
   if (itemPatch) {
+    itemPatch.updated_at = now;
     let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', id);
     if (action === 'confirm') query = query.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
     const { error } = await query;
@@ -1870,6 +1871,7 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     unitPrice: resolvedUnitPrice,
     linePrice: resolvedLinePrice,
     createdAt: normalizeText(item.created_at),
+    updatedAt: normalizeText(item.updated_at),
     dueDate: normalizeText(item.due_date),
     productionCodes: Array.isArray(item.production_codes) ? item.production_codes : (Array.isArray(raw.productionCodes) ? raw.productionCodes : []),
     productImage: normalizeText(item.image_url) || undefined,
@@ -2062,6 +2064,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     ];
   }
 
+  patch.updated_at = now;
   patch.raw = mergeRaw(existing.raw, rawPatch);
 
   if (!Object.keys(patch).length) return mapDbItem(existing);
@@ -2125,6 +2128,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
           .from('indubindu_order_items')
           .update({
             item_notes: nextItemNote,
+            updated_at: now,
             raw: mergeRaw(siblingRaw, {
               itemNotes: nextItemNote || undefined,
               adminNote: nextItemNote || undefined,
