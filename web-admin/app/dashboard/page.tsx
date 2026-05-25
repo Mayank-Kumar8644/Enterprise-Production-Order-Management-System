@@ -3836,6 +3836,147 @@ export default function DashboardPage() {
               </section>
             ) : null}
 
+            {viewTab === 'manage' ? (
+              <section className="panel manage-panel">
+                <div className="team-header">
+                  <h3>Shipment</h3>
+                  <div className="action-row">
+                    <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving}>Bulk Mark Shipped</button>
+                  </div>
+                </div>
+                <div className="control-row">
+                  <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
+                  <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
+                  <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
+                </div>
+                <div className="control-row">
+                  <input
+                    className="search-input"
+                    placeholder="Search order/customer/SKU/barcode"
+                    value={manageSearch}
+                    onChange={(event) => {
+                      setManageSearch(event.target.value);
+                      setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                      setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+                    }}
+                  />
+                  <input
+                    type="date"
+                    value={manageFrom}
+                    onChange={(event) => {
+                      setManageFrom(event.target.value);
+                      setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                      setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+                    }}
+                  />
+                  <input
+                    type="date"
+                    value={manageTo}
+                    onChange={(event) => {
+                      setManageTo(event.target.value);
+                      setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                      setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+                    }}
+                  />
+                </div>
+                <div className="shopify-table-wrap">
+                  <table className="shopify-table">
+                    <thead>
+                      <tr>
+                        <th />
+                        <th>Order</th>
+                        <th>Customer</th>
+                        <th>Items Ready</th>
+                        <th>Total</th>
+                        <th>Payment</th>
+                        <th>Fulfillment</th>
+                        <th>Date</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagedManageOrders.length ? pagedManageOrders.map((order) => {
+                        const summary = getShipmentSummary(order);
+                        const selectable = summary.hasSelectableRows;
+                        const statusLabel = manageStatusFilter === 'partiallyReady'
+                          ? summary.readyItemSummary
+                          : summary.shipmentStatus === 'partiallyReady'
+                            ? 'Partially Ready'
+                            : summary.shipmentStatus === 'readyForShipping'
+                              ? 'readyForShipping'
+                              : summary.shipmentStatus;
+                        return (
+                          <tr key={order.id}>
+                            <td>
+                              <input
+                                type="checkbox"
+                                checked={!!selectedManageOrders[order.id]}
+                                onChange={(event) => handleToggleManageOrder(order, event.target.checked)}
+                                disabled={!selectable}
+                              />
+                            </td>
+                            <td>
+                              <Link
+                                className="link-btn"
+                                href={`/dashboard/orders/${encodeURIComponent(order.id)}`}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  openOrderDetails(order.id);
+                                }}
+                              >
+                                {order.orderNumber}
+                              </Link>
+                            </td>
+                            <td>{order.customer}</td>
+                            <td>{summary.itemsReadyLabel}</td>
+                            <td><strong>Rs {Number(order.orderValue || 0).toLocaleString('en-IN')}</strong></td>
+                            <td><span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span></td>
+                            <td><span className="status-pill status-confirmed">{order.fulfillmentStatus || 'unfulfilled'}</span></td>
+                            <td>{formatShopifyDateTime(order.createdAt)}</td>
+                            <td><span className={`status-pill ${summary.shipmentStatus === 'shipped' ? 'status-shipped' : summary.shipmentStatus === 'readyForShipping' ? 'status-readyForShipping' : 'status-confirmed'}`}>{statusLabel}</span></td>
+                          </tr>
+                        );
+                      }) : <tr><td colSpan={9}><p className="empty-text">No orders match these filters.</p></td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                {manageOrders.length > SHIPMENT_PAGE_SIZE ? (
+                  <div className="pager-row">
+                    <button
+                      className="ghost-btn"
+                      onClick={() => setManagePages((prev) => ({ ...prev, [manageStatusFilter]: Math.max(1, activeManagePage - 1) }))}
+                      disabled={activeManagePage <= 1}
+                    >
+                      Previous
+                    </button>
+                    <span>Page {activeManagePage} / {managePageCount} • {manageOrders.length.toLocaleString('en-IN')} orders</span>
+                    <div className="page-jump">
+                      <input
+                        aria-label="Go to shipment page"
+                        type="number"
+                        min={1}
+                        max={managePageCount}
+                        value={managePageDrafts[manageStatusFilter] || '1'}
+                        onChange={(event) => setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: event.target.value }))}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') goToManagePage();
+                        }}
+                      />
+                      <button className="ghost-btn" onClick={goToManagePage}>Go</button>
+                    </div>
+                    <button
+                      className="ghost-btn"
+                      onClick={() => setManagePages((prev) => ({ ...prev, [manageStatusFilter]: Math.min(managePageCount, activeManagePage + 1) }))}
+                      disabled={activeManagePage >= managePageCount}
+                    >
+                      Next
+                    </button>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
             {viewTab === 'team' && canManageTeamUsers ? (
               <section className="panel team-panel">
                 <div className="team-header">
