@@ -726,7 +726,6 @@ export default function DashboardPage() {
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(null);
-  const autoSyncStartedRef = useRef(false);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -985,22 +984,8 @@ export default function DashboardPage() {
   useEffect(() => {
     void (async () => {
       await loadDashboard();
-      if (autoSyncStartedRef.current) return;
-      autoSyncStartedRef.current = true;
-      setSyncingOrders(true);
-      showNotice('info', 'Auto syncing latest Shopify orders...', { persist: true });
-      try {
-        const data = await loadDashboard(stateId, true, true);
-        if (data) {
-          showNotice('success', summarizeOrderSync(null, data), { durationMs: 4200 });
-        } else {
-          showNotice('error', 'Auto sync failed. Showing last cached dashboard state.', { durationMs: 5200 });
-        }
-      } finally {
-        setSyncingOrders(false);
-      }
     })();
-  }, [loadDashboard, showNotice, stateId, summarizeOrderSync]);
+  }, [loadDashboard]);
 
   useEffect(() => {
     activeOrderIdRef.current = activeOrderId;
@@ -1021,7 +1006,7 @@ export default function DashboardPage() {
   useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboard(stateId, false, true);
-    }, 15000);
+    }, 60000);
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
 
