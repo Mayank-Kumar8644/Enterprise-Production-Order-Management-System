@@ -270,10 +270,6 @@ export default function OrderDetailsPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
-  const gotoDashboardTab = useCallback((tab: string) => {
-    router.push(tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`);
-  }, [router]);
-
   const setInfo = useCallback((message: string) => {
     setNotice(message);
     setTimeout(() => setNotice(null), 2400);
@@ -434,7 +430,7 @@ export default function OrderDetailsPage() {
     router.replace('/dashboard?tab=orders');
   }, [router]);
 
-  const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'inventory' | 'team') => {
+  const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'manage' | 'inventory' | 'team' | 'wages') => {
     const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
     router.replace(path);
   }, [router]);
@@ -443,8 +439,10 @@ export default function OrderDetailsPage() {
     router.prefetch('/dashboard');
     router.prefetch('/dashboard?tab=orders');
     router.prefetch('/dashboard?tab=manufacturing');
+    router.prefetch('/dashboard?tab=manage');
     router.prefetch('/dashboard?tab=inventory');
     router.prefetch('/dashboard?tab=team');
+    router.prefetch('/dashboard?tab=wages');
   }, [router]);
 
   const openItemDetails = useCallback((item: ItemRow) => {
@@ -544,13 +542,6 @@ export default function OrderDetailsPage() {
         </div>
       </header>
 
-      <section className="view-tabs">
-        <button className="view-tab-btn" onClick={() => gotoDashboardTab('home')}>Home</button>
-        <button className="view-tab-btn" onClick={() => gotoDashboardTab('orders')}>Orders</button>
-        <button className="view-tab-btn" onClick={() => gotoDashboardTab('manage')}>Shipment</button>
-        <button className="view-tab-btn" onClick={() => gotoDashboardTab('wages')}>Wages</button>
-      </section>
-
       {error ? <p className="error-banner">{error}</p> : null}
       {notice ? <p className="field-hint">{notice}</p> : null}
 
@@ -559,8 +550,10 @@ export default function OrderDetailsPage() {
           <button className="shopify-nav-btn" onClick={() => navigateTab('home')}>Home</button>
           <button className="shopify-nav-btn active" onClick={() => navigateTab('orders')}>Orders</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('manage')}>Shipment</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('inventory')}>Inventory</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('team')}>Team</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('wages')}>Wages</button>
           <button className="shopify-nav-btn disabled">Fabric (Later)</button>
         </aside>
 

@@ -1053,6 +1053,7 @@ function DashboardPageContent() {
           <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
           <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
           <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+          <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
           <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
           {canManageTeamUsers ? (
             <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
@@ -1075,7 +1076,7 @@ function DashboardPageContent() {
   }, [stateId]);
 
   useEffect(() => {
-    if (viewTab !== 'team') return;
+    if (viewTab !== 'team' && viewTab !== 'wages') return;
     if (!canManageTeamUsers) return;
     if (teamLoading || teamLoaded) return;
     void loadTeamUsers(stateId);
@@ -1327,7 +1328,6 @@ function DashboardPageContent() {
         batch: batchPayload,
       }, stateId);
       applyItemPatch(updatedItem);
-      void loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Item updated successfully.');
@@ -1356,7 +1356,6 @@ function DashboardPageContent() {
         itemNotes: nextNote,
       }, stateId);
       applyItemPatch(updatedItem);
-      void loadDashboard(stateId, false, true);
       showNotice('success', 'Item note updated.');
     } catch (err) {
       const message = (err as Error).message || 'Could not save item note.';
@@ -1422,7 +1421,6 @@ function DashboardPageContent() {
         inventoryQuantityUsed,
       }, stateId);
       applyItemPatch(updatedItem);
-      void loadDashboard(stateId, false, true);
       if (activeOrder) setActiveOrderId(activeOrder.id);
       setFocusedItemId(item.id);
       showNotice('success', 'Inventory decision saved.');
@@ -1463,7 +1461,6 @@ function DashboardPageContent() {
     }, stateId);
 
     applyItemPatch(updatedItem);
-    void loadDashboard(stateId, false, true);
     if (exactCandidate) {
       applyInventoryPatch({
         ...exactCandidate,
@@ -1510,7 +1507,6 @@ function DashboardPageContent() {
     }, stateId);
 
     applyItemPatch(updatedItem);
-    void loadDashboard(stateId, false, true);
     if (activeOrder) setActiveOrderId(activeOrder.id);
     setFocusedItemId(item.id);
     return updatedItem;
@@ -1599,7 +1595,7 @@ function DashboardPageContent() {
     setSaving(true);
     setError(null);
     try {
-      await apiPatch(`/api/orders/${activeOrder.id}`, {
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${activeOrder.id}`, {
         action: 'update',
         address,
         phone,
@@ -1607,7 +1603,10 @@ function DashboardPageContent() {
         shippingMethod,
         awbNumber,
       }, stateId);
-      await loadDashboard(stateId, false, true);
+      if (updated?.order) {
+        applyOrderPatch(updated.order);
+        (updated.order.items || []).forEach((item) => applyItemPatch(item));
+      }
       setActiveOrderId(activeOrder.id);
       showNotice('success', 'Order details updated.');
     } catch (err) {
@@ -1843,18 +1842,38 @@ function DashboardPageContent() {
     const token = wagesSearch.trim().toLowerCase();
     const from = wagesDateRange.dateFrom ? Date.parse(wagesDateRange.dateFrom) : Number.NEGATIVE_INFINITY;
     const to = wagesDateRange.dateTo ? Date.parse(wagesDateRange.dateTo) : Number.POSITIVE_INFINITY;
-    return payload.workers
-      .map((worker) => {
-        const allItems = payload.allOrders.flatMap((order) => order.items);
+    const allItems = payload.allOrders.flatMap((order) => order.items);
+    const usersById = new Map(teamUsers.map((user) => [Number(user.id), user]));
+    const workersById = new Map((payload.workers || []).map((worker) => [Number(worker.id), worker]));
+    const workerIds = new Set<number>([
+      ...Array.from(usersById.keys()),
+      ...Array.from(workersById.keys()),
+    ].filter((id) => Number.isFinite(id)));
+
+    return Array.from(workerIds)
+      .map((workerId) => {
+        const user = usersById.get(workerId);
+        const worker = workersById.get(workerId);
+        const mergedWorker = {
+          ...(worker || {}),
+          ...(user || {}),
+          activeItems: worker?.activeItems ?? user?.activeItems ?? 0,
+          completedToday: worker?.completedToday ?? user?.completedToday ?? 0,
+          earningsToday: worker?.earningsToday ?? user?.earningsToday ?? 0,
+          earningsWeek: worker?.earningsWeek ?? user?.earningsWeek ?? 0,
+          earningsMonth: worker?.earningsMonth ?? user?.earningsMonth ?? 0,
+          productivityScore: worker?.productivityScore ?? user?.productivityScore ?? 0,
+          dailySeries: worker?.dailySeries ?? user?.dailySeries ?? [],
+        } as TeamUser;
         const matchingItems = allItems.filter((item) => {
           const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
           return timeline.some((entry) => {
             const stamp = Date.parse(String(entry.completedAt || entry.startedAt || ''));
             if (Number.isNaN(stamp) || stamp < from || stamp > to) return false;
-            return Number(entry.workerId || 0) === Number(worker.id);
+            return Number(entry.workerId || 0) === workerId;
           });
         });
-        const dailySeries = Array.isArray(worker.dailySeries) ? worker.dailySeries : [];
+        const dailySeries = Array.isArray(mergedWorker.dailySeries) ? mergedWorker.dailySeries : [];
         const completedInRange = dailySeries.reduce((sum, row) => {
           const stamp = Date.parse(`${row.date}T00:00:00`);
           if (Number.isNaN(stamp) || stamp < from || stamp > to) return sum;
@@ -1866,12 +1885,13 @@ function DashboardPageContent() {
           return sum + Number(row.earnings || 0);
         }, 0);
         const activeAssignment = allItems
-          .filter((item) => Number(item.assignedWorkerId || 0) === Number(worker.id))
+          .filter((item) => Number(item.assignedWorkerId || 0) === workerId)
           .map((item) => `${item.orderId} • ${item.productName} • ${item.currentStage}`)
           .slice(0, 3)
           .join(' | ') || 'Unassigned';
         return {
-          ...worker,
+          ...mergedWorker,
+          id: workerId,
           completedInRange,
           earningsInRange,
           activeAssignment,
@@ -1891,7 +1911,7 @@ function DashboardPageContent() {
         ].join(' ').toLowerCase().includes(token);
       })
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
-  }, [payload, wagesDateRange.dateFrom, wagesDateRange.dateTo, wagesSearch]);
+  }, [payload, teamUsers, wagesDateRange.dateFrom, wagesDateRange.dateTo, wagesSearch]);
 
   const wagesPageCount = useMemo(() => Math.max(1, Math.ceil(wagesRows.length / 10)), [wagesRows.length]);
   const pagedWagesRows = useMemo(() => {
@@ -1972,11 +1992,15 @@ function DashboardPageContent() {
         if (TERMINAL_ORDER_STATUSES.has(String(order.status || ''))) continue;
 
         try {
-          await apiPatch(`/api/orders/${orderId}`, {
+          const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, {
             action: 'ship',
             workerId: currentUser?.id,
             workerName: currentUser?.name,
           }, stateId);
+          if (updated?.order) {
+            applyOrderPatch(updated.order);
+            (updated.order.items || []).forEach((item) => applyItemPatch(item));
+          }
           shippedCount += 1;
         } catch (error) {
           errors.push(`Order ${order.orderNumber || orderId}: ${(error as Error).message || 'failed to mark shipped'}`);
@@ -1992,10 +2016,11 @@ function DashboardPageContent() {
         if (TERMINAL_ITEM_STAGES.has(String(ownerItem.currentStage || ''))) continue;
 
         try {
-          await apiPatch(`/api/items/${itemId}`, {
+          const updatedItem = await apiPatch<ItemRow>(`/api/items/${itemId}`, {
             action: 'transition',
             nextStage: 'shipped',
           }, stateId);
+          applyItemPatch(updatedItem);
           shippedCount += 1;
         } catch (error) {
           errors.push(`Item ${ownerItem.sku || itemId}: ${(error as Error).message || 'failed to mark shipped'}`);
@@ -2009,7 +2034,6 @@ function DashboardPageContent() {
 
       setSelectedManageOrders({});
       setSelectedManageItems({});
-      await loadDashboard(stateId, false, true);
       if (errors.length) {
         showNotice('error', `Bulk ship partially completed (${shippedCount} updated). First issue: ${errors[0]}`, { durationMs: 8000 });
       } else {
@@ -2022,7 +2046,7 @@ function DashboardPageContent() {
     } finally {
       setSaving(false);
     }
-  }, [selectedManageOrders, selectedManageItems, showNotice, currentUser?.id, currentUser?.name, stateId, loadDashboard, manageOrderById, payload?.allOrders]);
+  }, [selectedManageOrders, selectedManageItems, showNotice, currentUser?.id, currentUser?.name, stateId, manageOrderById, payload?.allOrders, applyOrderPatch, applyItemPatch]);
 
   const codeRows = useMemo<CodeRow[]>(() => {
     if (!payload) return [];
@@ -4243,6 +4267,99 @@ function DashboardPageContent() {
                   </div>
                   <button className="ghost-btn" onClick={() => setTeamPage((prev) => Math.min(teamPageCount, prev + 1))} disabled={teamPage >= teamPageCount}>Next</button>
                 </div>
+              </section>
+            ) : null}
+
+            {viewTab === 'wages' ? (
+              <section className="panel wages-panel">
+                <div className="shopify-section-head">
+                  <h3>Wages</h3>
+                  <div className="action-row">
+                    <input
+                      className="search-input"
+                      placeholder="Search worker name, phone, email, employee id, bank id, role"
+                      value={wagesSearch}
+                      onChange={(event) => setWagesSearch(event.target.value)}
+                    />
+                    <select value={wagesDatePreset} onChange={(event) => setWagesDatePreset(event.target.value as OrderDatePreset)}>
+                      <option value="all">All dates</option>
+                      <option value="today">Today</option>
+                      <option value="yesterday">Yesterday</option>
+                      <option value="week">Last week</option>
+                      <option value="month">Last month</option>
+                      <option value="year">Last year</option>
+                      <option value="custom">Custom range</option>
+                    </select>
+                    {wagesDatePreset === 'custom' ? (
+                      <>
+                        <label className="date-field">
+                          <span>From</span>
+                          <input type="date" value={wagesFrom} onChange={(event) => setWagesFrom(event.target.value)} />
+                        </label>
+                        <label className="date-field">
+                          <span>To</span>
+                          <input type="date" value={wagesTo} onChange={(event) => setWagesTo(event.target.value)} />
+                        </label>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                {teamLoading ? <p className="empty-text">Loading workers...</p> : null}
+                <div className="shopify-table-wrap">
+                  <table className="shopify-table">
+                    <thead>
+                      <tr>
+                        <th>Worker</th>
+                        <th>Role</th>
+                        <th>Employee / Bank</th>
+                        <th>Completed</th>
+                        <th>Earnings</th>
+                        <th>Current Assignment</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {pagedWagesRows.length ? pagedWagesRows.map((worker) => (
+                        <tr key={worker.id}>
+                          <td>{worker.name || 'Unnamed worker'}</td>
+                          <td><span className="status-pill status-confirmed">{worker.role || 'worker'}</span></td>
+                          <td>{worker.employeeId || 'N/A'} / {worker.bankId || 'N/A'}</td>
+                          <td>{worker.completedInRange}</td>
+                          <td>Rs {worker.earningsInRange.toLocaleString('en-IN')}</td>
+                          <td>{worker.activeAssignment}</td>
+                        </tr>
+                      )) : <tr><td colSpan={6}><p className="empty-text">No workers match these filters.</p></td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                {wagesRows.length > 10 ? (
+                  <div className="pager-row">
+                    <button className="ghost-btn" onClick={() => setWagesPage((prev) => Math.max(1, prev - 1))} disabled={wagesPage <= 1}>Previous</button>
+                    <span>Page {Math.min(wagesPage, wagesPageCount)} / {wagesPageCount} • {wagesRows.length.toLocaleString('en-IN')} workers</span>
+                    <div className="page-jump">
+                      <input
+                        aria-label="Go to wages page"
+                        type="number"
+                        min={1}
+                        max={wagesPageCount}
+                        value={wagesPageDraft}
+                        onChange={(event) => setWagesPageDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            const target = Math.max(1, Math.min(wagesPageCount, Number(wagesPageDraft) || 1));
+                            setWagesPage(target);
+                            setWagesPageDraft(String(target));
+                          }
+                        }}
+                      />
+                      <button className="ghost-btn" onClick={() => {
+                        const target = Math.max(1, Math.min(wagesPageCount, Number(wagesPageDraft) || 1));
+                        setWagesPage(target);
+                        setWagesPageDraft(String(target));
+                      }}>Go</button>
+                    </div>
+                    <button className="ghost-btn" onClick={() => setWagesPage((prev) => Math.min(wagesPageCount, prev + 1))} disabled={wagesPage >= wagesPageCount}>Next</button>
+                  </div>
+                ) : null}
               </section>
             ) : null}
 
