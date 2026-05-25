@@ -74,12 +74,12 @@ const styles = StyleSheet.create({
     padding: 24,
   },
   title: {
-    ...Typography.h3,
+    ...Typography.xxl,
     color: Colors.brand,
     marginBottom: 10,
   },
   message: {
-    ...Typography.bodyMedium,
+    ...Typography.base,
     color: Colors.textSecondary,
     lineHeight: 22,
   },
@@ -93,6 +93,6 @@ const styles = StyleSheet.create({
   retryText: {
     color: Colors.white,
     fontWeight: '800',
-    ...Typography.bodyMedium,
+    ...Typography.base,
   },
 });

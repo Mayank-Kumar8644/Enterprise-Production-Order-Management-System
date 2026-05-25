@@ -7,6 +7,7 @@ import { Colors, Spacing, Radius, Typography } from '../../../theme';
 import { useScanStore } from '../../../store/useScanStore';
 import { apiClient } from '../../../api/client';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
+import { useAuthStore } from '../../../store/useAuthStore';
 
 export const ScannerScreen = () => {
   const [permission, requestPermission] = useCameraPermissions();
@@ -118,6 +119,119 @@ export const ScannerScreen = () => {
     const extractedTokens = extractScanTokens(raw);
     const compact = raw.replace(/\s+/g, '');
     const upper = compact.toUpperCase();
+    
+    const { user } = useAuthStore.getState();
+
+    const validateAndProcessItem = async (resolvedItem: any, resolvedBarcode: string) => {
+      if (!user) {
+        Alert.alert('Not logged in', 'Please log in to continue.');
+        navigation.replace('LoginScreen');
+        return true;
+      }
+      const role = user.role;
+      // If user is a manager/admin, bypass production validation rules
+      if (role === 'admin' || role === 'manager' || role === 'manufacturing_manager' || role === 'customer_support') {
+        markScan(resolvedBarcode, 'scanner');
+        navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
+        return true;
+      }
+
+      const stage = String(resolvedItem.currentStage || resolvedItem.workflowStatus || '').trim();
+
+      // 1. Role-stage mapping match
+      const STAGE_ROLES: Record<string, string[]> = {
+        readyForCutting: ['cutting'],
+        inCutting: ['cutting'],
+        readyForStitching: ['tailor'],
+        inStitching: ['tailor'],
+        readyForRework: ['tailor'],
+        inRework: ['tailor'],
+        rework: ['tailor'],
+        readyForHandwork: ['handwork'],
+        inHandwork: ['handwork'],
+        readyForQc: ['qc'],
+      };
+
+      const allowedRoles = STAGE_ROLES[stage] || [];
+      if (!allowedRoles.includes(role)) {
+        Alert.alert(
+          'Not eligible',
+          `You are not eligible to scan this item. It is currently in the '${stage}' stage, which does not match your role '${role}'.`,
+          [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+        );
+        return true;
+      }
+
+      // 2. Already assigned to another worker check
+      if (resolvedItem.assignedWorkerId && resolvedItem.assignedWorkerId !== user.id) {
+        Alert.alert(
+          'Not eligible',
+          'You are not eligible to scan this item as it is already assigned to another worker.',
+          [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+        );
+        return true;
+      }
+
+      // 3. Busy with another item check
+      try {
+        const assignedRes = await apiClient.get<any[]>('/items', { params: { assignedTo: user.id } });
+        const activeAssigned = (assignedRes.data || []).find((entry) => {
+          const entryStage = String(entry.currentStage || entry.workflowStatus || '').trim();
+          const isActive = ['inCutting', 'inStitching', 'inHandwork', 'inRework', 'rework', 'inPackaging'].includes(entryStage);
+          return entry.id !== resolvedItem.id && isActive;
+        });
+        if (activeAssigned) {
+          Alert.alert(
+            'Not eligible',
+            `You are not eligible to scan this. Finish your currently active assigned garment '${activeAssigned.orderNumber || activeAssigned.id}' first.`,
+            [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+          );
+          return true;
+        }
+      } catch (e) {
+        // Fall through on API error
+      }
+
+      // 4. Auto-assignment and transition stage on match
+      try {
+        if (resolvedItem.assignedWorkerId !== user.id) {
+          await apiClient.post(`/items/${resolvedItem.id}/assign`, {
+            workerId: user.id,
+            workerName: user.name,
+            actorRole: user.role,
+            scanBarcode: resolvedBarcode,
+          });
+        }
+
+        let nextStage = '';
+        if (stage === 'readyForCutting') nextStage = 'inCutting';
+        else if (stage === 'readyForStitching') nextStage = 'inStitching';
+        else if (['readyForRework', 'rework'].includes(stage)) nextStage = 'inRework';
+        else if (stage === 'readyForHandwork') nextStage = 'inHandwork';
+
+        if (nextStage) {
+          await apiClient.post(`/items/${resolvedItem.id}/transition`, {
+            nextStage,
+            actorRole: user.role,
+            scanBarcode: resolvedBarcode,
+            workerId: user.id,
+            workerName: user.name,
+          });
+        }
+      } catch (err) {
+        Alert.alert(
+          'Error starting work',
+          (err as any).response?.data?.message || 'Could not start work on this item.',
+          [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+        );
+        return true;
+      }
+
+      markScan(resolvedBarcode, 'scanner');
+      navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
+      return true;
+    };
+
     const runLookup = async () => {
       const parsedPair = extractedTokens
         .map((token) => parseOrderItemScan(token))
@@ -147,9 +261,7 @@ export const ScannerScreen = () => {
           const resolvedItem = response.data;
           const resolvedBarcode = String(resolvedItem?.barcode || candidate).trim();
           if (resolvedItem?.id) {
-            markScan(resolvedBarcode, 'scanner');
-            navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
-            return true;
+            return await validateAndProcessItem(resolvedItem, resolvedBarcode);
           }
         } catch {
           // continue to fallback checks
@@ -159,9 +271,7 @@ export const ScannerScreen = () => {
           const response = await apiClient.get('/items', { params: { barcode: candidate } });
           const firstMatch = Array.isArray(response.data) ? response.data[0] : undefined;
           if (firstMatch?.id) {
-            markScan(String(firstMatch.barcode || parsedPair?.canonicalBarcode || candidate), 'scanner');
-            navigation.replace('ItemDetailScreen', { itemId: firstMatch.id });
-            return true;
+            return await validateAndProcessItem(firstMatch, String(firstMatch.barcode || parsedPair?.canonicalBarcode || candidate).trim());
           }
         } catch {
           // continue to fallback checks

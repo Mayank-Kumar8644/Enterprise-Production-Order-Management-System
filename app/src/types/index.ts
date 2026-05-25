@@ -10,8 +10,7 @@ export type UserRole =
   | 'cutting'
   | 'tailor'
   | 'handwork'
-  | 'qc'
-  | 'packing';
+  | 'qc';
 
 export interface User {
   id: number;

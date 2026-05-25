@@ -7,7 +7,7 @@ export const seedUsers: User[] = [
   { id: 1, phone: '9876543210', email: 'rajan@indubindu.app', role: 'tailor', name: 'Rajan Kumar', employeeId: 'TLR-001' },
   { id: 2, phone: '4445556666', email: 'anwar@indubindu.app', role: 'cutting', name: 'Anwar Sheikh', employeeId: 'CUT-001' },
   { id: 3, phone: '7778889999', email: 'deepa@indubindu.app', role: 'qc', name: 'Deepa Nair', employeeId: 'QC-001' },
-  { id: 4, phone: '1231231234', email: 'suresh@indubindu.app', role: 'packing', name: 'Suresh Yadav', employeeId: 'PCK-001' },
+  { id: 4, phone: '1231231234', email: 'suresh@indubindu.app', role: 'qc', name: 'Suresh Yadav', employeeId: 'QC-002' },
   { id: 5, phone: '9990001111', email: 'fatima@indubindu.app', role: 'handwork', name: 'Fatima Shaikh', employeeId: 'HND-001' },
   { id: 6, phone: '8881112222', email: 'mohan@indubindu.app', role: 'tailor', name: 'Mohan Das', employeeId: 'TLR-002' },
   { id: 7, phone: '7772223333', email: 'ramesh@indubindu.app', role: 'cutting', name: 'Ramesh Gupta', employeeId: 'CUT-002' },

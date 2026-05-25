@@ -62,7 +62,7 @@ export const OtpInput = ({ length = 6, onOtpComplete, disabled = false }: OtpInp
         textContentType="oneTimeCode"
         autoComplete={Platform.OS === 'android' ? 'sms-otp' : 'one-time-code'}
         placeholder="Enter OTP"
-        placeholderTextColor={Colors.textTertiary || '#94a3b8'}
+        placeholderTextColor={'#94a3b8'}
         editable={!disabled}
         selectTextOnFocus
       />
@@ -151,7 +151,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   boxPlaceholder: {
-    color: Colors.textTertiary || '#94a3b8',
+    color: '#94a3b8',
     opacity: 0.3,
   },
 });

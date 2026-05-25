@@ -17,7 +17,7 @@ import { prefetchItemMedia } from '../../../utils/imageCache';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 
-const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>> = {
+const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc'>> = {
   readyForCutting: ['cutting'],
   inCutting: ['cutting'],
   readyForStitching: ['tailor'],
@@ -28,9 +28,9 @@ const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'ha
   readyForHandwork: ['handwork'],
   inHandwork: ['handwork'],
   readyForQc: ['qc'],
-  readyForPackaging: ['packing'],
-  inPackaging: ['packing'],
-  readyForShipping: ['packing'],
+  readyForPackaging: [],
+  inPackaging: [],
+  readyForShipping: [],
 };
 
 type ActionButton = {
@@ -86,12 +86,6 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
   qc: {
     readyForQc: [
       { label: 'Start QC', kind: 'qcStart' },
-    ],
-  },
-  packing: {
-    readyForPackaging: [
-      { label: 'Mark Packed', kind: 'transition', nextStage: 'readyForShipping', requiresConfirm: true },
-      { label: 'Unassign', kind: 'unassign' },
     ],
   },
 };
@@ -197,7 +191,7 @@ export const ItemDetailScreen = () => {
   const pinchStartZoomRef = useRef(1);
   const panStartPointRef = useRef<{ x: number; y: number } | null>(null);
   const panStartOffsetRef = useRef({ x: 0, y: 0 });
-  const [workerFilter, setWorkerFilter] = useState<'all' | 'admin' | 'manager' | 'cutting' | 'tailor' | 'handwork' | 'qc' | 'packing'>('all');
+  const [workerFilter, setWorkerFilter] = useState<'all' | 'admin' | 'manager' | 'cutting' | 'tailor' | 'handwork' | 'qc'>('all');
 
   const fetchData = useCallback(async () => {
     if (!itemId) {
@@ -275,7 +269,7 @@ export const ItemDetailScreen = () => {
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
   const busyWithAnotherItem = !!activeAssignedItem && activeAssignedItem.id !== item?.id;
-  const canAct = !!item && hasValidScanFor(item.barcode) && !assignedToAnother && !busyWithAnotherItem;
+  const canAct = !!item && !assignedToAnother && !busyWithAnotherItem;
   const itemStage = resolveEffectiveStage(item);
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
@@ -363,7 +357,7 @@ export const ItemDetailScreen = () => {
       return;
     }
     if (!item || !(orderConfirmed || qcReady) || !canAct) {
-      Alert.alert('Scan required', 'Scan the item QR before starting work.');
+      Alert.alert('Action locked', 'This action is currently locked or unavailable.');
       return;
     }
 
@@ -395,7 +389,7 @@ export const ItemDetailScreen = () => {
 
   const handleQc = async (approved: boolean) => {
     if (!item || !(orderConfirmed || qcReady) || !canAct) {
-      Alert.alert('Scan required', 'Scan the item QR before QC.');
+      Alert.alert('Action locked', 'QC actions are currently locked or unavailable.');
       return;
     }
     const trimmedReason = qcReason.trim();
@@ -441,7 +435,7 @@ export const ItemDetailScreen = () => {
 
   const handleInventoryUse = async (useInventory: boolean) => {
     if (!item || !(orderConfirmed || qcReady) || !canAct) {
-      Alert.alert('Scan required', 'Scan the item QR before making an inventory decision.');
+      Alert.alert('Action locked', 'Inventory decisions are currently locked or unavailable.');
       return;
     }
 
@@ -531,12 +525,10 @@ export const ItemDetailScreen = () => {
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       <View style={s.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}><Text style={s.backText}>←  Back</Text></TouchableOpacity>
-        <View style={s.headerRight}>
-          <View style={[s.scanChip, canAct ? s.scanChipOn : s.scanChipOff]}>
-            <Text style={[s.scanChipText, canAct ? s.scanChipTextOn : s.scanChipTextOff]}>{scanModeLabel}</Text>
-          </View>
-        </View>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}>
+          <Text style={s.backText}>←  Back</Text>
+        </TouchableOpacity>
+        <View style={s.headerRight} />
       </View>
 
       <ScrollView
@@ -571,17 +563,12 @@ export const ItemDetailScreen = () => {
 
           <View style={s.divider} />
 
-          {!canAct && orderConfirmed && (
+          {busyWithAnotherItem && orderConfirmed && (
             <View style={s.scanWarning}>
-              <Text style={s.scanWarningTitle}>{busyWithAnotherItem ? 'Finish assigned item first' : 'Scan required before work'}</Text>
+              <Text style={s.scanWarningTitle}>Finish assigned item first</Text>
               <Text style={s.scanWarningText}>
-                {busyWithAnotherItem
-                  ? `Actions are locked because ${activeAssignedItem?.orderNumber || 'another item'} is already assigned to you.`
-                  : 'Actions like cutting, stitching, handwork, QC, packing and assignment stay locked until this item is scanned.'}
+                Actions are locked because {activeAssignedItem?.orderNumber || 'another item'} is already assigned to you.
               </Text>
-              <TouchableOpacity style={s.scanAgainBtn} onPress={() => navigation.navigate('ScannerScreen')}>
-                <Text style={s.scanAgainText}>Open Scanner</Text>
-              </TouchableOpacity>
             </View>
           )}
 
@@ -591,13 +578,7 @@ export const ItemDetailScreen = () => {
             {assignedToAnother && <Text style={s.assignmentBannerLock}>Another worker owns this item</Text>}
           </View>
 
-          <View style={s.contactCard}>
-            <Text style={s.contactLabel}>Customer Phone</Text>
-            <Text style={s.contactNumber}>{formatPhoneDisplay(customerPhone) || 'Not available'}</Text>
-            <TouchableOpacity style={[s.callBtn, !customerDialNumber && s.callBtnDisabled]} onPress={() => { void callCustomer(); }} disabled={!customerDialNumber}>
-              <Text style={s.callBtnText}>Call Customer</Text>
-            </TouchableOpacity>
-          </View>
+
 
           <View style={s.noteGrid}>
             <View style={s.noteCard}>
@@ -673,7 +654,7 @@ export const ItemDetailScreen = () => {
               {item.assignedWorkerId && <Text style={s.assignmentBadge}>Locked</Text>}
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.roleStrip}>
-              {(['all', 'cutting', 'tailor', 'handwork', 'qc', 'packing'] as const).map(role => (
+              {(['all', 'cutting', 'tailor', 'handwork', 'qc'] as const).map(role => (
                 <TouchableOpacity key={role} style={[s.roleChip, workerFilter === role && s.roleChipActive]} onPress={() => setWorkerFilter(role)}>
                   <Text style={[s.roleChipText, workerFilter === role && s.roleChipTextActive]}>{role === 'all' ? 'All' : ROLE_LABELS[role] || role}</Text>
                 </TouchableOpacity>

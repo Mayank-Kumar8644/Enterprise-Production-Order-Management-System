@@ -20,7 +20,7 @@ const getNativeGoogleAuth = () => NativeModules.InduGoogleAuth as undefined | {
   signOut: () => Promise<boolean>;
 };
 const googleSignInEnabled = Boolean(googleWebClientId);
-const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
+const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc']);
 const isTransientSignInDataError = (message: string) => /timeout|network|network request failed|failed to fetch|connect/i.test(message);
 const readableSignInError = (error: any, fallback: string) => {
   const status = error?.response?.status ? ` (${error.response.status})` : '';

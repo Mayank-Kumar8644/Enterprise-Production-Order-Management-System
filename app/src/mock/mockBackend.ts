@@ -81,7 +81,6 @@ const DAILY_EARNING_RATE: Record<string, number> = {
   tailor: 180,
   handwork: 160,
   qc: 110,
-  packing: 90,
 };
 const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   admin: [],
@@ -92,7 +91,6 @@ const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   tailor: ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc: ['readyForQc'],
-  packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
 };
 
 const INVENTORY_DECISION_REQUIRED_STAGES = new Set(['confirmed', 'readyForCutting', 'inCutting']);
@@ -627,7 +625,7 @@ const inferOrderStatusFromStages = (stages: string[], fallback: Order['status'] 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
 
-const APP_ALLOWED_ROLES = new Set<User['role']>(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
+const APP_ALLOWED_ROLES = new Set<User['role']>(['cutting', 'tailor', 'handwork', 'qc']);
 
 const ensureAppRoleAllowed = (config: AxiosRequestConfig, user: User) => {
   if (!APP_ALLOWED_ROLES.has(user.role)) {
@@ -1743,9 +1741,9 @@ const getAssignableRoles = (item: ManufacturingItem) => {
     readyForHandwork: ['handwork'],
     inHandwork: ['handwork'],
     readyForQc: ['qc'],
-    readyForPackaging: ['packing'],
-    inPackaging: ['packing'],
-    readyForShipping: ['packing'],
+    readyForPackaging: [],
+    inPackaging: [],
+    readyForShipping: [],
     rework: ['tailor'],
   };
   return map[item.currentStage] || [];
@@ -1762,9 +1760,9 @@ const getAssignableRolesForStage = (stage: string): Array<User['role']> => {
     readyForHandwork: ['handwork'],
     inHandwork: ['handwork'],
     readyForQc: ['qc'],
-    readyForPackaging: ['packing'],
-    inPackaging: ['packing'],
-    readyForShipping: ['packing'],
+    readyForPackaging: [],
+    inPackaging: [],
+    readyForShipping: [],
     rework: ['tailor'],
   };
   return map[stage] || [];
@@ -1898,7 +1896,7 @@ const buildStats = (db: MockDatabase): FactoryStats => {
     qcRejectionRate: qcDecisions.length ? Math.round((qcDecisions.filter(item => !item.qcDecision?.approved).length / qcDecisions.length) * 100) : 0,
     tailorProductivity: productivityFor('tailor'),
     handworkProductivity: productivityFor('handwork'),
-    packingProductivity: productivityFor('packing'),
+    packingProductivity: 0,
     inventoryUsage: db.inventory.length ? Math.round((db.inventory.filter(item => item.quantity > 0).length / db.inventory.length) * 100) : 0,
     fabricLowStockCount: getFabricLowStockCount(db),
     completedOrders: db.orders.filter(order => ['shipped', 'delivered'].includes(order.status)).length,

@@ -398,8 +398,8 @@ const renderCodeDataUrl = async (
   return canvas.toDataURL('image/png');
 };
 
-const MANAGER_TEAM_ROLES = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc', 'packing'];
-const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc', 'packing'];
+const MANAGER_TEAM_ROLES = ['manager', 'manufacturing_manager', 'customer_support', 'cutting', 'tailor', 'handwork', 'qc'];
+const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc'];
 const TEAM_PAGE_SIZE = 6;
 const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 50;
@@ -4158,6 +4158,7 @@ export default function DashboardPage() {
                         <div key={`${item.id}-${entry.stage}-${index}`} className="item-history-row">
                           <span className="item-history-stage">{entry.stage}</span>
                           <span className="item-history-time">{formatTimelineEntry(entry)}</span>
+                          <span className="item-history-separator" style={{ margin: '0 6px', color: '#9ca3af' }}> - </span>
                           <span className="item-history-actor">{entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System')}</span>
                         </div>
                       ))}

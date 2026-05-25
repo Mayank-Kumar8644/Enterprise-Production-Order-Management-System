@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { User } from '../types';
 
-const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc', 'packing']);
+const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc']);
 
 interface AuthState {
   user: User | null;

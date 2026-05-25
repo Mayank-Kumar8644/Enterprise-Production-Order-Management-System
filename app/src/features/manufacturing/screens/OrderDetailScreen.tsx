@@ -324,26 +324,10 @@ const formatOrderDate = (value?: string) => {
               </Text>
             </View>
           </View>
-          <View style={s.infoBlock}>
-            <Text style={s.label}>Shipping Address</Text>
-            <Text style={s.value}>{order.address}, {order.pincode}</Text>
-          </View>
           <View style={s.callCard}>
-            <Text style={s.callLabel}>Customer Phone</Text>
-            <Text style={s.callNumber}>{formatPhoneDisplay(order.phone || '') || 'Not available'}</Text>
-            <View style={s.customerActions}>
-              <TouchableOpacity style={s.callBtn} onPress={callCustomer} disabled={!toDialNumber(order.phone || '')}>
-                <Ionicons name="call" size={18} color={Colors.white} style={{ marginRight: 6 }} />
-                <Text style={s.callBtnText}>Call Customer</Text>
-              </TouchableOpacity>
-              <TouchableOpacity 
-                style={s.historyBtn} 
-                onPress={() => navigation.navigate('CustomerHistoryScreen', { customerKey: order.customer })}
-              >
-                <Ionicons name="time" size={18} color={Colors.brand} style={{ marginRight: 6 }} />
-                <Text style={s.historyBtnText}>View History</Text>
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity style={s.callBtn} onPress={() => navigation.navigate('CustomerHistoryScreen', { customerKey: order.customer })}>
+              <Text style={s.callBtnText}>View Customer History</Text>
+            </TouchableOpacity>
           </View>
         </View>
 
@@ -460,8 +444,7 @@ const formatOrderDate = (value?: string) => {
             <TextInput style={s.modalInput} value={editForm.size} onChangeText={(text) => setEditForm(current => ({ ...current, size: text }))} />
             <Text style={s.modalLabel}>Item Name</Text>
             <TextInput style={s.modalInput} value={editForm.productName} onChangeText={(text) => setEditForm(current => ({ ...current, productName: text }))} />
-            <Text style={s.modalLabel}>Customer Phone</Text>
-            <TextInput style={s.modalInput} value={editForm.customerPhone} onChangeText={(text) => setEditForm(current => ({ ...current, customerPhone: text }))} keyboardType="phone-pad" />
+
             <Text style={s.modalLabel}>Shared Instructions</Text>
             <TextInput
               style={[s.modalInput, s.modalTextArea]}

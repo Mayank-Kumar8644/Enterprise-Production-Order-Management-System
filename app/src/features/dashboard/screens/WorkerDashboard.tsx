@@ -21,7 +21,6 @@ const ROLE_STAGES: Record<string, string[]> = {
   tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc:       ['readyForQc'],
-  packing:  ['readyForPackaging'],
 };
 
 const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage || item.workflowStatus || '').trim();
@@ -193,15 +192,13 @@ export const WorkerDashboard = () => {
 
   const emptyTitle = useMemo(() => {
     if (search) return 'No matches';
-    if (!scannedBarcode) return 'No active assignment';
-    return 'Not assigned to you';
-  }, [search, scannedBarcode]);
+    return 'No active assignment';
+  }, [search]);
 
   const emptyText = useMemo(() => {
     if (search) return 'No items match your search.';
-    if (!scannedBarcode) return 'No item is currently assigned to you.';
-    return 'The scanned item is not currently assigned to you, or is not in a stage for your role.';
-  }, [search, scannedBarcode]);
+    return 'You do not have any items assigned to your queue at the moment. Scan a QR code to assign and start work.';
+  }, [search]);
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
     const isAssigned = item.assignedWorkerId === user?.id;

@@ -741,6 +741,7 @@ export default function OrderDetailsPage() {
                             <li key={`${item.id}-history-${entry.stage}-${index}`}>
                               <strong>{entry.stageLabel}</strong>
                               <span>{entry.timeLabel}</span>
+                              <span style={{ margin: '0 6px', color: '#9ca3af' }}> - </span>
                               <span>{entry.actorLabel}</span>
                             </li>
                           ))}

@@ -10,9 +10,8 @@ import {
   RefreshControl,
 } from 'react-native';
 import { useRoute, useNavigation } from '@react-navigation/native';
-import { Ionicons } from '@expo/vector-icons';
 import { apiClient } from '../../../api/client';
-import { Colors, Shadows, Spacing, Typography } from '../../../theme';
+import { Colors, Spacing, Typography } from '../../../theme';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 type CustomerHistoryOrder = {
@@ -118,15 +117,15 @@ export const CustomerHistoryScreen = () => {
 
       <View style={styles.orderDetails}>
         <View style={styles.detailRow}>
-          <Ionicons name="cube-outline" size={14} color={Colors.textSecondary} />
+          <Text style={{ fontSize: 14 }}>📦 </Text>
           <Text style={styles.detailText}>{item.totalItems} Items</Text>
         </View>
         <View style={styles.detailRow}>
-          <Ionicons name="calendar-outline" size={14} color={Colors.textSecondary} />
+          <Text style={{ fontSize: 14 }}>📅 </Text>
           <Text style={styles.detailText}>{formatDate(item.createdAt)}</Text>
         </View>
         <View style={styles.detailRow}>
-          <Ionicons name="cash-outline" size={14} color={Colors.textSecondary} />
+          <Text style={{ fontSize: 14 }}>💰 </Text>
           <Text style={styles.detailText}>{formatCurrency(item.orderValue)}</Text>
         </View>
       </View>
@@ -143,7 +142,7 @@ export const CustomerHistoryScreen = () => {
     <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
-          <Ionicons name="chevron-back" size={24} color={Colors.textPrimary} />
+          <Text style={{ fontSize: 20, color: Colors.brand, fontWeight: 'bold' }}>◀</Text>
         </TouchableOpacity>
         <View>
           <Text style={styles.headerTitle}>Customer History</Text>
@@ -220,7 +219,7 @@ const styles = StyleSheet.create({
   loadingText: {
     marginTop: 12,
     color: Colors.textSecondary,
-    ...Typography.bodyMedium,
+    ...Typography.base,
   },
   header: {
     flexDirection: 'row',
@@ -235,11 +234,11 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   headerTitle: {
-    ...Typography.h3,
+    ...Typography.xl,
     color: Colors.textPrimary,
   },
   headerSubtitle: {
-    ...Typography.bodySmall,
+    ...Typography.sm,
     color: Colors.textSecondary,
   },
   listContent: {
@@ -258,15 +257,14 @@ const styles = StyleSheet.create({
     padding: Spacing.md,
     borderRadius: 12,
     marginBottom: Spacing.md,
-    ...Shadows.sm,
     alignItems: 'center',
   },
   statValue: {
-    ...Typography.h3,
+    ...Typography.xl,
     color: Colors.brand,
   },
   statLabel: {
-    ...Typography.caption,
+    ...Typography.xs,
     color: Colors.textSecondary,
     marginTop: 4,
   },
@@ -274,7 +272,7 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.lg,
   },
   sectionTitle: {
-    ...Typography.h4,
+    ...Typography.lg,
     color: Colors.textPrimary,
     marginBottom: Spacing.sm,
   },
@@ -292,7 +290,7 @@ const styles = StyleSheet.create({
     borderColor: Colors.border,
   },
   productTagText: {
-    ...Typography.caption,
+    ...Typography.xs,
     color: Colors.textPrimary,
   },
   orderCard: {
@@ -300,7 +298,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     padding: Spacing.md,
     marginBottom: Spacing.md,
-    ...Shadows.sm,
     borderWidth: 1,
     borderColor: Colors.border,
   },
@@ -311,7 +308,7 @@ const styles = StyleSheet.create({
     marginBottom: Spacing.sm,
   },
   orderNumber: {
-    ...Typography.h4,
+    ...Typography.lg,
     color: Colors.textPrimary,
   },
   statusPill: {
@@ -335,7 +332,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   detailText: {
-    ...Typography.caption,
+    ...Typography.xs,
     color: Colors.textSecondary,
   },
   productNamesContainer: {
@@ -344,12 +341,12 @@ const styles = StyleSheet.create({
     paddingTop: Spacing.sm,
   },
   productNames: {
-    ...Typography.caption,
+    ...Typography.xs,
     color: Colors.textSecondary,
     fontStyle: 'italic',
   },
   emptyText: {
-    ...Typography.bodyMedium,
+    ...Typography.base,
     color: Colors.textSecondary,
     textAlign: 'center',
     marginTop: 20,
