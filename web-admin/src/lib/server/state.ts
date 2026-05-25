@@ -2039,7 +2039,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   try {
     const { data: dbUsers, error: dbUsersError } = await supabaseClient
       .from('indubindu_team_users')
-      .select('id, name, role, phone, email, employee_id, is_active')
+      .select('id, name, role, phone, email, employee_id, bank_id, is_active')
       .order('name', { ascending: true });
 
     if (dbUsers && dbUsers.length > 0 && !dbUsersError) {
@@ -2050,6 +2050,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         phone: String(user.phone || '').trim() || undefined,
         email: String(user.email || '').trim().toLowerCase() || undefined,
         employeeId: String(user.employee_id || '').trim() || undefined,
+        bankId: String(user.bank_id || '').trim() || undefined,
         isActive: user.is_active !== false,
       }));
     }

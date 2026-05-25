@@ -2229,7 +2229,7 @@ export async function listTeamUsersFromDb() {
   if (!supabase) return null;
   const { data, error } = await supabase
     .from('indubindu_team_users')
-    .select('id, name, role, phone, email, employee_id, is_active')
+    .select('id, name, role, phone, email, employee_id, bank_id, is_active')
     .order('name', { ascending: true });
   if (error) {
     if (okTableMissing(error)) return null;
@@ -2242,6 +2242,7 @@ export async function listTeamUsersFromDb() {
     phone: normalizeText(user.phone) || undefined,
     email: normalizeEmail(user.email) || undefined,
     employeeId: normalizeText(user.employee_id) || undefined,
+    bankId: normalizeText(user.bank_id) || undefined,
     isActive: user.is_active !== false,
   }));
 }
@@ -2255,6 +2256,7 @@ export async function upsertTeamUserToDb(user: User) {
     phone: normalizeText(user.phone) || null,
     email: normalizeEmail(user.email) || null,
     employee_id: normalizeText(user.employeeId) || null,
+    bank_id: normalizeText(user.bankId) || null,
     is_active: user.isActive !== false,
     updated_at: new Date().toISOString(),
   }, { onConflict: 'id' });

@@ -71,6 +71,7 @@ export type User = {
   phone?: string;
   email?: string;
   employeeId?: string;
+  bankId?: string;
   isActive?: boolean;
 };
 

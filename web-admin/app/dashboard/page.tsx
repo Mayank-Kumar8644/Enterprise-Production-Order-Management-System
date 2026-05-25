@@ -206,7 +206,7 @@ type ViewTab =
 
 type OrdersTab = 'all' | 'cod' | 'prepaid';
 
-type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc' | 'ready';
+type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -216,6 +216,7 @@ type UserFormState = {
   email: string;
   role: string;
   employeeId: string;
+  bankId: string;
   isActive: boolean;
 };
 
@@ -404,6 +405,7 @@ const TEAM_PAGE_SIZE = 6;
 const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 50;
 const READY_INVENTORY_PAGE_SIZE = 12;
+const SHIPMENT_PAGE_SIZE = 50;
 const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
@@ -521,6 +523,47 @@ const getQcStatusClassName = (item: ItemRow) => {
   return 'status-pending';
 };
 
+const getShipmentSummary = (order: OrderRow) => {
+  const items = Array.isArray(order.items) ? order.items : [];
+  const terminalOrder = TERMINAL_ORDER_STATUSES.has(String(order.status || '').trim());
+  const readyItems = items.filter((item) => String(item.currentStage || item.workflowStatus || '').trim() === 'readyForShipping');
+  const terminalItems = items.filter((item) => TERMINAL_ITEM_STAGES.has(String(item.currentStage || item.workflowStatus || '').trim()));
+  const activeItems = items.filter((item) => !TERMINAL_ITEM_STAGES.has(String(item.currentStage || item.workflowStatus || '').trim()));
+  const totalCount = terminalOrder ? items.length : Math.max(items.length, activeItems.length);
+  const readyCount = readyItems.length;
+
+  const shipmentStatus = terminalOrder
+    ? String(order.status || 'shipped')
+    : readyCount > 0 && readyCount < totalCount
+      ? 'partiallyReady'
+      : readyCount > 0 && totalCount > 0
+        ? 'readyForShipping'
+        : terminalItems.length > 0
+          ? 'shipped'
+          : 'pending';
+
+  const itemsReadyLabel = shipmentStatus === 'readyForShipping'
+    ? `${totalCount}/${totalCount || readyCount || 0}`
+    : `${readyCount}/${totalCount || 0}`;
+
+  const readyItemSummary = shipmentStatus === 'partiallyReady'
+    ? `${readyCount} item${readyCount === 1 ? '' : 's'} ready`
+    : shipmentStatus === 'readyForShipping'
+      ? `${totalCount} item${totalCount === 1 ? '' : 's'} ready`
+      : shipmentStatus === 'shipped'
+        ? `${items.length} item${items.length === 1 ? '' : 's'} shipped`
+        : `${readyCount} item${readyCount === 1 ? '' : 's'} ready`;
+
+  return {
+    shipmentStatus,
+    itemsReadyLabel,
+    readyItemSummary,
+    readyCount,
+    totalCount,
+    hasSelectableRows: shipmentStatus === 'readyForShipping',
+  };
+};
+
 const formatStageLabel = (value?: string) => {
   const token = String(value || '').trim();
   if (!token) return 'Unknown';
@@ -601,6 +644,7 @@ export default function DashboardPage() {
     email: '',
     role: 'tailor',
     employeeId: '',
+    bankId: '',
     isActive: true,
   });
   const [fabricRules, setFabricRules] = useState<ProductFabricRule[]>([]);
@@ -622,7 +666,7 @@ export default function DashboardPage() {
   const [codePage, setCodePage] = useState(1);
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [manageSearch, setManageSearch] = useState('');
-  const [manageStatusFilter, setManageStatusFilter] = useState<'all' | 'readyForShipping' | 'shipped' | 'cancelled'>('all');
+  const [manageStatusFilter, setManageStatusFilter] = useState<'all' | 'partiallyReady' | 'readyForShipping' | 'shipped'>('all');
   const [manageFrom, setManageFrom] = useState('');
   const [manageTo, setManageTo] = useState('');
   const [selectedManageOrders, setSelectedManageOrders] = useState<Record<string, boolean>>({});
@@ -711,6 +755,7 @@ export default function DashboardPage() {
       phone: teamMatch?.phone || ('phone' in worker ? String(worker.phone || '') : ''),
       email: teamMatch?.email || ('email' in worker ? String(worker.email || '') : ''),
       employeeId: teamMatch?.employeeId || ('employeeId' in worker ? String(worker.employeeId || '') : ''),
+      bankId: teamMatch?.bankId || ('bankId' in worker ? String((worker as any).bankId || '') : ''),
       isActive: teamMatch?.isActive,
       activeItems: Number(worker.activeItems || teamMatch?.activeItems || 0),
       completedToday: Number(worker.completedToday || teamMatch?.completedToday || 0),
@@ -728,6 +773,7 @@ export default function DashboardPage() {
     setEditingProfileEmail(profile.email || '');
     setEditingProfileRole(profile.role || 'tailor');
     setEditingProfileEmpId(profile.employeeId || '');
+    setWorkerProfile((prev) => prev ? { ...prev, bankId: String(profile.bankId || '').trim() } : prev);
   }, [teamUsers]);
 
   const saveProfileDetails = useCallback(async () => {
@@ -759,6 +805,7 @@ export default function DashboardPage() {
         email: hasValidEmail ? cleanEmail : '',
         role: editingProfileRole,
         employeeId: editingProfileEmpId,
+        bankId: workerProfile.bankId || '',
       };
 
       const nextUsers = await apiPatch<TeamUser[]>(`/api/users/${workerProfile.id}`, payload, stateId);
@@ -1418,36 +1465,6 @@ export default function DashboardPage() {
     }
   };
 
-  const advancePacking = async (item: ItemRow) => {
-    if (!ensureWritableState()) return;
-
-    let nextStage = 'readyForPackaging';
-    if (item.currentStage === 'readyForPackaging') nextStage = 'inPackaging';
-    else if (item.currentStage === 'inPackaging') nextStage = 'readyForShipping';
-    else if (item.currentStage === 'readyForShipping') nextStage = 'shipped';
-    else if (item.currentStage === 'shipped') nextStage = 'delivered';
-
-    setSaving(true);
-    setError(null);
-    try {
-      const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
-        action: 'transition',
-        nextStage,
-      }, stateId);
-    applyItemPatch(updatedItem);
-    void loadDashboard(stateId, false, true);
-    if (activeOrder) setActiveOrderId(activeOrder.id);
-      setFocusedItemId(item.id);
-      showNotice('success', 'Item stage advanced.');
-    } catch (err) {
-      const message = (err as Error).message || 'Packing transition failed';
-      setError(message);
-      showNotice('error', message, { durationMs: 5000 });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const runOrderAction = async (orderId: string, action: 'confirm' | 'ship' | 'deliver' | 'cancel' | 'restore') => {
     if (!ensureWritableState()) return;
 
@@ -1648,15 +1665,21 @@ export default function DashboardPage() {
     const to = manageTo ? Date.parse(`${manageTo}T23:59:59`) : Number.POSITIVE_INFINITY;
 
     return payload.allOrders
-      .filter((order) => {
-        if (manageStatusFilter === 'all') return true;
+      .map((order) => ({ order, summary: getShipmentSummary(order) }))
+      .filter(({ order, summary }) => {
+        if (manageStatusFilter === 'all') {
+          return ['partiallyReady', 'readyForShipping', 'shipped'].includes(summary.shipmentStatus);
+        }
+        if (manageStatusFilter === 'partiallyReady') return summary.shipmentStatus === 'partiallyReady';
+        if (manageStatusFilter === 'readyForShipping') return summary.shipmentStatus === 'readyForShipping';
+        if (manageStatusFilter === 'shipped') return summary.shipmentStatus === 'shipped';
         return order.status === manageStatusFilter;
       })
-      .filter((order) => {
+      .filter(({ order }) => {
         const dueStamp = Date.parse(String(order.dueDate || '')) || 0;
         return dueStamp >= from && dueStamp <= to;
       })
-      .filter((order) => {
+      .filter(({ order, summary }) => {
         if (!token) return true;
         const row = [
           order.orderNumber,
@@ -1664,16 +1687,21 @@ export default function DashboardPage() {
           order.phone,
           order.customerEmail,
           order.status,
+          summary.shipmentStatus,
+          summary.readyItemSummary,
           ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
         ].join(' ').toLowerCase();
         return row.includes(token);
       })
-      .sort((a, b) => {
+      .sort((left, right) => {
+        const a = left.order;
+        const b = right.order;
         const dueDiff = (Date.parse(a.dueDate || '') || 0) - (Date.parse(b.dueDate || '') || 0);
         if (dueDiff !== 0) return dueDiff;
         if (a.paymentType !== b.paymentType) return a.paymentType === 'prepaid' ? -1 : 1;
         return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
-      });
+      })
+      .map(({ order }) => order);
   }, [payload, manageSearch, manageStatusFilter, manageFrom, manageTo]);
 
   const manageOrderById = useMemo(() => {
@@ -1689,19 +1717,6 @@ export default function DashboardPage() {
         next[item.id] = checked;
       });
       return next;
-    });
-  }, []);
-
-  const handleToggleManageItem = useCallback((order: OrderRow, item: ItemRow, checked: boolean) => {
-    setSelectedManageItems((prevItems) => {
-      const nextItems = { ...prevItems, [item.id]: checked };
-      setSelectedManageOrders((prevOrders) => {
-        const activeItems = order.items.filter((entry) => !TERMINAL_ITEM_STAGES.has(String(entry.currentStage || '')));
-        if (!activeItems.length) return { ...prevOrders, [order.id]: false };
-        const everySelected = activeItems.every((entry) => !!nextItems[entry.id]);
-        return { ...prevOrders, [order.id]: everySelected };
-      });
-      return nextItems;
     });
   }, []);
 
@@ -1778,39 +1793,6 @@ export default function DashboardPage() {
       setSaving(false);
     }
   }, [selectedManageOrders, selectedManageItems, showNotice, currentUser?.id, currentUser?.name, stateId, loadDashboard, manageOrderById, payload?.allOrders]);
-
-  const exportFilteredOrdersExcel = useCallback(async () => {
-    if (!manageOrders.length) {
-      showNotice('info', 'No filtered orders available for export.');
-      return;
-    }
-
-    const XLSX = await import('xlsx');
-    const rows = manageOrders.flatMap((order) =>
-      order.items.map((item) => ({
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        customer: order.customer,
-        paymentType: order.paymentType,
-        orderStatus: order.status,
-        dueDate: order.dueDate,
-        cancelReason: order.cancelReason || '',
-        itemId: item.id,
-        productName: item.productName,
-        sku: item.sku,
-        size: item.size,
-        quantity: item.quantity,
-        stage: item.currentStage,
-        assignedWorker: item.assignedWorkerName || '',
-        barcode: item.barcode,
-      }))
-    );
-
-    const sheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, sheet, 'Orders');
-    XLSX.writeFile(workbook, `indubindu-filtered-orders-${new Date().toISOString().slice(0, 10)}.xlsx`);
-  }, [manageOrders, showNotice]);
 
   const codeRows = useMemo<CodeRow[]>(() => {
     if (!payload) return [];
@@ -2266,6 +2248,7 @@ export default function DashboardPage() {
         member.phone,
         member.email,
         member.employeeId,
+        member.bankId,
       ].join(' ').toLowerCase();
       return haystack.includes(token);
     });
@@ -2293,6 +2276,7 @@ export default function DashboardPage() {
       email: '',
       role: 'tailor',
       employeeId: '',
+      bankId: '',
       isActive: true,
     });
   }, []);
@@ -2325,6 +2309,7 @@ export default function DashboardPage() {
       email: user.email || '',
       role: user.role || 'tailor',
       employeeId: user.employeeId || '',
+      bankId: String((user as any).bankId || ''),
       isActive: user.isActive !== false,
     });
     setShowUserModal(true);
@@ -2372,6 +2357,7 @@ export default function DashboardPage() {
         phone: hasValidPhone ? cleanPhone : '',
         email: hasValidEmail ? cleanEmail : '',
         role: userForm.role,
+        bankId: String(userForm.bankId || '').trim(),
         isActive: userForm.isActive,
       };
 
@@ -3291,6 +3277,7 @@ export default function DashboardPage() {
             <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+            <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
             {canManageTeamUsers ? (
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
@@ -3347,6 +3334,7 @@ export default function DashboardPage() {
             <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
+            <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
             {canManageTeamUsers ? (
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
@@ -3541,7 +3529,6 @@ export default function DashboardPage() {
                     <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
                     <button className={manufacturingTab === 'handwork' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('handwork')}>Handwork</button>
                     <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>
-                    <button className={manufacturingTab === 'ready' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('ready')}>Ready Products</button>
                   </div>
                 </div>
 
@@ -3597,7 +3584,7 @@ export default function DashboardPage() {
                         {manufacturingTab === 'tailor' ? <th>Cutter</th> : null}
                         {manufacturingTab === 'all' || manufacturingTab === 'master-cutter' || manufacturingTab === 'tailor' ? <th>Assigned To</th> : null}
                         {manufacturingTab === 'qc' ? <th>Status</th> : null}
-                        {['qr', 'pending', 'ready'].includes(manufacturingTab) ? <th>Action</th> : null}
+                        {['qr', 'pending'].includes(manufacturingTab) ? <th>Action</th> : null}
                       </tr>
                     </thead>
                     <tbody>
@@ -3662,7 +3649,7 @@ export default function DashboardPage() {
                             {manufacturingTab === 'qc' ? (
                               <td><span className={`status-pill ${getQcStatusClassName(entry)}`}>{getQcStatusLabel(entry)}</span></td>
                             ) : null}
-                            {['qr', 'pending', 'ready'].includes(manufacturingTab) ? (
+                            {['qr', 'pending'].includes(manufacturingTab) ? (
                               <td>
                               {manufacturingTab === 'qr' ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -3671,9 +3658,6 @@ export default function DashboardPage() {
                                     <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={saving}>Send for QC</button>
                                   ) : null}
                                 </div>
-                              ) : null}
-                              {manufacturingTab === 'ready' ? (
-                                <button className="ghost-btn" onClick={() => void advancePacking(entry)} disabled={saving}>Advance</button>
                               ) : null}
                               {manufacturingTab === 'pending' ? (
                                 <span className="field-hint">Select rows to export QR.</span>
@@ -3825,7 +3809,7 @@ export default function DashboardPage() {
                         <span className="status-pill status-confirmed team-role-pill">{member.role}</span>
                       </div>
                       <p>{member.phone || 'No phone'} • {member.email || 'No email'}</p>
-                      <p>Employee ID: {member.employeeId || 'N/A'}</p>
+                      <p>Employee ID: {member.employeeId || 'N/A'} • Bank ID: {member.bankId || 'N/A'}</p>
                       <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
                       <p>
                         Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
@@ -3915,6 +3899,14 @@ export default function DashboardPage() {
                   <input 
                     value={editingProfileEmpId} 
                     onChange={(e) => setEditingProfileEmpId(e.target.value)} 
+                    style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
+                  />
+                </label>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontWeight: 'bold', fontSize: '13px', gridColumn: 'span 2' }}>
+                  Bank ID
+                  <input
+                    value={workerProfile.bankId || ''}
+                    onChange={(e) => setWorkerProfile((prev) => prev ? { ...prev, bankId: e.target.value } : prev)}
                     style={{ padding: '8px', borderRadius: '4px', border: '1px solid #ccc', fontSize: '14px' }}
                   />
                 </label>
@@ -4396,64 +4388,87 @@ export default function DashboardPage() {
       {viewTab === 'manage' ? (
         <section className="panel manage-panel">
           <div className="team-header">
-            <h3>Manage Orders</h3>
+            <h3>Shipment</h3>
             <div className="action-row">
-              <button className="ghost-btn" onClick={() => void exportFilteredOrdersExcel()} disabled={saving}>Export Filtered Excel</button>
               <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving}>Bulk Mark Shipped</button>
             </div>
           </div>
-          <div className="control-row two-col">
+          <div className="control-row">
             <input
               className="search-input"
               placeholder="Search order/customer/SKU/barcode"
               value={manageSearch}
               onChange={(event) => setManageSearch(event.target.value)}
             />
-            <select value={manageStatusFilter} onChange={(event) => setManageStatusFilter(event.target.value as 'all' | 'readyForShipping' | 'shipped' | 'cancelled')}>
-              <option value="all">All Statuses</option>
-              <option value="readyForShipping">readyForShipping</option>
-              <option value="shipped">shipped</option>
-              <option value="cancelled">cancelled</option>
+            <select value={manageStatusFilter} onChange={(event) => setManageStatusFilter(event.target.value as 'all' | 'partiallyReady' | 'readyForShipping' | 'shipped')}>
+              <option value="all">All</option>
+              <option value="partiallyReady">Partially Ready</option>
+              <option value="readyForShipping">Ready for Shipment</option>
+              <option value="shipped">Shipped</option>
             </select>
             <input type="date" value={manageFrom} onChange={(event) => setManageFrom(event.target.value)} />
             <input type="date" value={manageTo} onChange={(event) => setManageTo(event.target.value)} />
           </div>
 
-          <div className="stack-list">
-            {manageOrders.length ? manageOrders.map((order) => (
-              <article key={order.id} className="item-card">
-                <div className="item-topline">
-                  <label className="checkbox-row">
+          <div className="shopify-table-wrap">
+            <table className="shopify-table">
+              <thead>
+                <tr>
+                  <th />
+                  <th>Order</th>
+                  <th>Customer</th>
+                  <th>Items Ready</th>
+                  <th>Total</th>
+                  <th>Payment</th>
+                  <th>Fulfillment</th>
+                  <th>Date</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+            {manageOrders.length ? manageOrders.map((order) => {
+              const summary = getShipmentSummary(order);
+              const selectable = summary.hasSelectableRows;
+              const statusLabel = summary.shipmentStatus === 'partiallyReady'
+                ? 'Partially Ready'
+                : summary.shipmentStatus === 'readyForShipping'
+                  ? 'ReadyForShipment'
+                  : summary.shipmentStatus;
+              return (
+                <tr key={order.id}>
+                  <td>
                     <input
                       type="checkbox"
                       checked={!!selectedManageOrders[order.id]}
                       onChange={(event) => handleToggleManageOrder(order, event.target.checked)}
-                      disabled={['shipped', 'delivered', 'cancelled'].includes(String(order.status || ''))}
+                      disabled={!selectable}
                     />
-                    <strong>{order.orderNumber}</strong>
-                  </label>
-                  <span className={`status-pill status-${order.status}`}>{order.status}</span>
-                </div>
-                <p className="item-meta">{order.customer} • {order.paymentType.toUpperCase()} • Due {order.dueDate} • Items {order.items.length}</p>
-                {order.cancelReason ? <p className="item-meta">Cancel reason: {order.cancelReason}</p> : null}
-                <div className="stack-list">
-                  {order.items.map((item) => (
-                    <div key={item.id} className="mini-row">
-                      <label className="checkbox-row">
-                        <input
-                          type="checkbox"
-                          checked={!!selectedManageItems[item.id]}
-                          onChange={(event) => handleToggleManageItem(order, item, event.target.checked)}
-                          disabled={['shipped', 'delivered', 'cancelled'].includes(String(item.currentStage || ''))}
-                        />
-                        <strong>{item.productName}</strong>
-                      </label>
-                      <span>{item.sku} • {item.size} • {item.currentStage}</span>
-                    </div>
-                  ))}
-                </div>
-              </article>
-            )) : <p className="empty-text">No orders match these filters.</p>}
+                  </td>
+                  <td>
+                    <Link
+                      className="link-btn"
+                      href={`/dashboard/orders/${encodeURIComponent(order.id)}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openOrderDetails(order.id);
+                      }}
+                    >
+                      {order.orderNumber}
+                    </Link>
+                  </td>
+                  <td>{order.customer}</td>
+                  <td>{summary.itemsReadyLabel}</td>
+                  <td>{order.items.length}</td>
+                  <td><span className={`status-pill ${order.paymentType === 'cod' ? 'status-cod' : 'status-prepaid'}`}>{order.paymentType.toUpperCase()}</span></td>
+                  <td><span className="status-pill status-confirmed">{order.fulfillmentStatus || 'unfulfilled'}</span></td>
+                  <td>{formatShopifyDateTime(order.createdAt)}</td>
+                  <td><span className={`status-pill ${summary.shipmentStatus === 'shipped' ? 'status-shipped' : summary.shipmentStatus === 'readyForShipping' ? 'status-readyForShipping' : 'status-confirmed'}`}>{summary.shipmentStatus === 'partiallyReady' ? summary.readyItemSummary : statusLabel}</span></td>
+                </tr>
+              );
+            }) : <tr><td colSpan={9}><p className="empty-text">No orders match these filters.</p></td></tr>}
+              </tbody>
+            </table>
           </div>
         </section>
       ) : null}
@@ -4517,30 +4532,6 @@ export default function DashboardPage() {
                 </div>
               ))}
             </div>
-          </article>
-          <article className="panel inventory-panel">
-            <h3>Ready Product Inventory</h3>
-            <div className="inventory-product-grid">
-              {pagedGroupedInventoryRows.map((inv) => (
-                <article key={inv.sku} className="inventory-product-card clickable" onClick={() => router.push(`/dashboard/products/${encodeURIComponent(inv.sku)}`)}>
-                  {inv.image ? <Image src={inv.image} alt={inv.sku} className="inventory-product-thumb" width={96} height={96} sizes="96px" unoptimized /> : <div className="inventory-product-thumb inventory-product-thumb-fallback">No Image</div>}
-                  <div className="inventory-product-copy">
-                    <strong>{inv.sku}</strong>
-                    <span>{inv.productName || 'Product name unavailable'}</span>
-                    <span>Total qty {inv.quantity}</span>
-                    <span>Sizes: {inv.sizes.map((sizeRow) => `${sizeRow.size} (${sizeRow.quantity})`).join(', ')}</span>
-                  </div>
-                </article>
-              ))}
-              {!groupedInventoryRows.length ? <p className="empty-text">No ready inventory available.</p> : null}
-            </div>
-            {groupedInventoryRows.length > READY_INVENTORY_PAGE_SIZE ? (
-              <div className="pager-row">
-                <button className="ghost-btn" onClick={() => setReadyInventoryPage((prev) => Math.max(1, prev - 1))} disabled={readyInventoryPage <= 1}>Previous</button>
-                <span>Page {Math.min(readyInventoryPage, readyInventoryPageCount)} / {readyInventoryPageCount}</span>
-                <button className="ghost-btn" onClick={() => setReadyInventoryPage((prev) => Math.min(readyInventoryPageCount, prev + 1))} disabled={readyInventoryPage >= readyInventoryPageCount}>Next</button>
-              </div>
-            ) : null}
           </article>
           <article className="panel inventory-panel inventory-rules-panel">
             <h3>Product Fabric Usage Rules</h3>
@@ -4623,7 +4614,7 @@ export default function DashboardPage() {
                   <span className="status-pill status-confirmed team-role-pill">{member.role}</span>
                 </div>
                 <p>{member.phone || 'No phone'} • {member.email || 'No email'}</p>
-                <p>Employee ID: {member.employeeId || 'N/A'}</p>
+                <p>Employee ID: {member.employeeId || 'N/A'} • Bank ID: {member.bankId || 'N/A'}</p>
                 <p>Active {member.activeItems} • Completed today {member.completedToday}</p>
                 <p>
                   Productivity {member.productivityScore || 0}% • Avg lead {member.averageLeadHours || 0}h
@@ -4846,6 +4837,7 @@ export default function DashboardPage() {
                 ))}
               </select>
             </label>
+            <label>Bank ID<input value={userForm.bankId} onChange={(e) => setUserForm((prev) => ({ ...prev, bankId: e.target.value }))} /></label>
             <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
             <div className="action-row">
               <button type="button" className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>

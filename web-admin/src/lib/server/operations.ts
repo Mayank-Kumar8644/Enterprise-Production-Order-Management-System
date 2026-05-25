@@ -1105,6 +1105,7 @@ export function createTeamUser(state: AppState, payload: Record<string, any>) {
     phone: phone || undefined,
     email: email || undefined,
     employeeId: generateEmployeeId(state, role),
+    bankId: String(payload.bankId || '').trim() || undefined,
     isActive: payload.isActive === undefined ? true : !!payload.isActive,
   };
 
@@ -1123,6 +1124,7 @@ export function updateTeamUser(state: AppState, userId: number, payload: Record<
   const nextPhone = payload.phone !== undefined ? normalizePhoneLast10(payload.phone) : normalizePhoneLast10(user.phone);
   const nextEmail = payload.email !== undefined ? normalizeEmail(payload.email) : normalizeEmail(user.email);
   const nextRole = payload.role !== undefined ? (normalizeRole(payload.role) as User['role']) : user.role;
+  const nextBankId = payload.bankId !== undefined ? String(payload.bankId || '').trim() : String(user.bankId || '').trim();
 
   if (!nextName) throw new Error('Name is required.');
   if (nextPhone && nextPhone.length !== 10) throw new Error('Phone must be a valid 10-digit number.');
@@ -1138,6 +1140,7 @@ export function updateTeamUser(state: AppState, userId: number, payload: Record<
   user.name = nextName;
   user.phone = nextPhone || undefined;
   user.email = nextEmail || undefined;
+  user.bankId = nextBankId || undefined;
   const roleChanged = nextRole !== user.role;
   user.role = nextRole;
 
