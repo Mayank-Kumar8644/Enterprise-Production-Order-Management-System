@@ -593,14 +593,14 @@ const formatStageLabel = (value?: string) => {
 
 export default function DashboardPage() {
   const router = useRouter();
-  const cachedDashboard = readDashboardCache();
-  const [payload, setPayload] = useState<DashboardPayload | null>(cachedDashboard?.payload || null);
+  const [isMounted, setIsMounted] = useState(false);
+  const [payload, setPayload] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [currentUser, setCurrentUser] = useState<SessionUser | null>(cachedDashboard?.currentUser || null);
+  const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [stateId] = useState<WebStateId>('shopify-cache');
-  const [viewTab, setViewTab] = useState<ViewTab>(cachedDashboard?.viewTab || 'home');
+  const [viewTab, setViewTab] = useState<ViewTab>('home');
   const [ordersTab, setOrdersTab] = useState<OrdersTab>('cod');
   const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('qr');
   const [selectedOrderRows, setSelectedOrderRows] = useState<Record<string, boolean>>({});
@@ -702,7 +702,7 @@ export default function DashboardPage() {
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const activeOrderIdRef = useRef<string | null>(cachedDashboard?.activeOrderId || null);
+  const activeOrderIdRef = useRef<string | null>(null);
   const autoSyncStartedRef = useRef(false);
   const ensureWritableState = useCallback(() => true, []);
 
@@ -748,6 +748,18 @@ export default function DashboardPage() {
     const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
     router.push(path);
   }, [router]);
+
+  useEffect(() => {
+    const cachedDashboard = readDashboardCache();
+    if (cachedDashboard) {
+      setPayload(cachedDashboard.payload);
+      setCurrentUser(cachedDashboard.currentUser);
+      setViewTab(cachedDashboard.viewTab || 'home');
+      activeOrderIdRef.current = cachedDashboard.activeOrderId || null;
+      setActiveOrderId(cachedDashboard.activeOrderId || null);
+    }
+    setIsMounted(true);
+  }, []);
 
   useEffect(() => {
     const path = typeof window !== 'undefined' ? window.location.pathname : '/dashboard';
@@ -3298,6 +3310,10 @@ export default function DashboardPage() {
       return next;
     });
   }, [payload]);
+
+  if (!isMounted) {
+    return dashboardLoadingShell;
+  }
 
   if (loading && !payload) {
     return dashboardLoadingShell;
