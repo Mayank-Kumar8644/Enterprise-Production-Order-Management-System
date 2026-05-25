@@ -816,7 +816,7 @@ function DashboardPageContent() {
         : path.endsWith('/inventory') ? 'inventory'
           : '';
     const nextTab = token || fromPath;
-    const allowedTabs: ViewTab[] = ['home', 'orders', 'manufacturing', 'inventory', 'workbench', 'review', 'manage', 'team', 'reports', 'codes'];
+    const allowedTabs: ViewTab[] = ['home', 'orders', 'manufacturing', 'inventory', 'workbench', 'review', 'manage', 'team', 'wages', 'reports', 'codes'];
     if (allowedTabs.includes(nextTab as ViewTab)) {
       setViewTab(nextTab as ViewTab);
     }
@@ -1057,6 +1057,7 @@ function DashboardPageContent() {
           {canManageTeamUsers ? (
             <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
           ) : null}
+          <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
           <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
         </aside>
 
@@ -3511,11 +3512,11 @@ function DashboardPageContent() {
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
             <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
-            <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
             {canManageTeamUsers ? (
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
             ) : null}
+            <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
             <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
           </aside>
 
@@ -3573,6 +3574,7 @@ function DashboardPageContent() {
             {canManageTeamUsers ? (
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
             ) : null}
+            <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
             <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
           </aside>
 
@@ -4016,7 +4018,7 @@ function DashboardPageContent() {
                     <button
                       className="solid-btn"
                       onClick={() => void bulkMarkShipped()}
-                      disabled={saving || manageStatusFilter !== 'readyForShipping' || !selectedManageOrderCount}
+                      disabled={saving || !selectedManageOrderCount}
                     >
                       Bulk Mark Shipped ({selectedManageOrderCount})
                     </button>
@@ -4407,13 +4409,12 @@ function DashboardPageContent() {
         <button className={viewTab === 'review' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('review')}>Inventory Queue {reviewCount > 0 ? `(${reviewCount})` : ''}</button>
         <button className={viewTab === 'inventory' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
         <button className={viewTab === 'manage' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('manage')}>Manage Orders</button>
-        <button className={viewTab === 'wages' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('wages')}>Wages</button>
         {canManageTeamUsers ? (
           <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
         ) : null}
+        <button className={viewTab === 'wages' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('wages')}>Wages</button>
         <button className={viewTab === 'codes' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('codes')}>Codes</button>
-                  <button className={viewTab === 'wages' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('wages')}>Wages</button>
-                  <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
+        <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
       </section>
 
       {viewTab === 'workbench' ? (
@@ -4799,9 +4800,7 @@ function DashboardPageContent() {
               <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
               <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
               <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
-              {manageStatusFilter === 'readyForShipping' ? (
-                <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || !selectedManageOrderCount}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
-              ) : null}
+              <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || !selectedManageOrderCount}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
             </div>
           </div>
           <div className="control-row">
