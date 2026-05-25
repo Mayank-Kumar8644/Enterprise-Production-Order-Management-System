@@ -202,6 +202,7 @@ type ViewTab =
   | 'workbench'
   | 'review'
   | 'manage'
+  | 'wages'
   | 'team'
   | 'reports'
   | 'codes';
@@ -722,6 +723,12 @@ function DashboardPageContent() {
   const [manageDatePreset, setManageDatePreset] = useState<ShipmentDatePreset>('all');
   const [manageFrom, setManageFrom] = useState('');
   const [manageTo, setManageTo] = useState('');
+  const [wagesSearch, setWagesSearch] = useState('');
+  const [wagesDatePreset, setWagesDatePreset] = useState<OrderDatePreset>('all');
+  const [wagesFrom, setWagesFrom] = useState('');
+  const [wagesTo, setWagesTo] = useState('');
+  const [wagesPage, setWagesPage] = useState(1);
+  const [wagesPageDraft, setWagesPageDraft] = useState('1');
   const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
     all: 1,
     partiallyReady: 1,
@@ -1791,6 +1798,114 @@ function DashboardPageContent() {
       })
       .map(({ order }) => order);
   }, [payload, manageSearch, manageStatusFilter, manageDatePreset, manageFrom, manageTo]);
+
+  const wagesDateRange = useMemo(() => {
+    const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const endOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+    const now = new Date();
+    let from: Date | null = null;
+    let to: Date | null = null;
+
+    if (wagesDatePreset === 'today') {
+      from = startOfDay(now);
+      to = endOfDay(now);
+    } else if (wagesDatePreset === 'yesterday') {
+      const yesterday = new Date(now);
+      yesterday.setDate(now.getDate() - 1);
+      from = startOfDay(yesterday);
+      to = endOfDay(yesterday);
+    } else if (wagesDatePreset === 'week') {
+      from = new Date(now);
+      from.setDate(now.getDate() - 7);
+      to = now;
+    } else if (wagesDatePreset === 'month') {
+      from = new Date(now);
+      from.setMonth(now.getMonth() - 1);
+      to = now;
+    } else if (wagesDatePreset === 'year') {
+      from = new Date(now);
+      from.setFullYear(now.getFullYear() - 1);
+      to = now;
+    } else if (wagesDatePreset === 'custom') {
+      from = wagesFrom ? startOfDay(new Date(wagesFrom)) : null;
+      to = wagesTo ? endOfDay(new Date(wagesTo)) : null;
+    }
+
+    return {
+      dateFrom: from && !Number.isNaN(from.getTime()) ? from.toISOString() : '',
+      dateTo: to && !Number.isNaN(to.getTime()) ? to.toISOString() : '',
+    };
+  }, [wagesDatePreset, wagesFrom, wagesTo]);
+
+  const wagesRows = useMemo(() => {
+    if (!payload) return [] as Array<TeamUser & { completedInRange: number; earningsInRange: number; activeAssignment: string }>;
+    const token = wagesSearch.trim().toLowerCase();
+    const from = wagesDateRange.dateFrom ? Date.parse(wagesDateRange.dateFrom) : Number.NEGATIVE_INFINITY;
+    const to = wagesDateRange.dateTo ? Date.parse(wagesDateRange.dateTo) : Number.POSITIVE_INFINITY;
+    return payload.workers
+      .map((worker) => {
+        const allItems = payload.allOrders.flatMap((order) => order.items);
+        const matchingItems = allItems.filter((item) => {
+          const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+          return timeline.some((entry) => {
+            const stamp = Date.parse(String(entry.completedAt || entry.startedAt || ''));
+            if (Number.isNaN(stamp) || stamp < from || stamp > to) return false;
+            return Number(entry.workerId || 0) === Number(worker.id);
+          });
+        });
+        const dailySeries = Array.isArray(worker.dailySeries) ? worker.dailySeries : [];
+        const completedInRange = dailySeries.reduce((sum, row) => {
+          const stamp = Date.parse(`${row.date}T00:00:00`);
+          if (Number.isNaN(stamp) || stamp < from || stamp > to) return sum;
+          return sum + Number(row.completedItems || 0);
+        }, 0);
+        const earningsInRange = dailySeries.reduce((sum, row) => {
+          const stamp = Date.parse(`${row.date}T00:00:00`);
+          if (Number.isNaN(stamp) || stamp < from || stamp > to) return sum;
+          return sum + Number(row.earnings || 0);
+        }, 0);
+        const activeAssignment = allItems
+          .filter((item) => Number(item.assignedWorkerId || 0) === Number(worker.id))
+          .map((item) => `${item.orderId} • ${item.productName} • ${item.currentStage}`)
+          .slice(0, 3)
+          .join(' | ') || 'Unassigned';
+        return {
+          ...worker,
+          completedInRange,
+          earningsInRange,
+          activeAssignment,
+          matchingItemsCount: matchingItems.length,
+        };
+      })
+      .filter((worker) => {
+        if (!token) return true;
+        return [
+          worker.name,
+          worker.phone,
+          worker.email,
+          worker.employeeId,
+          worker.bankId,
+          worker.role,
+          worker.activeAssignment,
+        ].join(' ').toLowerCase().includes(token);
+      })
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  }, [payload, wagesDateRange.dateFrom, wagesDateRange.dateTo, wagesSearch]);
+
+  const wagesPageCount = useMemo(() => Math.max(1, Math.ceil(wagesRows.length / 10)), [wagesRows.length]);
+  const pagedWagesRows = useMemo(() => {
+    const start = (Math.min(wagesPage, wagesPageCount) - 1) * 10;
+    return wagesRows.slice(start, start + 10);
+  }, [wagesPage, wagesPageCount, wagesRows]);
+
+  useEffect(() => {
+    setWagesPage(1);
+    setWagesPageDraft('1');
+  }, [wagesSearch, wagesDatePreset, wagesFrom, wagesTo]);
+
+  useEffect(() => {
+    setWagesPageDraft(String(Math.min(wagesPage, wagesPageCount)));
+  }, [wagesPage, wagesPageCount]);
 
   const managePageCount = useMemo(
     () => Math.max(1, Math.ceil(manageOrders.length / SHIPMENT_PAGE_SIZE)),
@@ -3396,6 +3511,7 @@ function DashboardPageContent() {
             <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
             <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
             <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
+            <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
             <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
             {canManageTeamUsers ? (
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
@@ -3897,9 +4013,13 @@ function DashboardPageContent() {
                     <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
                     <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
                     <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
-                    {manageStatusFilter === 'readyForShipping' ? (
-                      <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || !selectedManageOrderCount}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
-                    ) : null}
+                    <button
+                      className="solid-btn"
+                      onClick={() => void bulkMarkShipped()}
+                      disabled={saving || manageStatusFilter !== 'readyForShipping' || !selectedManageOrderCount}
+                    >
+                      Bulk Mark Shipped ({selectedManageOrderCount})
+                    </button>
                   </div>
                 </div>
                 <div className="control-row">
@@ -4287,11 +4407,13 @@ function DashboardPageContent() {
         <button className={viewTab === 'review' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('review')}>Inventory Queue {reviewCount > 0 ? `(${reviewCount})` : ''}</button>
         <button className={viewTab === 'inventory' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('inventory')}>Inventory</button>
         <button className={viewTab === 'manage' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('manage')}>Manage Orders</button>
+        <button className={viewTab === 'wages' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('wages')}>Wages</button>
         {canManageTeamUsers ? (
           <button className={viewTab === 'team' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('team')}>Team</button>
         ) : null}
         <button className={viewTab === 'codes' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('codes')}>Codes</button>
-        <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
+                  <button className={viewTab === 'wages' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('wages')}>Wages</button>
+                  <button className={viewTab === 'reports' ? 'view-tab-btn active' : 'view-tab-btn'} onClick={() => setViewTab('reports')}>Reports</button>
       </section>
 
       {viewTab === 'workbench' ? (
@@ -5014,6 +5136,98 @@ function DashboardPageContent() {
               ))}
             </div>
           </article>
+        </section>
+      ) : null}
+
+      {viewTab === 'wages' ? (
+        <section className="panel wages-panel">
+          <div className="shopify-section-head">
+            <h3>Wages</h3>
+            <div className="action-row">
+              <input
+                className="search-input"
+                placeholder="Search worker name, phone, email, employee id, bank id, role"
+                value={wagesSearch}
+                onChange={(event) => setWagesSearch(event.target.value)}
+              />
+              <select value={wagesDatePreset} onChange={(event) => setWagesDatePreset(event.target.value as OrderDatePreset)}>
+                <option value="all">All dates</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="week">Last week</option>
+                <option value="month">Last month</option>
+                <option value="year">Last year</option>
+                <option value="custom">Custom range</option>
+              </select>
+              {wagesDatePreset === 'custom' ? (
+                <>
+                  <label className="date-field">
+                    <span>From</span>
+                    <input type="date" value={wagesFrom} onChange={(event) => setWagesFrom(event.target.value)} />
+                  </label>
+                  <label className="date-field">
+                    <span>To</span>
+                    <input type="date" value={wagesTo} onChange={(event) => setWagesTo(event.target.value)} />
+                  </label>
+                </>
+              ) : null}
+            </div>
+          </div>
+          <div className="shopify-table-wrap">
+            <table className="shopify-table">
+              <thead>
+                <tr>
+                  <th>Worker</th>
+                  <th>Role</th>
+                  <th>Employee / Bank</th>
+                  <th>Completed</th>
+                  <th>Earnings</th>
+                  <th>Current Assignment</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pagedWagesRows.length ? pagedWagesRows.map((worker) => (
+                  <tr key={worker.id}>
+                    <td>{worker.name}</td>
+                    <td><span className="status-pill status-confirmed">{worker.role}</span></td>
+                    <td>{worker.employeeId || 'N/A'} / {worker.bankId || 'N/A'}</td>
+                    <td>{worker.completedInRange}</td>
+                    <td>Rs {worker.earningsInRange.toLocaleString('en-IN')}</td>
+                    <td>{worker.activeAssignment}</td>
+                  </tr>
+                )) : <tr><td colSpan={6}><p className="empty-text">No workers match these filters.</p></td></tr>}
+              </tbody>
+            </table>
+          </div>
+          {wagesRows.length > 10 ? (
+            <div className="pager-row">
+              <button className="ghost-btn" onClick={() => setWagesPage((prev) => Math.max(1, prev - 1))} disabled={wagesPage <= 1}>Previous</button>
+              <span>Page {Math.min(wagesPage, wagesPageCount)} / {wagesPageCount} • {wagesRows.length.toLocaleString('en-IN')} workers</span>
+              <div className="page-jump">
+                <input
+                  aria-label="Go to wages page"
+                  type="number"
+                  min={1}
+                  max={wagesPageCount}
+                  value={wagesPageDraft}
+                  onChange={(event) => setWagesPageDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      const target = Math.max(1, Math.min(wagesPageCount, Number(wagesPageDraft) || 1));
+                      setWagesPage(target);
+                      setWagesPageDraft(String(target));
+                    }
+                  }}
+                />
+                <button className="ghost-btn" onClick={() => {
+                  const target = Math.max(1, Math.min(wagesPageCount, Number(wagesPageDraft) || 1));
+                  setWagesPage(target);
+                  setWagesPageDraft(String(target));
+                }}>Go</button>
+              </div>
+              <button className="ghost-btn" onClick={() => setWagesPage((prev) => Math.min(wagesPageCount, prev + 1))} disabled={wagesPage >= wagesPageCount}>Next</button>
+            </div>
+          ) : null}
         </section>
       ) : null}
 

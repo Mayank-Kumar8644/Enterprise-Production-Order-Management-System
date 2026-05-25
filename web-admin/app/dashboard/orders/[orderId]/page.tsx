@@ -270,6 +270,9 @@ export default function OrderDetailsPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
+  const gotoDashboardTab = useCallback((tab: string) => {
+    router.push(tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`);
+  }, [router]);
 
   const setInfo = useCallback((message: string) => {
     setNotice(message);
@@ -540,6 +543,13 @@ export default function OrderDetailsPage() {
           <button className="ghost-btn" onClick={() => goBack()}>Back</button>
         </div>
       </header>
+
+      <section className="view-tabs">
+        <button className="view-tab-btn" onClick={() => gotoDashboardTab('home')}>Home</button>
+        <button className="view-tab-btn" onClick={() => gotoDashboardTab('orders')}>Orders</button>
+        <button className="view-tab-btn" onClick={() => gotoDashboardTab('manage')}>Shipment</button>
+        <button className="view-tab-btn" onClick={() => gotoDashboardTab('wages')}>Wages</button>
+      </section>
 
       {error ? <p className="error-banner">{error}</p> : null}
       {notice ? <p className="field-hint">{notice}</p> : null}
