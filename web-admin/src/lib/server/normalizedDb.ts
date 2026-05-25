@@ -191,6 +191,11 @@ const READY_STAGE_TO_ACTIVE_STAGE: Record<string, string> = {
   readyForPackaging: 'inPackaging',
 };
 
+const normalizeShipmentStage = (stage: string) => {
+  if (stage === 'readyForPackaging' || stage === 'inPackaging') return 'readyForShipping';
+  return stage;
+};
+
 const stableManufacturingItemId = (orderId: string, rawOrderId: string, lineItemId: string, quantityIndex: number) => {
   const rawLineItemId = normalizeText(lineItemId).replace(/^gid:\/\/shopify\/LineItem\//, '');
   const rawId = rawLineItemId || `${orderId}-${quantityIndex + 1}`;
@@ -1128,7 +1133,7 @@ export async function getDashboardStatsFromDb() {
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'cod').eq('status', 'pendingConfirmation'),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'prepaid').eq('status', 'pendingConfirmation'),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'inManufacturing'),
-    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'readyForShipping'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).in('status', ['readyForShipping', 'readyForPackaging']),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'shipped'),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'delivered'),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'cancelled'),
@@ -1244,7 +1249,7 @@ const baseLineItemToken = (item: any) => {
 };
 
 const stageScore = (value: unknown) => {
-  const stage = normalizeText(value);
+  const stage = normalizeShipmentStage(normalizeText(value));
   const table = new Map<string, number>([
     ['pendingConfirmation', 0],
     ['confirmed', 10],
@@ -1258,11 +1263,9 @@ const stageScore = (value: unknown) => {
     ['readyForRework', 90],
     ['inRework', 100],
     ['rework', 110],
-    ['readyForPackaging', 120],
-    ['inPackaging', 130],
-    ['readyForShipping', 140],
-    ['shipped', 150],
-    ['delivered', 160],
+    ['readyForShipping', 120],
+    ['shipped', 130],
+    ['delivered', 140],
     ['cancelled', -10],
   ]);
   return table.get(stage) ?? 0;
@@ -1833,7 +1836,9 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
 const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
   const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
-  const resolvedStage = normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation';
+  const resolvedStage = normalizeShipmentStage(
+    normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation'
+  );
   const resolvedUnitPrice = Number(item.unit_price || 0) || previewLineItemUnitPrice(raw) || Number(fallbackUnitPrice || 0);
   const resolvedLinePrice = Number(item.line_price || 0) || previewLineItemLinePrice(raw) || (resolvedUnitPrice * Math.max(1, Number(item.quantity || 1))) || (Number(fallbackUnitPrice || 0) * Math.max(1, Number(item.quantity || 1)));
   const parentSku = normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined;
@@ -1922,16 +1927,17 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     ? READY_STAGE_TO_ACTIVE_STAGE[nextStage] || nextStage
     : nextStage;
   if (resolvedNextStage) {
-    patch.workflow_status = resolvedNextStage;
-    rawPatch.currentStage = resolvedNextStage;
-    rawPatch.workflowStatus = resolvedNextStage;
+    const normalizedResolvedStage = normalizeShipmentStage(resolvedNextStage);
+    patch.workflow_status = normalizedResolvedStage;
+    rawPatch.currentStage = normalizedResolvedStage;
+    rawPatch.workflowStatus = normalizedResolvedStage;
     rawPatch.stageTimeline = [
       ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
-      { stage: resolvedNextStage, startedAt: now },
+      { stage: normalizedResolvedStage, startedAt: now },
     ];
-    if (resolvedNextStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(resolvedNextStage)) {
-      rawPatch.assignedWorkerId = undefined;
-      rawPatch.assignedWorkerName = undefined;
+    if (normalizedResolvedStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(normalizedResolvedStage)) {
+      rawPatch.assignedWorkerId = null;
+      rawPatch.assignedWorkerName = null;
     }
   }
 
@@ -1946,8 +1952,8 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     rawPatch.assignedWorkerId = workerId;
     rawPatch.assignedWorkerName = normalizeText(worker?.name) || undefined;
   } else if (source.assignmentAction === 'unassign') {
-    rawPatch.assignedWorkerId = undefined;
-    rawPatch.assignedWorkerName = undefined;
+    rawPatch.assignedWorkerId = null;
+    rawPatch.assignedWorkerName = null;
   }
 
   if (action === 'inventory-decision' || (action === 'generate-qr' && payload.inventoryDecision === true)) {
@@ -2038,12 +2044,12 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const approved = !!payload.approved;
     const rejectionReason = normalizeText(payload.rejectionReason);
     if (!approved && !rejectionReason) throw new Error('Rejection reason is required for QC rejection.');
-    const next = approved ? 'readyForPackaging' : 'readyForRework';
+    const next = approved ? 'readyForShipping' : 'readyForRework';
     patch.workflow_status = next;
     rawPatch.currentStage = next;
     rawPatch.workflowStatus = next;
-    rawPatch.assignedWorkerId = undefined;
-    rawPatch.assignedWorkerName = undefined;
+    rawPatch.assignedWorkerId = null;
+    rawPatch.assignedWorkerName = null;
     rawPatch.qcDecision = {
       approved,
       rejectionReason: approved ? undefined : rejectionReason,

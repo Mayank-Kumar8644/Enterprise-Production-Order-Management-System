@@ -93,6 +93,11 @@ const MANUFACTURING_QUEUE_STAGES = new Set([
   'readyForShipping',
 ]);
 
+const normalizeShipmentStage = (stage: string) => {
+  if (stage === 'readyForPackaging' || stage === 'inPackaging') return 'readyForShipping';
+  return stage;
+};
+
 const INVENTORY_DECISION_REQUIRED_STAGES = new Set(['confirmed', 'readyForCutting', 'inCutting']);
 
 const CANCEL_RESTORE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
@@ -201,7 +206,7 @@ const sortOrders = (a: Order, b: Order) => {
 const inferOrderStatusFromItems = (items: OrderItem[]): OrderStatus => {
   if (!items.length) return 'confirmed';
 
-  const stages = items.map((item) => item.currentStage || item.workflowStatus);
+  const stages = items.map((item) => normalizeShipmentStage(item.currentStage || item.workflowStatus || ''));
   if (stages.every((stage) => stage === 'cancelled')) return 'cancelled';
   if (stages.every((stage) => stage === 'delivered')) return 'delivered';
   if (stages.every((stage) => stage === 'shipped' || stage === 'delivered')) return 'shipped';
@@ -801,8 +806,8 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       currentQcEntry.completedAt = inspectedAt;
     }
 
-    item.currentStage = approved ? 'readyForPackaging' : 'readyForRework';
-    item.workflowStatus = approved ? 'readyForPackaging' : 'readyForRework';
+    item.currentStage = approved ? 'readyForShipping' : 'readyForRework';
+    item.workflowStatus = approved ? 'readyForShipping' : 'readyForRework';
     item.assignedWorkerId = undefined;
     item.assignedWorkerName = undefined;
     pushStageTimeline(item, item.currentStage);

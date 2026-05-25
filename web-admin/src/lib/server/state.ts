@@ -216,7 +216,9 @@ const normalizeOrderStatus = (value: unknown): OrderStatus => {
 
 const normalizeStage = (value: unknown): WorkflowStage => {
   const rawToken = String(value || '').trim();
-  const token = rawToken === 'rework' ? 'readyForRework' : rawToken;
+  const token = rawToken === 'rework'
+    ? 'readyForRework'
+    : (rawToken === 'readyForPackaging' || rawToken === 'inPackaging' ? 'readyForShipping' : rawToken);
   const allowed: WorkflowStage[] = [
     'pendingConfirmation',
     'confirmed',

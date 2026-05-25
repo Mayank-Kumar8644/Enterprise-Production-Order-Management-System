@@ -152,6 +152,7 @@ type OrderDetailsPayload = {
 };
 
 type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
+type ShipmentDatePreset = OrderDatePreset;
 type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
 type ShipmentTab = 'all' | 'partiallyReady' | 'readyForShipping';
 
@@ -484,8 +485,6 @@ const stageOptions = [
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
-  'readyForPackaging',
-  'inPackaging',
   'readyForShipping',
   'shipped',
   'delivered',
@@ -496,7 +495,7 @@ const workflowBuckets = {
   stitching: ['readyForStitching', 'inStitching'],
   handwork: ['readyForHandwork', 'inHandwork'],
   qc: ['readyForQc', 'readyForRework', 'inRework', 'rework'],
-  packing: ['readyForPackaging', 'inPackaging', 'readyForShipping'],
+  packing: ['readyForShipping'],
 };
 
 const MANUFACTURING_ALL_STAGES = new Set([
@@ -511,8 +510,6 @@ const MANUFACTURING_ALL_STAGES = new Set([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
-  'readyForPackaging',
-  'inPackaging',
   'readyForShipping',
   'shipped',
   'delivered',
@@ -566,6 +563,20 @@ const getShipmentSummary = (order: OrderRow) => {
   const shippedItems = items.filter((item) => ['shipped', 'delivered'].includes(String(item.currentStage || item.workflowStatus || '').trim()));
   const totalCount = items.length;
   const readyCount = readyItems.length;
+  const latestReadyAt = items.reduce((latest, item) => {
+    const stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+    const itemReadyAt = [...stageTimeline]
+      .reverse()
+      .find((entry) => {
+        const itemStage = normalizeShipmentStage(item);
+        const timelineStage = String(entry.stage || '').trim();
+        return itemStage === 'readyForShipping' && (timelineStage === 'readyForShipping' || timelineStage === 'readyForPackaging' || timelineStage === 'inPackaging');
+      })
+      ?.startedAt
+      || '';
+    const stamp = Date.parse(itemReadyAt);
+    return Number.isFinite(stamp) && stamp > latest ? stamp : latest;
+  }, 0);
 
   const shipmentStatus = orderStatus === 'cancelled'
     ? 'pending'
@@ -600,6 +611,7 @@ const getShipmentSummary = (order: OrderRow) => {
     readyCount,
     totalCount,
     hasSelectableRows: shipmentStatus === 'readyForShipping',
+    latestReadyAt,
   };
 };
 
@@ -707,6 +719,7 @@ function DashboardPageContent() {
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
   const [manageSearch, setManageSearch] = useState('');
   const [manageStatusFilter, setManageStatusFilter] = useState<ShipmentTab>('all');
+  const [manageDatePreset, setManageDatePreset] = useState<ShipmentDatePreset>('all');
   const [manageFrom, setManageFrom] = useState('');
   const [manageTo, setManageTo] = useState('');
   const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
@@ -1712,8 +1725,30 @@ function DashboardPageContent() {
   const manageOrders = useMemo(() => {
     if (!payload) return [] as OrderRow[];
     const token = manageSearch.trim().toLowerCase();
-    const from = manageFrom ? Date.parse(`${manageFrom}T00:00:00`) : Number.NEGATIVE_INFINITY;
-    const to = manageTo ? Date.parse(`${manageTo}T23:59:59`) : Number.POSITIVE_INFINITY;
+    const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const endOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
+    const now = new Date();
+    let from = Number.NEGATIVE_INFINITY;
+    let to = Number.POSITIVE_INFINITY;
+
+    if (manageDatePreset === 'today') {
+      from = startOfDay(now).getTime();
+      to = endOfDay(now).getTime();
+    } else if (manageDatePreset === 'yesterday') {
+      const yesterday = new Date(now);
+      yesterday.setDate(now.getDate() - 1);
+      from = startOfDay(yesterday).getTime();
+      to = endOfDay(yesterday).getTime();
+    } else if (manageDatePreset === 'week') {
+      from = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7).getTime();
+    } else if (manageDatePreset === 'month') {
+      from = new Date(now.getFullYear(), now.getMonth() - 1, now.getDate()).getTime();
+    } else if (manageDatePreset === 'year') {
+      from = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate()).getTime();
+    } else if (manageDatePreset === 'custom') {
+      from = manageFrom ? startOfDay(new Date(manageFrom)).getTime() : Number.NEGATIVE_INFINITY;
+      to = manageTo ? endOfDay(new Date(manageTo)).getTime() : Number.POSITIVE_INFINITY;
+    }
 
     return payload.allOrders
       .map((order) => ({ order, summary: getShipmentSummary(order) }))
@@ -1746,13 +1781,16 @@ function DashboardPageContent() {
       .sort((left, right) => {
         const a = left.order;
         const b = right.order;
+        const aReady = left.summary.latestReadyAt || 0;
+        const bReady = right.summary.latestReadyAt || 0;
+        if (aReady !== bReady) return bReady - aReady;
         const dueDiff = (Date.parse(a.dueDate || '') || 0) - (Date.parse(b.dueDate || '') || 0);
         if (dueDiff !== 0) return dueDiff;
         if (a.paymentType !== b.paymentType) return a.paymentType === 'prepaid' ? -1 : 1;
         return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
       })
       .map(({ order }) => order);
-  }, [payload, manageSearch, manageStatusFilter, manageFrom, manageTo]);
+  }, [payload, manageSearch, manageStatusFilter, manageDatePreset, manageFrom, manageTo]);
 
   const managePageCount = useMemo(
     () => Math.max(1, Math.ceil(manageOrders.length / SHIPMENT_PAGE_SIZE)),
@@ -1774,6 +1812,11 @@ function DashboardPageContent() {
     setManagePages((prev) => ({ ...prev, [manageStatusFilter]: nextPage }));
     setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: String(nextPage) }));
   }, [managePageCount, managePageDrafts, manageStatusFilter]);
+
+  useEffect(() => {
+    setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+    setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+  }, [manageDatePreset, manageFrom, manageTo, manageSearch, manageStatusFilter]);
 
   const manageOrderById = useMemo(() => {
     return Object.fromEntries(manageOrders.map((order) => [order.id, order]));
@@ -2869,7 +2912,7 @@ function DashboardPageContent() {
       }
       if (manufacturingTab === 'handwork') return ['readyForHandwork', 'inHandwork'].includes(stage);
       if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && (stage === 'readyForQc' || !!entry.qcDecision);
-      return ['readyForPackaging', 'inPackaging', 'readyForShipping', 'shipped', 'delivered'].includes(stage);
+      return ['readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
 
     return rows.sort((a, b) => {
@@ -3493,8 +3536,14 @@ function DashboardPageContent() {
                   </select>
                   {orderDatePreset === 'custom' ? (
                     <>
-                      <input type="date" value={orderDateFrom} onChange={(event) => setOrderDateFrom(event.target.value)} />
-                      <input type="date" value={orderDateTo} onChange={(event) => setOrderDateTo(event.target.value)} />
+                      <label className="date-field">
+                        <span>From</span>
+                        <input type="date" value={orderDateFrom} onChange={(event) => setOrderDateFrom(event.target.value)} />
+                      </label>
+                      <label className="date-field">
+                        <span>To</span>
+                        <input type="date" value={orderDateTo} onChange={(event) => setOrderDateTo(event.target.value)} />
+                      </label>
                     </>
                   ) : null}
                   {ordersTab !== 'all' ? (
@@ -3864,24 +3913,43 @@ function DashboardPageContent() {
                       setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
                     }}
                   />
-                  <input
-                    type="date"
-                    value={manageFrom}
-                    onChange={(event) => {
-                      setManageFrom(event.target.value);
-                      setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
-                      setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
-                    }}
-                  />
-                  <input
-                    type="date"
-                    value={manageTo}
-                    onChange={(event) => {
-                      setManageTo(event.target.value);
-                      setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
-                      setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
-                    }}
-                  />
+                  <select value={manageDatePreset} onChange={(event) => setManageDatePreset(event.target.value as ShipmentDatePreset)}>
+                    <option value="all">All dates</option>
+                    <option value="today">Today</option>
+                    <option value="yesterday">Yesterday</option>
+                    <option value="week">Last week</option>
+                    <option value="month">Last month</option>
+                    <option value="year">Last year</option>
+                    <option value="custom">Custom range</option>
+                  </select>
+                  {manageDatePreset === 'custom' ? (
+                    <>
+                      <label className="date-field">
+                        <span>From</span>
+                        <input
+                          type="date"
+                          value={manageFrom}
+                          onChange={(event) => {
+                            setManageFrom(event.target.value);
+                            setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                            setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+                          }}
+                        />
+                      </label>
+                      <label className="date-field">
+                        <span>To</span>
+                        <input
+                          type="date"
+                          value={manageTo}
+                          onChange={(event) => {
+                            setManageTo(event.target.value);
+                            setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
+                            setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
+                          }}
+                        />
+                      </label>
+                    </>
+                  ) : null}
                 </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
