@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -614,7 +614,7 @@ const formatStageLabel = (value?: string) => {
     .replace(/^./, (match) => match.toUpperCase());
 };
 
-export default function DashboardPage() {
+function DashboardPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isMounted, setIsMounted] = useState(false);
@@ -5117,5 +5117,20 @@ export default function DashboardPage() {
         </div>
       ) : null}
     </main>
+  );
+}
+
+export default function DashboardPage() {
+  return (
+    <Suspense fallback={
+      <div className="page-shell" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', backgroundColor: '#f9fafb' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+          <div className="notice-spinner" style={{ width: '40px', height: '40px', border: '3px solid #f3f4f6', borderTopColor: '#b91c1c', borderRadius: '50%', animation: 'spin 1s linear infinite' }} />
+          <strong style={{ fontSize: '16px', color: '#374151', fontFamily: 'system-ui, sans-serif' }}>Loading Dashboard...</strong>
+        </div>
+      </div>
+    }>
+      <DashboardPageContent />
+    </Suspense>
   );
 }
