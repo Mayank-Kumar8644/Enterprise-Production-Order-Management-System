@@ -787,6 +787,7 @@ function DashboardPageContent() {
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(null);
   const dashboardLoadSeqRef = useRef(0);
+  const dashboardRefreshInFlightRef = useRef(false);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -966,6 +967,8 @@ function DashboardPageContent() {
   }, []);
 
   const loadDashboard = useCallback(async (selectedStateId?: WebStateId, forceSync?: boolean, silent?: boolean) => {
+    if (silent && !forceSync && dashboardRefreshInFlightRef.current) return null;
+    dashboardRefreshInFlightRef.current = true;
     const requestSeq = dashboardLoadSeqRef.current + 1;
     dashboardLoadSeqRef.current = requestSeq;
     const activeStateId = selectedStateId || getWebStateId();
@@ -1013,6 +1016,9 @@ function DashboardPageContent() {
       }
       return null;
     } finally {
+      if (requestSeq === dashboardLoadSeqRef.current) {
+        dashboardRefreshInFlightRef.current = false;
+      }
       if (!silent) {
         setLoading(false);
       }
@@ -1042,7 +1048,7 @@ function DashboardPageContent() {
       if (data) {
         showNotice('success', summarizeOrderSync(before, data), { durationMs: 4200 });
       } else {
-        showNotice('error', 'Sync failed. Showing last cached dashboard state.', { durationMs: 5200 });
+        showNotice('info', 'Sync did not finish. Keeping the current dashboard state.', { durationMs: 3600 });
       }
     } finally {
       setSyncingOrders(false);
@@ -1074,7 +1080,7 @@ function DashboardPageContent() {
   useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboard(stateId, false, true);
-    }, 7000);
+    }, 3000);
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
 
@@ -4370,7 +4376,11 @@ function DashboardPageContent() {
                     <tbody>
                       {pagedWagesRows.length ? pagedWagesRows.map((worker) => (
                         <tr key={worker.id}>
-                          <td>{worker.name || 'Unnamed worker'}</td>
+                          <td>
+                            <Link className="link-btn" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`}>
+                              {worker.name || 'Unnamed worker'}
+                            </Link>
+                          </td>
                           <td><span className="status-pill status-confirmed">{worker.role || 'worker'}</span></td>
                           <td>{worker.employeeId || 'N/A'} / {worker.bankId || 'N/A'}</td>
                           <td>{worker.completedInRange}</td>

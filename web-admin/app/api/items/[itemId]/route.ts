@@ -143,6 +143,7 @@ export async function PATCH(
 
     const stateId = getStateIdFromRequest(request);
     const normalizedItem = await updateItemInDb(itemId, payloadRecord as Record<string, any>);
+    if (normalizedItem) return ok(normalizedItem);
 
     const nextState = await mutateState(async (state) => {
       if (batch) {
@@ -151,8 +152,6 @@ export async function PATCH(
       }
       updateItem(state, itemId, payloadRecord as Record<string, any>);
     }, { stateId, skipSync: true });
-
-    if (normalizedItem) return ok(normalizedItem);
 
     const item = nextState.items.find((entry) => entry.id === itemId || entry.barcode === itemId);
     return ok(item || null);
