@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
@@ -616,6 +616,7 @@ const formatStageLabel = (value?: string) => {
 
 export default function DashboardPage() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [isMounted, setIsMounted] = useState(false);
   const [payload, setPayload] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -720,6 +721,9 @@ export default function DashboardPage() {
   });
   const [selectedManageOrders, setSelectedManageOrders] = useState<Record<string, boolean>>({});
   const [selectedManageItems, setSelectedManageItems] = useState<Record<string, boolean>>({});
+  const selectedManageOrderCount = useMemo(() => {
+    return Object.keys(selectedManageOrders).filter((id) => selectedManageOrders[id]).length;
+  }, [selectedManageOrders]);
   const [exportingCodes, setExportingCodes] = useState(false);
   const [exportProgressLabel, setExportProgressLabel] = useState('');
   const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
@@ -783,10 +787,10 @@ export default function DashboardPage() {
     setIsMounted(true);
   }, []);
 
+  const currentTab = searchParams.get('tab');
   useEffect(() => {
+    const token = String(currentTab || '').trim();
     const path = typeof window !== 'undefined' ? window.location.pathname : '/dashboard';
-    const query = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-    const token = String(query?.get('tab') || '').trim();
     const fromPath = path.endsWith('/orders') ? 'orders'
       : path.endsWith('/manufacturing') ? 'manufacturing'
         : path.endsWith('/inventory') ? 'inventory'
@@ -796,7 +800,7 @@ export default function DashboardPage() {
     if (allowedTabs.includes(nextTab as ViewTab)) {
       setViewTab(nextTab as ViewTab);
     }
-  }, []);
+  }, [currentTab]);
 
   useEffect(() => {
     return () => {
@@ -3838,16 +3842,16 @@ export default function DashboardPage() {
 
             {viewTab === 'manage' ? (
               <section className="panel manage-panel">
-                <div className="team-header">
+                <div className="shopify-section-head">
                   <h3>Shipment</h3>
                   <div className="action-row">
-                    <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving}>Bulk Mark Shipped</button>
+                    <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
+                    <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
+                    <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
+                    {manageStatusFilter === 'readyForShipping' ? (
+                      <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || !selectedManageOrderCount}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
+                    ) : null}
                   </div>
-                </div>
-                <div className="control-row">
-                  <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
-                  <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
-                  <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
                 </div>
                 <div className="control-row">
                   <input
@@ -4599,16 +4603,16 @@ export default function DashboardPage() {
 
       {viewTab === 'manage' ? (
         <section className="panel manage-panel">
-          <div className="team-header">
+          <div className="shopify-section-head">
             <h3>Shipment</h3>
             <div className="action-row">
-              <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving}>Bulk Mark Shipped</button>
+              <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
+              <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
+              <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
+              {manageStatusFilter === 'readyForShipping' ? (
+                <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || !selectedManageOrderCount}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
+              ) : null}
             </div>
-          </div>
-          <div className="control-row">
-            <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
-            <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
-            <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
           </div>
           <div className="control-row">
             <input

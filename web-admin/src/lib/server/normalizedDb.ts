@@ -583,7 +583,9 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
   ordersRaw.forEach((order: any, orderIndex: number) => {
     const rawId = normalizeText(order?.id).replace(/^gid:\/\/shopify\/Order\//, '');
     const orderId = normalizeShopifyOrderId(order?.id, `O-shopify-history-${orderIndex + 1}`);
-    const lineItems = Array.isArray(order?.lineItems) ? order.lineItems : [];
+    const lineItems = Array.isArray(order?.lineItems) ? order.lineItems
+      : Array.isArray(order?.items) ? order.items
+      : [];
     const customerName = normalizeText(
       order?.customer?.displayName
       || order?.customer?.name
@@ -598,6 +600,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
     const status = previewOrderStatus(order);
     const totalItems = lineItems.reduce((sum: number, item: any) => sum + Math.max(1, Number(item?.quantity || 1)), 0);
     const orderValue = previewMoney(
+      order?.orderValue,
+      order?.order_value,
       order?.currentTotalPriceSet?.shopMoney?.amount,
       order?.totalPriceSet?.shopMoney?.amount,
       order?.totalPrice,
