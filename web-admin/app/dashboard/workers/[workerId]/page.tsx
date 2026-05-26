@@ -63,6 +63,7 @@ type TeamUser = WorkerRow & {
 };
 
 const formatMoney = (value: number) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`;
+const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 
 const formatDate = (value?: string) => {
   if (!value) return 'N/A';
@@ -189,9 +190,9 @@ export default function WorkerDetailsPage() {
     return payload.allOrders.flatMap((order) => order.items.flatMap((item) => {
       const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
       return timeline
-        .filter((entry) => Number(entry.workerId || 0) === workerId)
+        .filter((entry) => Number(entry.workerId || 0) === workerId && !!entry.completedAt)
         .map((entry) => {
-          const stamp = Date.parse(String(entry.completedAt || entry.startedAt || '')) || 0;
+          const stamp = Date.parse(String(entry.completedAt || '')) || 0;
           return {
             order,
             item,
@@ -220,7 +221,11 @@ export default function WorkerDetailsPage() {
     return {
       completed: completedFromSeries || workerEvents.length,
       earnings,
-      active: payload?.allOrders.flatMap((order) => order.items).filter((item) => Number(item.assignedWorkerId || 0) === workerId).length || 0,
+      active: payload?.allOrders
+        .flatMap((order) => order.items)
+        .filter((item) => Number(item.assignedWorkerId || 0) === workerId)
+        .filter((item) => !TERMINAL_STAGES.has(String(item.currentStage || '').trim()))
+        .length || 0,
     };
   }, [dailyRows, payload?.allOrders, workerEvents.length, workerId]);
 

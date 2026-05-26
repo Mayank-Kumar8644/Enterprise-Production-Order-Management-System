@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { listOrders } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
-import { listOrdersPageFromDb } from '@/lib/server/normalizedDb';
+import { listOrdersPageFromDb, syncShopifyPreviewPayloadToNormalized } from '@/lib/server/normalizedDb';
 import { SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState } from '@/lib/server/state';
 
@@ -17,10 +17,33 @@ export async function GET(request: Request) {
     const fulfillmentStatus = String(url.searchParams.get('fulfillmentStatus') || '').trim();
     const dateFrom = String(url.searchParams.get('dateFrom') || '').trim();
     const dateTo = String(url.searchParams.get('dateTo') || '').trim();
+    const syncRequested = url.searchParams.get('sync') === '1';
     const page = Math.max(1, Number(url.searchParams.get('page') || 1));
     const pageSize = Math.max(1, Number(url.searchParams.get('pageSize') || 50));
 
     const stateId = getStateIdFromRequest(request);
+    if (syncRequested && page === 1) {
+      try {
+        const updatedSince = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+        const previewPayload = await fetchShopifyPreviewPayload({
+          orderQuery: `updated_at:>=${updatedSince} status:any`,
+          timeoutMs: 12_000,
+          allowSlowFallback: true,
+          ordersFirst: 200,
+          ordersPageSize: 100,
+          lineItemsFirst: 80,
+          includeProducts: false,
+          includeCustomerDetails: true,
+          excludeTerminal: false,
+        });
+        if (previewPayload) {
+          await syncShopifyPreviewPayloadToNormalized(previewPayload);
+        }
+      } catch (syncError) {
+        console.warn('[orders] fast Shopify sync skipped:', (syncError as Error).message);
+      }
+    }
+
     const pagedOrders = await listOrdersPageFromDb({
       search,
       paymentType: paymentType || undefined,

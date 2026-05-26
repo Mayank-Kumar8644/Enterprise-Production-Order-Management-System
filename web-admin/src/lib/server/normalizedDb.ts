@@ -949,15 +949,19 @@ export async function getOrderDetailsFromDb(orderId: string) {
   const id = normalizeText(orderId);
   if (!id) return null;
 
-  const { data: order, error: orderError } = await supabase
+  let orderQuery = supabase
     .from('indubindu_orders')
     .select('*')
-    .eq('id', id)
-    .maybeSingle();
+    .limit(1);
+  orderQuery = /^\d+$/.test(id)
+    ? orderQuery.or(`id.eq.${id},order_number.eq.${id}`)
+    : orderQuery.eq('id', id);
+  const { data: orderRows, error: orderError } = await orderQuery;
   if (orderError) {
     if (okTableMissing(orderError)) return null;
     throw new Error(orderError.message);
   }
+  const order = orderRows?.[0] || null;
   if (!order) return null;
 
   const { data: items, error: itemsError } = await supabase

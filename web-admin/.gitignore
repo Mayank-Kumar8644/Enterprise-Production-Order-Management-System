@@ -3,3 +3,8 @@
 node_modules
 .env.local
 .env*.local
+supabase/.temp
+scratch/
+antigravity_summary.md
+backfill-local.log
+tsconfig.tsbuildinfo

@@ -978,13 +978,15 @@ function DashboardPageContent() {
     }
     try {
       const dashboardPath = forceSync ? '/api/dashboard?sync=1' : '/api/dashboard';
-      const [auth, data, teamSnapshot] = await Promise.all([
-        apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId),
-        apiGet<DashboardPayload>(dashboardPath, activeStateId),
-        canManageTeamUsers ? apiGet<TeamUser[]>('/api/users', activeStateId).catch(() => null) : Promise.resolve(null),
-      ]);
+      const data = await apiGet<DashboardPayload>(dashboardPath, activeStateId);
+      const [auth, teamSnapshot] = silent
+        ? [null, null] as const
+        : await Promise.all([
+          apiGet<{ user: SessionUser }>('/api/auth/me', activeStateId),
+          canManageTeamUsers ? apiGet<TeamUser[]>('/api/users', activeStateId).catch(() => null) : Promise.resolve(null),
+        ]);
 
-      setCurrentUser(auth.user);
+      if (auth?.user) setCurrentUser(auth.user);
 
       if (requestSeq !== dashboardLoadSeqRef.current) return null;
       let mergedPayload = data;
@@ -993,7 +995,7 @@ function DashboardPageContent() {
         return mergedPayload;
       });
       setFabricRules(data.productFabricRules || []);
-      if (!['admin', 'manager'].includes(auth.user.role)) {
+      if (auth?.user && !['admin', 'manager'].includes(auth.user.role)) {
         setTeamUsers([]);
         setTeamLoaded(false);
       } else if (Array.isArray(teamSnapshot)) {
@@ -1016,9 +1018,7 @@ function DashboardPageContent() {
       }
       return null;
     } finally {
-      if (requestSeq === dashboardLoadSeqRef.current) {
-        dashboardRefreshInFlightRef.current = false;
-      }
+      dashboardRefreshInFlightRef.current = false;
       if (!silent) {
         setLoading(false);
       }
@@ -1922,7 +1922,7 @@ function DashboardPageContent() {
         const matchingItems = allItems.filter((item) => {
           const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
           return timeline.some((entry) => {
-            const stamp = Date.parse(String(entry.completedAt || entry.startedAt || ''));
+            const stamp = Date.parse(String(entry.completedAt || ''));
             if (Number.isNaN(stamp) || stamp < from || stamp > to) return false;
             return Number(entry.workerId || 0) === workerId;
           });
@@ -1940,6 +1940,7 @@ function DashboardPageContent() {
         }, 0);
         const activeAssignment = allItems
           .filter((item) => Number(item.assignedWorkerId || 0) === workerId)
+          .filter((item) => !['shipped', 'delivered', 'cancelled'].includes(String(item.currentStage || item.workflowStatus || '').trim()))
           .map((item) => `${item.orderId} • ${item.productName} • ${item.currentStage}`)
           .slice(0, 3)
           .join(' | ') || 'Unassigned';
@@ -2911,9 +2912,24 @@ function DashboardPageContent() {
         // Ignore session storage errors.
       }
     }
+    void apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId)
+      .then((details) => {
+        if (typeof window === 'undefined') return;
+        window.sessionStorage.setItem(
+          `indubindu:web-admin:order-cache:${orderId}`,
+          JSON.stringify({
+            order: details.order,
+            readyInventory: details.readyInventory || [],
+            savedAt: new Date().toISOString(),
+          })
+        );
+      })
+      .catch(() => {
+        // The details page will display the API error if the full prefetch fails.
+      });
     void router.prefetch(`/dashboard/orders/${encodeURIComponent(orderId)}`);
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
-  }, [router, payload, ordersList]);
+  }, [router, payload, ordersList, stateId]);
 
   const pagedOrders = useMemo(() => ordersList?.orders || [], [ordersList]);
   const filteredOrderPageCount = useMemo(() => Math.max(1, Number(ordersList?.pageCount || 1)), [ordersList]);
