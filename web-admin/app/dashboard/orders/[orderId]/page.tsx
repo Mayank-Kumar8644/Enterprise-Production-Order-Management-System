@@ -256,7 +256,7 @@ export default function OrderDetailsPage() {
   const stateId = getWebStateId();
   const [cachedOrder] = useState(() => readCachedJson<{ order: OrderRow; readyInventory: ReadyInventoryRow[] }>(`${ORDER_CACHE_PREFIX}${orderId}`));
 
-  const [loading, setLoading] = useState(!cachedOrder?.order || !cachedOrder.order.items?.length);
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingItemIds, setSavingItemIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
@@ -321,7 +321,7 @@ export default function OrderDetailsPage() {
   }, [orderId, stateId, applyOrderPayload]);
 
   useEffect(() => {
-    void loadOrder({ background: Boolean(cachedOrder?.order?.items?.length) });
+    void loadOrder({ background: false });
   }, [loadOrder, cachedOrder]);
 
   const customerHistoryKey = useMemo(() => {

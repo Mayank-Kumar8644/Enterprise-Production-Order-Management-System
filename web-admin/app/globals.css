@@ -1256,6 +1256,96 @@ textarea {
   align-content: start;
 }
 
+.worker-stats-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.worker-stats-grid .stat-card {
+  min-height: 104px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.worker-stats-grid .stat-value {
+  margin-top: 4px;
+  font-size: clamp(24px, 2.8vw, 36px);
+}
+
+.wages-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.wages-card {
+  border: 1px solid #ead1d7;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fffafb, #fff);
+  padding: 14px;
+  box-shadow: var(--shadow);
+}
+
+.wages-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.wages-card-head p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #7d4f57;
+}
+
+.wages-worker-link {
+  font-size: 18px;
+}
+
+.wages-metric-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr 1fr 1.4fr;
+  gap: 10px;
+}
+
+.wages-metric {
+  border: 1px solid #f0dce0;
+  border-radius: 12px;
+  background: #fff;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+
+.wages-metric span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7d4f57;
+  font-weight: 700;
+}
+
+.wages-metric strong {
+  font-size: 14px;
+  line-height: 1.35;
+  color: var(--fg-deep);
+}
+
+.wages-assignment strong {
+  font-size: 12px;
+}
+
+@media (max-width: 980px) {
+  .worker-stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wages-metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 860px) {
   .worker-productivity-grid {
     grid-template-columns: 1fr;

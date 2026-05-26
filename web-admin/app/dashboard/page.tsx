@@ -5365,33 +5365,28 @@ function DashboardPageContent() {
               ) : null}
             </div>
           </div>
-          <div className="shopify-table-wrap">
-            <table className="shopify-table">
-              <thead>
-                <tr>
-                  <th>Worker</th>
-                  <th>Role</th>
-                  <th>Employee / Bank</th>
-                  <th>Completed</th>
-                  <th>Earnings</th>
-                  <th>Current Assignment</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pagedWagesRows.length ? pagedWagesRows.map((worker) => (
-                  <tr key={worker.id}>
-                    <td>{worker.name}</td>
-                    <td><span className="status-pill status-confirmed">{worker.role}</span></td>
-                    <td>{worker.employeeId || 'N/A'} / {worker.bankId || 'N/A'}</td>
-                    <td>{worker.completedInRange}</td>
-                    <td>Rs {worker.earningsInRange.toLocaleString('en-IN')}</td>
-                    <td>{worker.activeAssignment}</td>
-                  </tr>
-                )) : <tr><td colSpan={6}><p className="empty-text">No workers match these filters.</p></td></tr>}
-              </tbody>
-            </table>
-          </div>
-          {wagesRows.length > 10 ? (
+                <div className="wages-grid">
+                  {pagedWagesRows.length ? pagedWagesRows.map((worker) => (
+                    <article key={worker.id} className="wages-card">
+                      <div className="wages-card-head">
+                        <div>
+                          <Link className="link-btn wages-worker-link" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`}>
+                            {worker.name || 'Unnamed worker'}
+                          </Link>
+                          <p>{worker.role || 'worker'} • {worker.phone || 'No phone'} • {worker.email || 'No email'}</p>
+                        </div>
+                        <span className="status-pill status-confirmed">{worker.role || 'worker'}</span>
+                      </div>
+                      <div className="wages-metric-grid">
+                        <div className="wages-metric"><span>Employee / Bank</span><strong>{worker.employeeId || 'N/A'} / {worker.bankId || 'N/A'}</strong></div>
+                        <div className="wages-metric"><span>Completed</span><strong>{worker.completedInRange}</strong></div>
+                        <div className="wages-metric"><span>Earnings</span><strong>Rs {worker.earningsInRange.toLocaleString('en-IN')}</strong></div>
+                        <div className="wages-metric wages-assignment"><span>Current Assignment</span><strong>{worker.activeAssignment}</strong></div>
+                      </div>
+                    </article>
+                  )) : <div className="empty-text">No workers match these filters.</div>}
+                </div>
+                {wagesRows.length > 10 ? (
             <div className="pager-row">
               <button className="ghost-btn" onClick={() => setWagesPage((prev) => Math.max(1, prev - 1))} disabled={wagesPage <= 1}>Previous</button>
               <span>Page {Math.min(wagesPage, wagesPageCount)} / {wagesPageCount} • {wagesRows.length.toLocaleString('en-IN')} workers</span>

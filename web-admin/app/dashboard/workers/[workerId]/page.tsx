@@ -150,21 +150,24 @@ export default function WorkerDetailsPage() {
     let alive = true;
     setLoading(true);
     setError(null);
-    Promise.all([
-      apiGet<DashboardPayload>('/api/dashboard', stateId),
-      apiGet<TeamUser[]>('/api/users', stateId).catch(() => []),
-    ])
-      .then(([dashboard, users]) => {
+    apiGet<DashboardPayload>('/api/dashboard', stateId)
+      .then((dashboard) => {
         if (!alive) return;
         setPayload(dashboard);
-        setTeamUsers(users);
+        setLoading(false);
+        void apiGet<TeamUser[]>('/api/users', stateId)
+          .then((users) => {
+            if (!alive) return;
+            setTeamUsers(users);
+          })
+          .catch(() => {
+            // Team metadata is optional for the worker page.
+          });
       })
       .catch((err) => {
         if (!alive) return;
         setError((err as Error).message || 'Unable to load worker details.');
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
+        setLoading(false);
       });
     return () => {
       alive = false;
@@ -288,7 +291,7 @@ export default function WorkerDetailsPage() {
                   </div>
                 </div>
 
-                <section className="stats-grid">
+                <section className="stats-grid worker-stats-grid">
                   <article className="stat-card">
                     <span className="stat-label">Completed In Range</span>
                     <strong className="stat-value">{totals.completed}</strong>
@@ -307,7 +310,7 @@ export default function WorkerDetailsPage() {
                   </article>
                 </section>
 
-                <div className="reports-layout" style={{ marginTop: 14 }}>
+                <div className="reports-layout worker-reports-layout">
                   <article className="panel reports-panel">
                     <h3>Daily Earnings</h3>
                     <div className="shopify-table-wrap">
@@ -340,7 +343,6 @@ export default function WorkerDetailsPage() {
                           <tr>
                             <th>Order</th>
                             <th>Item</th>
-                            <th>Stage</th>
                             <th>Time</th>
                           </tr>
                         </thead>
@@ -349,10 +351,9 @@ export default function WorkerDetailsPage() {
                             <tr key={`${row.item.id}-${row.entry.stage}-${row.stamp}`}>
                               <td><Link className="link-btn" href={`/dashboard/orders/${encodeURIComponent(row.order.id)}`}>{row.order.orderNumber}</Link></td>
                               <td>{row.item.productName} • {row.item.sku} • {row.item.size}</td>
-                              <td><span className={`status-pill status-${row.entry.stage}`}>{formatStage(row.entry.stage)}</span></td>
                               <td>{formatDateTime(row.entry.completedAt || row.entry.startedAt)}</td>
                             </tr>
-                          )) : <tr><td colSpan={4}><p className="empty-text">No completed item activity in this range.</p></td></tr>}
+                          )) : <tr><td colSpan={3}><p className="empty-text">No completed item activity in this range.</p></td></tr>}
                         </tbody>
                       </table>
                     </div>
