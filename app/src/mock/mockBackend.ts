@@ -500,7 +500,20 @@ const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
   if (error) {
     throw error;
   }
+
+  try {
+    const channel = client.channel('dashboard-refresh');
+    await channel.send({
+      type: 'broadcast',
+      event: 'refresh',
+      payload: { timestamp: Date.now() },
+    });
+    client.removeChannel(channel);
+  } catch (err) {
+    console.warn('[broadcast] Failed to broadcast refresh signal:', err);
+  }
 };
+
 
 const syncMutationToPostgres = async (pathname: string, data: any) => {
   const client = supabaseWriteClient || supabaseClient;
@@ -526,7 +539,20 @@ const syncMutationToPostgres = async (pathname: string, data: any) => {
     };
     await client.from('indubindu_orders').update(patch).eq('id', data.id);
   }
+
+  try {
+    const channel = client.channel('dashboard-refresh');
+    await channel.send({
+      type: 'broadcast',
+      event: 'refresh',
+      payload: { timestamp: Date.now() },
+    });
+    client.removeChannel(channel);
+  } catch (err) {
+    console.warn('[broadcast] Failed to broadcast refresh signal:', err);
+  }
 };
+
 
 const normalizeDb = (db: MockDatabase): MockDatabase => ({
   users: db.users || [],

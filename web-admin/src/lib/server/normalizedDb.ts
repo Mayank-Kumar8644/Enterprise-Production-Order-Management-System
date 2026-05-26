@@ -13,6 +13,21 @@ const FREE_SIZE_TOKENS = ['NA', 'N/A', 'FREE', 'FREE SIZE', 'FREESIZE', 'ONE SIZ
 
 export const hasNormalizedDb = () => !!supabase;
 
+export async function broadcastRefreshSignal() {
+  if (!supabase) return;
+  try {
+    const channel = supabase.channel('dashboard-refresh');
+    await channel.send({
+      type: 'broadcast',
+      event: 'refresh',
+      payload: { timestamp: Date.now() },
+    });
+    supabase.removeChannel(channel);
+  } catch (err) {
+    console.warn('[broadcast] Failed to broadcast refresh signal:', err);
+  }
+}
+
 const chunk = <T,>(rows: T[], size = 500) => {
   const chunks: T[][] = [];
   for (let index = 0; index < rows.length; index += size) chunks.push(rows.slice(index, index + size));
@@ -1833,11 +1848,13 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
+  await broadcastRefreshSignal();
   return {
     order,
     items: items || [],
   };
 }
+
 
 const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
   const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
@@ -2144,8 +2161,10 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       }
     }
   }
+  await broadcastRefreshSignal();
   return data ? mapDbItem(data) : null;
 }
+
 
 export async function updateInventoryInDb(payload: Record<string, any>) {
   if (!supabase) return null;
@@ -2233,6 +2252,7 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
     .select('*')
     .maybeSingle();
   if (updateError) throw new Error(updateError.message);
+  await broadcastRefreshSignal();
   return {
     id: String(updated.id),
     sku: normalizeText(updated.product_code),
@@ -2312,6 +2332,7 @@ export async function createTeamUserInDb(payload: Record<string, any>) {
   const state = emptyState(users);
   const user = createTeamUser(state, payload);
   await upsertTeamUserToDb(user);
+  await broadcastRefreshSignal();
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 
@@ -2321,6 +2342,7 @@ export async function updateTeamUserInDb(userId: number, payload: Record<string,
   const state = emptyState(users);
   const user = updateTeamUser(state, userId, payload);
   await upsertTeamUserToDb(user);
+  await broadcastRefreshSignal();
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 
@@ -2330,5 +2352,6 @@ export async function removeTeamUserInDb(userId: number) {
   const state = emptyState(users);
   removeTeamUser(state, userId);
   await deleteTeamUserFromDb(userId);
+  await broadcastRefreshSignal();
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
