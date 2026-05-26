@@ -3,6 +3,7 @@ import { getDashboardPayload } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
 import { getDashboardPayloadFromDb, getDashboardStatsFromDb, syncShopifyPreviewPayloadToNormalized } from '@/lib/server/normalizedDb';
 import { fetchShopifyPreviewPayload, getStateIdFromRequest, loadState } from '@/lib/server/state';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from '@/lib/server/env';
 
 export async function GET(request: Request) {
   const auth = await requireRoles(request, ['admin', 'manager']);
@@ -39,7 +40,7 @@ export async function GET(request: Request) {
       skipSync: true,
     });
 
-    const payload = await getDashboardPayloadFromDb(state) || getDashboardPayload(state);
+    const payload: any = await getDashboardPayloadFromDb(state) || getDashboardPayload(state);
     const dbStats = await getDashboardStatsFromDb();
     if (dbStats) {
       payload.stats = {
@@ -47,6 +48,13 @@ export async function GET(request: Request) {
         ...dbStats,
       };
     }
+    
+    // Pass minimal supabase config to client so it can establish real-time connection
+    payload._supabase = {
+      url: SUPABASE_URL,
+      anonKey: SUPABASE_ANON_KEY
+    };
+    
     return ok(payload);
   } catch (error) {
     const details = (error as Error).message;
@@ -54,3 +62,4 @@ export async function GET(request: Request) {
     return fail('Unable to load dashboard data.', 500, details);
   }
 }
+

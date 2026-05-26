@@ -2151,10 +2151,26 @@ export async function saveState(
     throw new Error(`Failed to write state to Supabase: ${error.message}`);
   }
 
+  await broadcastRefreshSignal(supabaseClient);
   await syncNormalizedStateQuietly(normalized);
 
   return clone(normalized);
 }
+
+export async function broadcastRefreshSignal(client: SupabaseClient) {
+  try {
+    const channel = client.channel('dashboard-refresh');
+    await channel.send({
+      type: 'broadcast',
+      event: 'refresh',
+      payload: { timestamp: Date.now() },
+    });
+    client.removeChannel(channel);
+  } catch (err) {
+    console.warn('[broadcast] Failed to broadcast refresh signal:', err);
+  }
+}
+
 
 export async function mutateState(
   mutator: (state: AppState) => void | Promise<void>,

@@ -10,6 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } 
 import { displayCatalogCode, displaySizeLabel, sortSizes } from '@/lib/client/catalog';
 import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
+import { createClient } from '@supabase/supabase-js';
 
 type InventoryRow = {
   id: string;
@@ -1080,9 +1081,34 @@ function DashboardPageContent() {
   useEffect(() => {
     const timer = setInterval(() => {
       void loadDashboard(stateId, false, true);
-    }, 3000);
+    }, 60000); // Poll every 60s as a fallback
     return () => clearInterval(timer);
   }, [loadDashboard, stateId]);
+
+  const supabaseUrl = (payload as any)?._supabase?.url;
+  const supabaseAnonKey = (payload as any)?._supabase?.anonKey;
+
+  useEffect(() => {
+    if (!supabaseUrl || !supabaseAnonKey) return;
+
+    const client = createClient(supabaseUrl, supabaseAnonKey);
+    const channel = client.channel('dashboard-refresh');
+    
+    channel
+      .on('broadcast', { event: 'refresh' }, () => {
+        // Trigger a silent background refresh immediately
+        void loadDashboard(stateId, false, true);
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          console.log('[dashboard] Subscribed to real-time refresh broadcast');
+        }
+      });
+
+    return () => {
+      void client.removeChannel(channel);
+    };
+  }, [supabaseUrl, supabaseAnonKey, loadDashboard, stateId]);
 
   const dashboardLoadingShell = (
     <main className="page-shell">
