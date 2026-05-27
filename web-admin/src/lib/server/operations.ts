@@ -614,19 +614,28 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
         throw new Error(`Only ${expectedRole} workers can be assigned in ${nextStage}.`);
       }
 
-      const busyItem = state.items.find((entry) => {
+      const isReworkItem = ['readyForRework', 'inRework', 'rework'].includes(nextStage);
+      if (!isReworkItem) {
+        const pendingReworks = state.items.filter(entry => 
+          entry.id !== item.id && 
+          Number(entry.assignedWorkerId || 0) === resolvedWorkerId &&
+          ['readyForRework', 'inRework', 'rework'].includes(String(entry.currentStage || entry.workflowStatus || ''))
+        );
+        if (pendingReworks.length > 0) {
+          const firstRework = pendingReworks[0];
+          throw new Error(`You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
+        }
+      }
+
+      const activeAssignment = state.items.find((entry) => {
         if (entry.id === item.id) return false;
         if (Number(entry.assignedWorkerId || 0) !== resolvedWorkerId) return false;
         const stage = String(entry.currentStage || entry.workflowStatus || '');
         if (TERMINAL_STAGES.has(stage)) return false;
-        return MANUFACTURING_ACTIVE_STAGES.has(stage);
+        return ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework'].includes(stage);
       });
-      if (busyItem) {
-        const stage = String(busyItem.currentStage || busyItem.workflowStatus || '');
-        if (stage === 'readyForRework' || stage === 'inRework' || stage === 'rework') {
-          throw new Error(`You have pending rework. Please complete item #${busyItem.id.split('-').pop() || busyItem.id} before starting new work.`);
-        }
-        throw new Error('Selected worker already has an active manufacturing task.');
+      if (activeAssignment) {
+        throw new Error(`Finish active task first — worker has item '${activeAssignment.productName || 'in progress'}' currently in progress.`);
       }
 
       item.assignedWorkerId = resolvedWorkerId;
@@ -689,19 +698,28 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       throw new Error(`Only ${expectedRole} workers can be assigned in ${currentStage}.`);
     }
 
-    const busyItem = state.items.find((entry) => {
+    const isReworkItem = ['readyForRework', 'inRework', 'rework'].includes(currentStage);
+    if (!isReworkItem) {
+      const pendingReworks = state.items.filter(entry => 
+        entry.id !== item.id && 
+        Number(entry.assignedWorkerId || 0) === workerId &&
+        ['readyForRework', 'inRework', 'rework'].includes(String(entry.currentStage || entry.workflowStatus || ''))
+      );
+      if (pendingReworks.length > 0) {
+        const firstRework = pendingReworks[0];
+        throw new Error(`You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
+      }
+    }
+
+    const activeAssignment = state.items.find((entry) => {
       if (entry.id === item.id) return false;
       if (Number(entry.assignedWorkerId || 0) !== workerId) return false;
       const stage = String(entry.currentStage || entry.workflowStatus || '');
       if (TERMINAL_STAGES.has(stage)) return false;
-      return MANUFACTURING_ACTIVE_STAGES.has(stage);
+      return ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework'].includes(stage);
     });
-    if (busyItem) {
-      const stage = String(busyItem.currentStage || busyItem.workflowStatus || '');
-      if (stage === 'readyForRework' || stage === 'inRework' || stage === 'rework') {
-        throw new Error(`You have pending rework. Please complete item #${busyItem.id.split('-').pop() || busyItem.id} before starting new work.`);
-      }
-      throw new Error('Selected worker already has an active manufacturing task.');
+    if (activeAssignment) {
+      throw new Error(`Finish active task first — worker has item '${activeAssignment.productName || 'in progress'}' currently in progress.`);
     }
 
     item.assignedWorkerId = workerId;
