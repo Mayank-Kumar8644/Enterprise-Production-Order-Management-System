@@ -227,7 +227,8 @@ export const ItemDetailScreen = () => {
           const assignedList = Array.isArray(assignedRes.data) ? assignedRes.data : [];
           const activeAssigned = assignedList.find((entry: ManufacturingItem) => {
             const stage = resolveEffectiveStage(entry);
-            return entry.id !== nextItem?.id && ASSIGNABLE_ROLES_BY_STAGE[stage]?.includes(user.role as any);
+            const isActiveState = ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework'].includes(stage);
+            return entry.id !== nextItem?.id && isActiveState;
           }) || null;
           setActiveAssignedItem(activeAssigned);
         } else {

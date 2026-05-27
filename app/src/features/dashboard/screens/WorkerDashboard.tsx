@@ -174,7 +174,10 @@ export const WorkerDashboard = () => {
     let base = stageFilter === 'all' ? filtered : filtered.filter((item) => getEffectiveStage(item) === stageFilter);
     // User Request: Hide confirmed orders from the "All" manufacturing view
     if (stageFilter === 'all') {
-      base = base.filter(i => getEffectiveStage(i) !== 'confirmed');
+      base = base.filter(i => {
+        const effStage = getEffectiveStage(i);
+        return effStage !== 'confirmed' && effStage !== 'readyForRework';
+      });
     }
     // Only show items assigned to the current worker
     base = base.filter((i) => i.assignedWorkerId === user?.id);

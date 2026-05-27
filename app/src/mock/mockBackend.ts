@@ -2344,8 +2344,9 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     const workerRecord = db.users.find(entry => entry.id === workerId);
     if (workerRecord) {
       const isReworkStage = ['readyForRework', 'inRework', 'rework'].includes(previousStage) || ['inRework', 'rework'].includes(nextStage);
+      
       if (!isReworkStage) {
-        // Only block starting a NORMAL item if there are pending reworks
+        // Block starting a NORMAL item if there are pending reworks
         const pendingReworks = db.items.filter(entry => 
           entry.id !== item.id && 
           entry.assignedWorkerId !== undefined && entry.assignedWorkerId !== null && Number(entry.assignedWorkerId) === workerId &&
@@ -2355,18 +2356,17 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
           const firstRework = pendingReworks[0];
           throw createError(config, 409, `You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
         }
-
-        // Only block starting a NORMAL item if another NORMAL item is active
-        const activeNormal = db.items.find(entry => 
-          entry.id !== item.id && 
-          isWorkerBusyWithItem(workerRecord, entry) &&
-          !['readyForRework', 'inRework', 'rework'].includes(entry.currentStage)
-        );
-        if (activeNormal) {
-          throw createError(config, 409, `Finish stitching first — You still have an active item '${activeNormal.productName || 'in progress'}'. Please complete it and send it to QC before starting new work.`);
-        }
       }
-      // If starting a rework, we don't block even if they have a normal item or other reworks active.
+
+      // Block ANY start if they have ANY active item (normal or rework)
+      const activeAssignment = db.items.find(entry => 
+        entry.id !== item.id && 
+        isWorkerBusyWithItem(workerRecord, entry) &&
+        !['readyForRework'].includes(entry.currentStage) // readyForRework is not active
+      );
+      if (activeAssignment) {
+        throw createError(config, 409, `Finish active task first — worker still has an active item '${activeAssignment.productName || 'in progress'}'. Please complete it before starting another.`);
+      }
     }
   }
 
@@ -2430,7 +2430,7 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
   if (!approved && !originalTailor) {
     throw createError(config, 409, 'Cannot find the original tailor for rework assignment.');
   }
-  setItemStage(item, approved ? 'readyForShipping' : 'inRework');
+  setItemStage(item, approved ? 'readyForShipping' : 'readyForRework');
   if (approved) {
     item.assignedWorkerId = undefined;
     item.assignedWorkerName = undefined;
@@ -2624,15 +2624,15 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
       const firstRework = pendingReworks[0];
       throw createError(config, 409, `You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
     }
+  }
 
-    const activeNormal = db.items.find(entry => 
-      entry.id !== item.id && 
-      isWorkerBusyWithItem(worker, entry) &&
-      !['readyForRework', 'inRework', 'rework'].includes(entry.currentStage)
-    );
-    if (activeNormal) {
-      throw createError(config, 409, `Finish stitching first — worker still has an active item '${activeNormal.productName || 'in progress'}'. Please complete it and send it to QC before assigning new work.`);
-    }
+  const activeAssignment = db.items.find(entry => 
+    entry.id !== item.id && 
+    isWorkerBusyWithItem(worker, entry) &&
+    !['readyForRework'].includes(entry.currentStage)
+  );
+  if (activeAssignment) {
+    throw createError(config, 409, `Finish active task first — worker still has an active item '${activeAssignment.productName || 'in progress'}'. Please complete it before assigning new work.`);
   }
 
   item.assignedWorkerId = body.workerId || undefined;
