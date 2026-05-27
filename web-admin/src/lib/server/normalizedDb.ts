@@ -2208,7 +2208,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const approved = !!payload.approved;
     const rejectionReason = normalizeText(payload.rejectionReason);
     if (!approved && !rejectionReason) throw new Error('Rejection reason is required for QC rejection.');
-    const next = approved ? 'readyForShipping' : 'inRework';
+    const next = approved ? 'readyForShipping' : 'readyForRework';
     patch.workflow_status = next;
     rawPatch.currentStage = next;
     rawPatch.workflowStatus = next;
