@@ -521,7 +521,7 @@ export const WorkerDashboard = () => {
               style={[s.periodBtn, periodFilter === 'week' && s.periodBtnActive]}
               onPress={() => { setPeriodFilter('week'); setCompletedPage(1); }}
             >
-              <Text style={[s.periodBtnText, periodFilter === 'week' && s.periodBtnTextActive]}>THIS WEEK</Text>
+              <Text style={[s.periodBtnText, periodFilter === 'week' && s.periodBtnTextActive]}>WEEK</Text>
               <View style={[s.periodBadge, periodFilter === 'week' && s.periodBadgeActive]}>
                 <Text style={[s.periodBadgeText, periodFilter === 'week' && s.periodBadgeTextActive]}>{completedWeekItems.length}</Text>
               </View>
@@ -531,7 +531,7 @@ export const WorkerDashboard = () => {
               style={[s.periodBtn, periodFilter === 'month' && s.periodBtnActive]}
               onPress={() => { setPeriodFilter('month'); setCompletedPage(1); }}
             >
-              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>THIS MONTH</Text>
+              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>MONTH</Text>
               <View style={[s.periodBadge, periodFilter === 'month' && s.periodBadgeActive]}>
                 <Text style={[s.periodBadgeText, periodFilter === 'month' && s.periodBadgeTextActive]}>{completedMonthItems.length}</Text>
               </View>
@@ -711,7 +711,7 @@ const s = StyleSheet.create({
   periodSelectionRow: { flexDirection: 'row', gap: 8, marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   periodBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, paddingHorizontal: 4, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
   periodBtnActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
-  periodBtnText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.3 },
+  periodBtnText: { fontSize: 10, color: Colors.textMuted, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.2 },
   periodBtnTextActive: { color: Colors.white },
   periodBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: Radius.sm, backgroundColor: Colors.bg0 },
   periodBadgeActive: { backgroundColor: Colors.white },
