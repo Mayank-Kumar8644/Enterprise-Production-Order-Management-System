@@ -13,7 +13,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
-import { refreshActiveDatabase } from '../../../mock/mockBackend';
+import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -218,54 +218,12 @@ export const WorkerDashboard = () => {
     return completionEntry?.completedAt ? getKolkataLocalDateString(completionEntry.completedAt) : '';
   };
 
-  const getMobileItemEarning = (item: ManufacturingItem) => {
-    if (user?.role !== 'tailor') {
-      const staticRates: Record<string, number> = {
-        cutting: 140,
-        handwork: 160,
-        qc: 110,
-      };
-      return staticRates[user?.role || ''] || 0;
-    }
-
-    const rates = {
-      kurta_set: 200,
-      kurta: 100,
-      pants: 100,
-      top: 100,
-      dress: 140,
-      saree_dress: 200,
-      jackets_full: 240,
-      jackets_half: 140,
-    };
-
-    const pType = String(item.productType || '').trim().toUpperCase();
-    const pName = String(item.productName || '').trim().toLowerCase();
-
-    if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
-      return rates.saree_dress;
-    }
-    if (pType === 'KURTASET' || pName.includes('kurta set')) {
-      return rates.kurta_set;
-    }
-    if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
-      return rates.kurta;
-    }
-    if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
-      return rates.pants;
-    }
-    if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
-      return rates.top;
-    }
-    if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
-      const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
-      return isHalf ? rates.jackets_half : rates.jackets_full;
-    }
-    if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
-      return rates.dress;
-    }
-    return 180;
-  };
+  // Delegate to the authoritative rate engine in mockBackend which uses:
+  // - SKU prefix matching (KS > KK > KP > TP > DS/DR > SD > JK/KJ)
+  // - Supabase-synced live rates for the current month
+  // - Kolkata-timezone month lock (previous months use frozen default rates)
+  // - Component-sum for jackets (Fabric Selection + Palla Cutting + Palla Press + Buttons, +Foam if quilted)
+  const getMobileItemEarning = (item: ManufacturingItem) => getWorkerItemEarningRate(user?.role as any, item);
 
   const completedTodayItems = useMemo(() => {
     const todayStr = todayStamp();
