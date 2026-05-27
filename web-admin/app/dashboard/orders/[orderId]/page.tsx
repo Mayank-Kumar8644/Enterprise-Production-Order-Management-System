@@ -260,7 +260,8 @@ export default function OrderDetailsPage() {
   const [saving, setSaving] = useState(false);
   const [savingItemIds, setSavingItemIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<Array<{ id: string, type: 'info'|'success'|'error', message: string, persist?: boolean }>>([]);
+  const [actionStates, setActionStates] = useState<Record<string, 'processing' | 'success'>>({});
   const [order, setOrder] = useState<OrderRow | null>(cachedOrder?.order || null);
   const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>(cachedOrder?.readyInventory || []);
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
@@ -270,10 +271,32 @@ export default function OrderDetailsPage() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
-  const setInfo = useCallback((message: string) => {
-    setNotice(message);
-    setTimeout(() => setNotice(null), 2400);
+  const showNotice = useCallback((type: 'info' | 'success' | 'error', message: string, options?: { persist?: boolean; durationMs?: number; id?: string }) => {
+    const toastId = options?.id || Math.random().toString(36).substring(7);
+    setToasts((prev) => {
+      const existing = prev.find(t => t.id === toastId);
+      if (existing) {
+        return prev.map(t => t.id === toastId ? { ...t, type, message, persist: options?.persist } : t);
+      }
+      return [...prev, { id: toastId, type, message, persist: options?.persist }];
+    });
+
+    if (!options?.persist) {
+      const duration = Math.max(1400, Number(options?.durationMs || 2800));
+      setTimeout(() => {
+        setToasts((prev) => prev.filter(t => t.id !== toastId));
+      }, duration);
+    }
+    return toastId;
   }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter(t => t.id !== id));
+  }, []);
+
+  const setInfo = useCallback((message: string) => {
+    showNotice('info', message);
+  }, [showNotice]);
 
   const applyOrderPayload = useCallback((payload: OrderDetailsPayload) => {
     const found = payload.order;
@@ -303,7 +326,7 @@ export default function OrderDetailsPage() {
     }
     setError(null);
     if (!options?.background) {
-      setNotice(null);
+      // removed
     }
     try {
       const payload = await apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId);
@@ -457,18 +480,33 @@ export default function OrderDetailsPage() {
 
   const confirmOrder = useCallback(async () => {
     if (!order) return;
-    setSaving(true);
+    const actionKey = 'confirm';
+    setActionStates((prev) => ({ ...prev, [actionKey]: 'processing' }));
     setError(null);
+
+    // Optimistic
+    const prevStatus = order.status;
+    setOrder((prev) => prev ? { ...prev, status: 'inManufacturing' } : prev);
+    const toastId = showNotice('info', 'Confirming order...', { persist: true });
+
     try {
       const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, { action: 'confirm' }, stateId);
+      
+      setActionStates((prev) => ({ ...prev, [actionKey]: 'success' }));
+      setTimeout(() => {
+         setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      }, 1000);
+
       applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
-      setInfo('Order confirmed.');
+      showNotice('success', 'Order confirmed.', { persist: true, id: toastId });
     } catch (err) {
-      setError((err as Error).message || 'Unable to confirm order.');
-    } finally {
-      setSaving(false);
+      setOrder((prev) => prev ? { ...prev, status: prevStatus } : prev);
+      setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      const msg = (err as Error).message || 'Unable to confirm order.';
+      setError(msg);
+      showNotice('error', msg, { persist: true, id: toastId });
     }
-  }, [order, stateId, applyOrderPayload, readyInventory, setInfo]);
+  }, [order, stateId, applyOrderPayload, readyInventory, showNotice]);
 
   const saveTimelineComment = useCallback(async () => {
     if (!order) return;
@@ -543,7 +581,16 @@ export default function OrderDetailsPage() {
       </header>
 
       {error ? <p className="error-banner">{error}</p> : null}
-      {notice ? <p className="field-hint">{notice}</p> : null}
+      {toasts.length > 0 ? (
+        <div className="toast-container">
+          {toasts.map(toast => (
+            <div key={toast.id} className={`floating-notice notice-${toast.type}`}>
+              <span>{toast.message}</span>
+              <button className="toast-close" onClick={() => dismissToast(toast.id)}>✕</button>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       <section className="shopify-shell">
         <aside className="shopify-sidebar">
@@ -580,7 +627,9 @@ export default function OrderDetailsPage() {
                       </a>
                     ) : null}
                     {canConfirm ? (
-                      <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving}>Confirm Order</button>
+                      <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving || !!actionStates['confirm']}>
+                        {actionStates['confirm'] === 'processing' ? 'Confirming...' : actionStates['confirm'] === 'success' ? '✓ Success' : 'Confirm Order'}
+                      </button>
                     ) : null}
                   </div>
                 </div>

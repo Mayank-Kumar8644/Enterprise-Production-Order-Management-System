@@ -857,12 +857,18 @@ textarea {
   font-weight: 700;
 }
 
-.floating-notice {
+.toast-container {
   position: fixed;
   right: 20px;
   bottom: 20px;
   z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   max-width: min(440px, calc(100vw - 32px));
+}
+
+.floating-notice {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -872,6 +878,21 @@ textarea {
   border: 1px solid transparent;
   font-size: 13px;
   font-weight: 800;
+  position: relative;
+}
+
+.toast-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 16px;
+  cursor: pointer;
+  padding: 0 4px;
+  margin-left: auto;
+  opacity: 0.6;
+}
+.toast-close:hover {
+  opacity: 1;
 }
 
 .notice-info {

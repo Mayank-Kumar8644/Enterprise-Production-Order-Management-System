@@ -810,7 +810,9 @@ function DashboardPageContent() {
   }, [selectedManageOrders]);
   const [exportingCodes, setExportingCodes] = useState(false);
   const [exportProgressLabel, setExportProgressLabel] = useState('');
-  const [floatingNotice, setFloatingNotice] = useState<{ type: 'info' | 'success' | 'error'; message: string } | null>(null);
+  const [toasts, setToasts] = useState<Array<{ id: string, type: 'info' | 'success' | 'error', message: string, persist?: boolean }>>([]);
+  const [actionStates, setActionStates] = useState<Record<string, 'processing' | 'success'>>({});
+  const optimisticPatchesRef = useRef<Record<string, { timestamp: number, patch: any }>>({});
   const [syncingOrders, setSyncingOrders] = useState(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(null);
@@ -837,21 +839,27 @@ function DashboardPageContent() {
     return false;
   }, [currentUser?.role]);
 
-  const showNotice = useCallback((type: 'info' | 'success' | 'error', message: string, options?: { persist?: boolean; durationMs?: number }) => {
-    if (noticeTimerRef.current) {
-      clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
+  const showNotice = useCallback((type: 'info' | 'success' | 'error', message: string, options?: { persist?: boolean; durationMs?: number; id?: string }) => {
+    const toastId = options?.id || Math.random().toString(36).substring(7);
+    setToasts((prev) => {
+      const existing = prev.find(t => t.id === toastId);
+      if (existing) {
+        return prev.map(t => t.id === toastId ? { ...t, type, message, persist: options?.persist } : t);
+      }
+      return [...prev, { id: toastId, type, message, persist: options?.persist }];
+    });
+
+    if (!options?.persist) {
+      const duration = Math.max(1400, Number(options?.durationMs || 2800));
+      setTimeout(() => {
+        setToasts((prev) => prev.filter(t => t.id !== toastId));
+      }, duration);
     }
+    return toastId;
+  }, []);
 
-    setFloatingNotice({ type, message });
-
-    if (options?.persist) return;
-
-    const duration = Math.max(1400, Number(options?.durationMs || 2800));
-    noticeTimerRef.current = setTimeout(() => {
-      setFloatingNotice(null);
-      noticeTimerRef.current = null;
-    }, duration);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter(t => t.id !== id));
   }, []);
 
   const navigateTab = useCallback((tab: ViewTab) => {
@@ -1643,45 +1651,83 @@ function DashboardPageContent() {
   const runOrderAction = async (orderId: string, action: 'confirm' | 'ship' | 'deliver' | 'cancel' | 'restore') => {
     if (!ensureWritableState()) return;
 
-    setSaving(true);
+    const actionKey = `${orderId}-${action}`;
+    setActionStates((prev) => ({ ...prev, [actionKey]: 'processing' }));
     setError(null);
+
+    // Optimistic Update
+    const currentOrder = payload?.allOrders.find(o => o.id === orderId);
+    const previousStatus = currentOrder?.status;
+    let cancelReason = '';
+    
+    if (action === 'cancel') {
+      cancelReason = window.prompt('Cancellation reason is required', 'Customer requested cancellation') || '';
+      if (!cancelReason.trim()) {
+        setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+        return;
+      }
+    }
+
+    if (currentOrder) {
+      const optimisticOrder = { ...currentOrder };
+      if (action === 'ship') optimisticOrder.status = 'shipped';
+      else if (action === 'deliver') optimisticOrder.status = 'delivered';
+      else if (action === 'confirm') optimisticOrder.status = 'inManufacturing';
+      else if (action === 'cancel') {
+        optimisticOrder.status = 'cancelled';
+        optimisticOrder.cancelReason = cancelReason.trim();
+      }
+      else if (action === 'restore') optimisticOrder.status = 'pendingConfirmation';
+      
+      applyOrderPatch(optimisticOrder);
+      optimisticPatchesRef.current[orderId] = { timestamp: Date.now(), patch: optimisticOrder };
+    }
+
+    const toastId = showNotice('info', 'Updating order...', { persist: true });
+
     try {
-      const payload: Record<string, unknown> = { action };
+      const apiPayload: Record<string, unknown> = { action };
 
       if (action === 'ship' || action === 'deliver') {
-        payload.workerId = currentUser?.id;
-        payload.workerName = currentUser?.name;
+        apiPayload.workerId = currentUser?.id;
+        apiPayload.workerName = currentUser?.name;
       }
 
       if (action === 'ship') {
-        payload.shippingMethod = shippingMethod || activeOrder?.shippingMethod || undefined;
-        payload.awbNumber = awbNumber || activeOrder?.awbNumber || undefined;
+        apiPayload.shippingMethod = shippingMethod || activeOrder?.shippingMethod || undefined;
+        apiPayload.awbNumber = awbNumber || activeOrder?.awbNumber || undefined;
       }
 
       if (action === 'cancel') {
-        const cancelReason = window.prompt('Cancellation reason is required', 'Customer requested cancellation') || '';
-        if (!cancelReason.trim()) {
-          throw new Error('Cancellation reason is required.');
-        }
-        payload.cancelReason = cancelReason.trim();
+        apiPayload.cancelReason = cancelReason.trim();
       }
 
-      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, payload, stateId);
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, apiPayload, stateId);
+      
+      setActionStates((prev) => ({ ...prev, [actionKey]: 'success' }));
+      setTimeout(() => {
+         setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      }, 1000);
+
       const updatedOrder = updated?.order;
       if (updatedOrder) {
         applyOrderPatch(updatedOrder);
         (updatedOrder.items || []).forEach((item) => applyItemPatch(item));
+        optimisticPatchesRef.current[orderId] = { timestamp: Date.now(), patch: updatedOrder };
       } else {
         await loadOrdersPage();
       }
-      if (activeOrder) setActiveOrderId(activeOrder.id);
-      showNotice('success', 'Order status updated.');
+      
+      showNotice('success', 'Order status updated.', { persist: true, id: toastId });
     } catch (err) {
+      if (currentOrder && previousStatus) {
+         applyOrderPatch({ ...currentOrder, status: previousStatus });
+      }
+      setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      
       const message = (err as Error).message || 'Could not update order.';
       setError(message);
-      showNotice('error', message, { durationMs: 5000 });
-    } finally {
-      setSaving(false);
+      showNotice('error', message, { persist: true, id: toastId });
     }
   };
 
@@ -3739,10 +3785,15 @@ function DashboardPageContent() {
 
         {error ? <p className="error-banner">{error}</p> : null}
 
-        {floatingNotice ? (
-          <div className={`floating-notice notice-${floatingNotice.type}`}>
-            {syncingOrders && floatingNotice.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
-            <span>{floatingNotice.message}</span>
+        {toasts.length > 0 ? (
+          <div className="toast-container">
+            {toasts.map(toast => (
+              <div key={toast.id} className={`floating-notice notice-${toast.type}`}>
+                {syncingOrders && toast.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
+                <span>{toast.message}</span>
+                <button className="toast-close" onClick={() => dismissToast(toast.id)}>✕</button>
+              </div>
+            ))}
           </div>
         ) : null}
 
@@ -4679,10 +4730,15 @@ function DashboardPageContent() {
 
       {error ? <p className="error-banner">{error}</p> : null}
 
-      {floatingNotice ? (
-        <div className={`floating-notice notice-${floatingNotice.type}`}>
-          {syncingOrders && floatingNotice.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
-          <span>{floatingNotice.message}</span>
+      {toasts.length > 0 ? (
+        <div className="toast-container">
+          {toasts.map(toast => (
+            <div key={toast.id} className={`floating-notice notice-${toast.type}`}>
+              {syncingOrders && toast.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
+              <span>{toast.message}</span>
+              <button className="toast-close" onClick={() => dismissToast(toast.id)}>✕</button>
+            </div>
+          ))}
         </div>
       ) : null}
 
@@ -4778,20 +4834,30 @@ function DashboardPageContent() {
                   ) : null}
                 </div>
                 <div className="action-row">
-                  {activeOrder.status === 'pendingConfirmation' ? (
-                    <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || isShopifyReadOnly}>Confirm</button>
+                  {activeOrder.status === 'pendingConfirmation' || actionStates[`${activeOrder.id}-confirm`] ? (
+                    <button className="solid-btn" onClick={() => void runOrderAction(activeOrder.id, 'confirm')} disabled={saving || !!actionStates[`${activeOrder.id}-confirm`] || isShopifyReadOnly}>
+                      {actionStates[`${activeOrder.id}-confirm`] === 'processing' ? 'Confirming...' : actionStates[`${activeOrder.id}-confirm`] === 'success' ? '✓ Success' : 'Confirm'}
+                    </button>
                   ) : null}
-                  {['inManufacturing', 'readyForShipping'].includes(activeOrder.status) && !hasPendingInventoryDecision ? (
-                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || isShopifyReadOnly}>Mark Shipped</button>
+                  {(['inManufacturing', 'readyForShipping'].includes(activeOrder.status) || actionStates[`${activeOrder.id}-ship`]) && !hasPendingInventoryDecision ? (
+                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'ship')} disabled={saving || !!actionStates[`${activeOrder.id}-ship`] || isShopifyReadOnly}>
+                      {actionStates[`${activeOrder.id}-ship`] === 'processing' ? 'Processing...' : actionStates[`${activeOrder.id}-ship`] === 'success' ? '✓ Success' : 'Mark Shipped'}
+                    </button>
                   ) : null}
-                  {activeOrder.status === 'shipped' ? (
-                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving || isShopifyReadOnly}>Mark Delivered</button>
+                  {activeOrder.status === 'shipped' || actionStates[`${activeOrder.id}-deliver`] ? (
+                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'deliver')} disabled={saving || !!actionStates[`${activeOrder.id}-deliver`] || isShopifyReadOnly}>
+                      {actionStates[`${activeOrder.id}-deliver`] === 'processing' ? 'Processing...' : actionStates[`${activeOrder.id}-deliver`] === 'success' ? '✓ Success' : 'Mark Delivered'}
+                    </button>
                   ) : null}
-                  {isAdminView && !['cancelled', 'delivered'].includes(activeOrder.status) ? (
-                    <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving || isShopifyReadOnly}>Cancel</button>
+                  {isAdminView && (!['cancelled', 'delivered'].includes(activeOrder.status) || actionStates[`${activeOrder.id}-cancel`]) ? (
+                    <button className="danger-btn" onClick={() => void runOrderAction(activeOrder.id, 'cancel')} disabled={saving || !!actionStates[`${activeOrder.id}-cancel`] || isShopifyReadOnly}>
+                      {actionStates[`${activeOrder.id}-cancel`] === 'processing' ? 'Cancelling...' : actionStates[`${activeOrder.id}-cancel`] === 'success' ? '✓ Cancelled' : 'Cancel'}
+                    </button>
                   ) : null}
-                  {activeOrder.status === 'cancelled' ? (
-                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'restore')} disabled={saving || isShopifyReadOnly}>Restore (within 2 days)</button>
+                  {activeOrder.status === 'cancelled' || actionStates[`${activeOrder.id}-restore`] ? (
+                    <button className="ghost-btn" onClick={() => void runOrderAction(activeOrder.id, 'restore')} disabled={saving || !!actionStates[`${activeOrder.id}-restore`] || isShopifyReadOnly}>
+                      {actionStates[`${activeOrder.id}-restore`] === 'processing' ? 'Restoring...' : actionStates[`${activeOrder.id}-restore`] === 'success' ? '✓ Restored' : 'Restore (within 2 days)'}
+                    </button>
                   ) : null}
                 </div>
                 {hasPendingInventoryDecision ? (
@@ -4996,7 +5062,9 @@ function DashboardPageContent() {
                       >
                         {savingItemNoteIds[item.id] ? 'Saving Note...' : 'Save Note'}
                       </button>
-                      <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving || isShopifyReadOnly}>Save Item</button>
+                      <button className="solid-btn" onClick={() => void saveItem(item)} disabled={saving || !!actionStates[`save-item-${item.id}`] || isShopifyReadOnly}>
+                        {actionStates[`save-item-${item.id}`] === 'processing' ? 'Saving...' : actionStates[`save-item-${item.id}`] === 'success' ? '✓ Saved' : 'Save Item'}
+                      </button>
                     </div>
                   </article>
                 );})}
