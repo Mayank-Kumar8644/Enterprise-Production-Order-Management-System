@@ -54,7 +54,6 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
   readyForHandwork: 'handwork',
   inHandwork: 'handwork',
   readyForQc: 'qc',
-  readyForPackaging: 'packing',
   inPackaging: 'packing',
   readyForShipping: 'packing',
 };
@@ -90,7 +89,6 @@ const MANUFACTURING_QUEUE_STAGES = new Set([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
-  'readyForPackaging',
   'inPackaging',
   'readyForShipping',
 ]);

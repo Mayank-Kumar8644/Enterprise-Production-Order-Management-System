@@ -60,6 +60,13 @@ export const productionCodesForCatalogCode = (value: unknown) => {
 
 const DUAL_SET_PATTERN = /^KS\d{1,3}[A-Z]\d{2,5}D$/;
 
+const buildCanonicalBarcode = (orderId: string, itemId: string) => {
+  const orderToken = normalizeText(orderId).toUpperCase();
+  const itemToken = normalizeText(itemId).toUpperCase();
+  if (!orderToken || !itemToken) return '';
+  return `${orderToken}-${itemToken}`;
+};
+
 const splitProductionPiecesForCatalogCode = (value: unknown) => {
   const sourceSku = extractCatalogCode(value) || normalizeText(value).toUpperCase();
   // KS dual-SKU items are now kept as a single production piece in the database.
@@ -505,7 +512,7 @@ export async function syncNormalizedState(state: AppState, options?: { affectedO
         inventory_status: item.inventoryStatus || null,
         inventory_used: typeof item.inventoryUsed === 'boolean' ? item.inventoryUsed : null,
         inventory_quantity_used: Math.max(0, Number(item.inventoryQuantityUsed || 0)),
-        item_notes: normalizeText(item.itemNotes || item.customerNote) || null,
+        item_notes: normalizeText(item.itemNotes) || null,
         created_at: normalizeText(item.createdAt) || now,
         due_date: normalizeText(item.dueDate).slice(0, 10) || null,
         raw: mergeRaw(item, rawPatch),
@@ -1887,8 +1894,8 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used ?? raw.inventoryQuantityUsed ?? 0)),
     inventoryStatus: normalizeText(item.inventory_status) as any || raw.inventoryStatus || undefined,
     inventorySource: normalizeText(raw.inventorySource) || undefined,
-    itemNotes: normalizeText(item.item_notes) || normalizeText(raw.itemNotes) || undefined,
-    adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || undefined,
+    itemNotes: normalizeText(item.item_notes) || undefined,
+    adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || normalizeText(raw.sharedInstructions) || undefined,
     unitPrice: resolvedUnitPrice,
     linePrice: resolvedLinePrice,
     createdAt: normalizeText(item.created_at),
@@ -1914,7 +1921,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   const id = normalizeText(itemId);
   if (!id) throw new Error('itemId is required.');
 
-  const { data: existing, error: existingError } = await supabase
+  let { data: existing, error: existingError } = await supabase
     .from('indubindu_order_items')
     .select('*')
     .or(`id.eq.${id},barcode.eq.${id}`)
@@ -1922,6 +1929,94 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   if (existingError) {
     if (okTableMissing(existingError)) return null;
     throw new Error(existingError.message);
+  }
+  if (!existing) {
+    const source = payload.batch && typeof payload.batch === 'object' && !Array.isArray(payload.batch)
+      ? payload.batch as Record<string, any>
+      : payload;
+    const orderId = normalizeText(source.orderId || source.order_id);
+    const orderNumber = normalizeText(source.orderNumber || source.order_number);
+    const candidateTokens = Array.from(new Set([
+      id,
+      normalizeText(source.id),
+      normalizeText(source.barcode),
+      normalizeText(source.scanBarcode),
+      normalizeText(source.itemBarcode),
+      normalizeText(source.itemId),
+      normalizeText(source.product_code),
+      normalizeText(source.sku),
+      normalizeText(source.parentSku),
+      normalizeText(source.childSku),
+      orderId && id ? buildCanonicalBarcode(orderId, id) : '',
+      orderId && normalizeText(source.barcode) ? buildCanonicalBarcode(orderId, normalizeText(source.barcode)) : '',
+    ].filter(Boolean)));
+
+    const candidateQueries: any[] = [];
+    if (orderId) {
+      candidateQueries.push(
+        supabase
+          .from('indubindu_order_items')
+          .select('*')
+          .eq('order_id', orderId)
+      );
+    }
+    if (orderNumber) {
+      candidateQueries.push(
+        supabase
+          .from('indubindu_order_items')
+          .select('*')
+          .eq('order_number', orderNumber)
+      );
+    }
+
+    for (const query of candidateQueries) {
+      const { data: rows, error } = await query;
+      if (error) {
+        if (okTableMissing(error)) return null;
+        throw new Error(error.message);
+      }
+
+      const matched = (rows || []).find((row: any) => {
+        const raw = row?.raw && typeof row.raw === 'object' ? row.raw as Record<string, any> : {};
+        const rowTokens = [
+          row.id,
+          row.barcode,
+          row.product_code,
+          row.sku,
+          row.order_id,
+          raw.barcode,
+          raw.product_code,
+          raw.sku,
+          raw.parentSku,
+          raw.childSku,
+          raw.displaySku,
+        ].map((token) => normalizeText(token)).filter(Boolean);
+
+        if (rowTokens.some((token) => candidateTokens.includes(token))) {
+          return true;
+        }
+
+        const sourceSku = normalizeText(source.parentSku || source.product_code || source.sku || raw.parentSku || raw.displaySku || raw.childSku);
+        const rowSku = normalizeText(row.product_code || row.sku || raw.product_code || raw.sku || raw.parentSku || raw.displaySku || raw.childSku);
+        const sourceSize = normalizeSize(source.size || raw.size || row.size);
+        const rowSize = normalizeSize(row.size || raw.size);
+
+        if (orderId && normalizeText(row.order_id) !== orderId) {
+          return false;
+        }
+
+        if (sourceSku && rowSku && sourceSku === rowSku) {
+          if (!sourceSize || !rowSize || sourceSize === rowSize) return true;
+        }
+
+        return false;
+      });
+
+      if (matched) {
+        existing = matched;
+        break;
+      }
+    }
   }
   if (!existing) throw new Error('Item not found.');
 

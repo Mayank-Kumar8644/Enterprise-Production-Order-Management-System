@@ -10,6 +10,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } 
 import { displayCatalogCode, displaySizeLabel, sortSizes } from '@/lib/client/catalog';
 import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
+import * as XLSX from 'xlsx';
 import { createClient } from '@supabase/supabase-js';
 
 type InventoryRow = {
@@ -2116,6 +2117,43 @@ function DashboardPageContent() {
       return next;
     });
   }, []);
+
+  const isBulkShipDisabled = useMemo(() => {
+    const selectedIds = Object.keys(selectedManageOrders).filter(id => selectedManageOrders[id]);
+    if (selectedIds.length === 0) return true;
+    
+    return selectedIds.some(id => {
+      const order = manageOrderById[id] || payload?.allOrders.find(o => o.id === id);
+      if (!order) return true;
+      const summary = getShipmentSummary(order);
+      return summary.shipmentStatus !== 'readyForShipping';
+    });
+  }, [selectedManageOrders, manageOrderById, payload?.allOrders]);
+
+  const exportToXlsx = useCallback(() => {
+    const orderIds = Object.keys(selectedManageOrders).filter((id) => selectedManageOrders[id]);
+    if (!orderIds.length) {
+      showNotice('info', 'Select at least one order to export.');
+      return;
+    }
+
+    const orderNumbers = orderIds.map((orderId) => {
+      const order = manageOrderById[orderId] || payload?.allOrders.find((entry) => entry.id === orderId);
+      return order ? order.orderNumber : '';
+    }).filter(Boolean);
+
+    if (!orderNumbers.length) {
+      showNotice('error', 'No valid order numbers found to export.');
+      return;
+    }
+
+    const worksheetData = orderNumbers.map((num) => ({ 'Order Number': num }));
+    const worksheet = XLSX.utils.json_to_sheet(worksheetData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Orders');
+    XLSX.writeFile(workbook, `Selected_Orders_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    showNotice('success', `Exported ${orderNumbers.length} order(s) to XLSX.`);
+  }, [selectedManageOrders, manageOrderById, payload?.allOrders, showNotice]);
 
   const bulkMarkShipped = useCallback(async () => {
     const orderIds = Object.keys(selectedManageOrders).filter((id) => selectedManageOrders[id]);
@@ -4245,9 +4283,17 @@ function DashboardPageContent() {
                     <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
                     <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
                     <button
+                      className="solid-btn secondary-btn"
+                      onClick={() => exportToXlsx()}
+                      disabled={!selectedManageOrderCount}
+                      style={{ marginRight: 8 }}
+                    >
+                      Export XLSX
+                    </button>
+                    <button
                       className="solid-btn"
                       onClick={() => void bulkMarkShipped()}
-                      disabled={saving || !selectedManageOrderCount}
+                      disabled={saving || isBulkShipDisabled}
                     >
                       Bulk Mark Shipped ({selectedManageOrderCount})
                     </button>
@@ -4335,7 +4381,6 @@ function DashboardPageContent() {
                                 type="checkbox"
                                 checked={!!selectedManageOrders[order.id]}
                                 onChange={(event) => handleToggleManageOrder(order, event.target.checked)}
-                                disabled={!selectable}
                               />
                             </td>
                             <td>
@@ -5143,7 +5188,15 @@ function DashboardPageContent() {
               <button className={manageStatusFilter === 'partiallyReady' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('partiallyReady')}>Partially Ready</button>
               <button className={manageStatusFilter === 'readyForShipping' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('readyForShipping')}>Ready for Shipment</button>
               <button className={manageStatusFilter === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManageStatusFilter('all')}>All</button>
-              <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || !selectedManageOrderCount}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
+              <button
+                className="solid-btn secondary-btn"
+                onClick={() => exportToXlsx()}
+                disabled={!selectedManageOrderCount}
+                style={{ marginRight: 8 }}
+              >
+                Export XLSX
+              </button>
+              <button className="solid-btn" onClick={() => void bulkMarkShipped()} disabled={saving || isBulkShipDisabled}>Bulk Mark Shipped ({selectedManageOrderCount})</button>
             </div>
           </div>
           <div className="control-row">
@@ -5210,7 +5263,6 @@ function DashboardPageContent() {
                       type="checkbox"
                       checked={!!selectedManageOrders[order.id]}
                       onChange={(event) => handleToggleManageOrder(order, event.target.checked)}
-                      disabled={!selectable}
                     />
                   </td>
                   <td>

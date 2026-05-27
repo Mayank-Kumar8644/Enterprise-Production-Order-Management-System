@@ -233,8 +233,7 @@ const normalizeStage = (value: unknown): WorkflowStage => {
     'inHandwork',
     'readyForQc',
     'rework',
-    'readyForPackaging',
-    'inPackaging',
+        'inPackaging',
     'readyForShipping',
     'shipped',
     'delivered',
@@ -255,8 +254,7 @@ const MANUFACTURING_QUEUE_STAGES = new Set<WorkflowStage>([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
-  'readyForPackaging',
-  'inPackaging',
+    'inPackaging',
   'readyForShipping',
 ]);
 
@@ -1061,7 +1059,7 @@ export const buildShopifyPreviewState = (
             id: itemId,
             orderId,
             orderNumber,
-            customerNote: itemNotes || String(order?.note || '').trim() || undefined,
+            customerNote: String(order?.note || '').trim() || undefined,
             adminNote: previousItem?.adminNote,
             productName: String(lineItem?.title || 'Shopify Item'),
             sku: pieceCode,
