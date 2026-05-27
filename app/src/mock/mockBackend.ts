@@ -1067,6 +1067,21 @@ export let mockWagesRates: Record<string, number> = {
   saree_dress: 200,
   jackets_full: 240,
   jackets_half: 140,
+  // Default cutting rates
+  cut_kurta_set: 60,
+  cut_kurta: 40,
+  cut_pants: 40,
+  cut_top: 40,
+  cut_sample: 80,
+  cut_dress: 50,
+  cut_saree: 50,
+  cut_p_cutting: 10,
+  cut_p_press: 8,
+  cut_fabric_selection: 15,
+  cut_foam_cutting: 7.5,
+  cut_foam_selection: 15,
+  cut_buttons: 3,
+  cut_misc: 5,
 };
 
 export const syncMockWagesRates = async () => {
@@ -1085,9 +1100,66 @@ export const syncMockWagesRates = async () => {
 };
 
 export const getWorkerItemEarningRate = (role: User['role'], item: ManufacturingItem): number => {
+  if (role === 'cutting') {
+    const pType = String(item.productType || '').trim().toUpperCase();
+    const pName = String(item.productName || '').trim().toLowerCase();
+
+    // 1. Jackets
+    if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
+      const isQuilted = pName.includes('quilt') || pName.includes('quilted');
+      const fabricSelection = mockWagesRates.cut_fabric_selection ?? 15;
+      const pCutting = mockWagesRates.cut_p_cutting ?? 10;
+      const pPress = mockWagesRates.cut_p_press ?? 8;
+      const buttons = mockWagesRates.cut_buttons ?? 3;
+      let total = fabricSelection + pCutting + pPress + buttons;
+      if (isQuilted) {
+        const foamCutting = mockWagesRates.cut_foam_cutting ?? 7.5;
+        const foamSelection = mockWagesRates.cut_foam_selection ?? 15;
+        total += foamCutting + foamSelection;
+      }
+      return total;
+    }
+
+    // 2. Sample
+    if (pName.includes('sample')) {
+      return mockWagesRates.cut_sample ?? 80;
+    }
+
+    // 3. Kurta Set
+    if (pType === 'KURTASET' || pName.includes('kurta set')) {
+      return mockWagesRates.cut_kurta_set ?? 60;
+    }
+
+    // 4. Kurta / Kaftan
+    if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
+      return mockWagesRates.cut_kurta ?? 40;
+    }
+
+    // 5. Pants
+    if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
+      return mockWagesRates.cut_pants ?? 40;
+    }
+
+    // 6. Top / Shirt / Blouse
+    if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
+      return mockWagesRates.cut_top ?? 40;
+    }
+
+    // 7. Saree
+    if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
+      return mockWagesRates.cut_saree ?? 50;
+    }
+
+    // 8. Dress / Anarkali
+    if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
+      return mockWagesRates.cut_dress ?? 50;
+    }
+
+    return mockWagesRates.cut_misc ?? 5;
+  }
+
   if (role !== 'tailor') {
     const staticRates: Record<string, number> = {
-      cutting: 140,
       handwork: 160,
       qc: 110,
     };
