@@ -59,6 +59,73 @@ const ROLE_EARNING_RATE: Record<string, number> = {
   packing: 90,
 };
 
+export let globalWagesRates: Record<string, number> = {
+  kurta_set: 200,
+  kurta: 100,
+  pants: 100,
+  top: 100,
+  dress: 140,
+  saree_dress: 200,
+  jackets_full: 240,
+  jackets_half: 140,
+};
+
+export function getWorkerItemEarningRate(role: string, item: any, rates?: Record<string, number>): number {
+  if (role !== 'tailor') {
+    const staticRates: Record<string, number> = {
+      cutting: 140,
+      handwork: 160,
+      qc: 110,
+      packing: 90,
+    };
+    return staticRates[role] || 0;
+  }
+
+  const currentRates = rates || globalWagesRates;
+  const pType = String(item.productType || '').trim().toUpperCase();
+  const pName = String(item.productName || '').trim().toLowerCase();
+
+  // 1. Saree / Saree Dress
+  if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
+    return currentRates.saree_dress ?? 200;
+  }
+
+  // 2. Kurta Set
+  if (pType === 'KURTASET' || pName.includes('kurta set')) {
+    return currentRates.kurta_set ?? 200;
+  }
+
+  // 3. Kurta / Kaftan
+  if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
+    return currentRates.kurta ?? 100;
+  }
+
+  // 4. Pants / Palazzo / Trouser / Pajama
+  if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
+    return currentRates.pants ?? 100;
+  }
+
+  // 5. Top / Shirt / Blouse
+  if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
+    return currentRates.top ?? 100;
+  }
+
+  // 6. Jackets / Blazers
+  if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
+    const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
+    return isHalf ? (currentRates.jackets_half ?? 140) : (currentRates.jackets_full ?? 240);
+  }
+
+  // 7. Dress / Anarkali
+  if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
+    return currentRates.dress ?? 140;
+  }
+
+  // Default fallback
+  return 180;
+}
+
+
 const shouldKeepAssignmentForStage = (stage: unknown) => {
   return ACTIVE_ASSIGNMENT_STAGES.has(String(stage || '').trim() as WorkflowStage);
 };
@@ -693,7 +760,7 @@ const pruneShopifyState = (state: AppState): AppState => {
         dayRow.completedItems += 1;
 
         const workerRole = state.users.find((user) => Number(user.id) === workerId)?.role || '';
-        dayRow.earnings += ROLE_EARNING_RATE[workerRole] || 0;
+        dayRow.earnings += getWorkerItemEarningRate(workerRole, item);
 
         if (['readyForShipping', 'shipped', 'delivered'].includes(String(entry?.stage || ''))) {
           contributingWorkers.add(workerKey);
@@ -1983,6 +2050,20 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
 
   const supabaseClient = requireSupabaseClient();
+
+  // Load custom wages rates from Supabase table if available
+  try {
+    const { data: dbRates } = await supabaseClient
+      .from('indubindu_wages_rates')
+      .select('item_category, rate');
+    if (dbRates && dbRates.length > 0) {
+      dbRates.forEach((row: any) => {
+        globalWagesRates[row.item_category] = Number(row.rate);
+      });
+    }
+  } catch (err) {
+    console.warn('Failed to load indubindu_wages_rates in loadState:', err);
+  }
 
   const { data, error } = await supabaseClient
     .from(SUPABASE_STATE_TABLE)

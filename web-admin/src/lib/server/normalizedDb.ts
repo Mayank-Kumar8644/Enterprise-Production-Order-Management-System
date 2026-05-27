@@ -1946,6 +1946,7 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     qcQueueRemovedAt: normalizeText(raw.qcQueueRemovedAt) || undefined,
     qcDecision: raw.qcDecision || undefined,
     stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
+    productType: normalizeText(item.product_type) || normalizeText(raw.productType) || undefined,
   };
 };
 

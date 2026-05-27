@@ -796,6 +796,18 @@ function DashboardPageContent() {
   const [wagesTo, setWagesTo] = useState('');
   const [wagesPage, setWagesPage] = useState(1);
   const [wagesPageDraft, setWagesPageDraft] = useState('1');
+  const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
+  const [wagesRates, setWagesRates] = useState<Record<string, number>>({
+    kurta_set: 200,
+    kurta: 100,
+    pants: 100,
+    top: 100,
+    dress: 140,
+    saree_dress: 200,
+    jackets_full: 240,
+    jackets_half: 140,
+  });
+  const [savingWagesRates, setSavingWagesRates] = useState(false);
   const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
     all: 1,
     partiallyReady: 1,
@@ -1186,6 +1198,28 @@ function DashboardPageContent() {
     if (teamLoading || teamLoaded) return;
     void loadTeamUsers(stateId);
   }, [viewTab, canManageTeamUsers, teamLoading, teamLoaded, loadTeamUsers, stateId]);
+
+  useEffect(() => {
+    if (viewTab !== 'wages') return;
+    async function loadRates() {
+      try {
+        const response = await fetch('/api/wages');
+        if (response.ok) {
+          const data = await response.json();
+          if (data && Array.isArray(data.data)) {
+            const mapped: Record<string, number> = {};
+            data.data.forEach((row: any) => {
+              mapped[row.item_category] = Number(row.rate);
+            });
+            setWagesRates((prev) => ({ ...prev, ...mapped }));
+          }
+        }
+      } catch (err) {
+        console.error('Failed to load wages rates:', err);
+      }
+    }
+    void loadRates();
+  }, [viewTab]);
 
   const logout = async () => {
     setSaving(true);
@@ -4525,6 +4559,14 @@ function DashboardPageContent() {
                 <div className="shopify-section-head">
                   <h3>Wages</h3>
                   <div className="action-row">
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      style={{ marginRight: '10px', backgroundColor: '#008060', borderColor: '#008060' }}
+                      onClick={() => setShowWagesRatesConfig(true)}
+                    >
+                      Stitching Rates (₹)
+                    </button>
                     <input
                       className="search-input"
                       placeholder="Search worker name, phone, email, employee id, bank id, role"
@@ -4554,6 +4596,81 @@ function DashboardPageContent() {
                     ) : null}
                   </div>
                 </div>
+
+                {showWagesRatesConfig ? (
+                  <div className="shopify-card" style={{ padding: '20px', marginBottom: '20px', backgroundColor: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '8px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+                      <h4 style={{ margin: 0, fontSize: '16px', fontWeight: '600' }}>Configure Stitching Wages (Rates per Piece)</h4>
+                      <button type="button" className="ghost-btn" onClick={() => setShowWagesRatesConfig(false)}>Close</button>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '15px', marginBottom: '20px' }}>
+                      {[
+                        { key: 'kurta_set', label: 'Kurta Set' },
+                        { key: 'kurta', label: 'Kurta / Kaftan' },
+                        { key: 'pants', label: 'Pants / Pajama / Palazzo' },
+                        { key: 'top', label: 'Top / Shirt / Blouse' },
+                        { key: 'dress', label: 'Dress / Anarkali' },
+                        { key: 'saree_dress', label: 'Saree Dress' },
+                        { key: 'jackets_full', label: 'Jackets Full Sleeves' },
+                        { key: 'jackets_half', label: 'Jackets Half Sleeves / Nehru' },
+                      ].map((cat) => (
+                        <label key={cat.key} style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                          <span style={{ fontSize: '12px', fontWeight: '500', color: '#4b5563' }}>
+                            {cat.label}
+                          </span>
+                          <input
+                            type="number"
+                            style={{ padding: '8px', border: '1px solid #d1d5db', borderRadius: '6px', fontSize: '14px', width: '100%' }}
+                            value={wagesRates[cat.key] ?? 0}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value) || 0);
+                              setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
+                            }}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                      <button type="button" className="ghost-btn" onClick={() => setShowWagesRatesConfig(false)}>Cancel</button>
+                      <button
+                        type="button"
+                        className="primary-btn"
+                        disabled={savingWagesRates}
+                        onClick={async () => {
+                          setSavingWagesRates(true);
+                          try {
+                            const payload = {
+                              rates: Object.entries(wagesRates).map(([item_category, rate]) => ({
+                                item_category,
+                                rate,
+                              })),
+                            };
+                            const response = await fetch('/api/wages', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify(payload),
+                            });
+                            if (response.ok) {
+                              alert('Rates saved successfully! They will apply to new and archived stitching items.');
+                              setShowWagesRatesConfig(false);
+                              window.location.reload();
+                            } else {
+                              const err = await response.json();
+                              alert(`Failed to save rates: ${err.message || 'Unknown error'}`);
+                            }
+                          } catch (err) {
+                            console.error(err);
+                            alert('An error occurred while saving rates.');
+                          } finally {
+                            setSavingWagesRates(false);
+                          }
+                        }}
+                      >
+                        {savingWagesRates ? 'Saving...' : 'Save Stitching Rates'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {teamLoading ? <p className="empty-text">Loading workers...</p> : null}
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">

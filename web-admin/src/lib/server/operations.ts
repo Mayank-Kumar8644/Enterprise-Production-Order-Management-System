@@ -1,4 +1,5 @@
 import type { AppState, DashboardStats, Order, OrderItem, OrderStatus, ProductFabricRule, User } from './domain';
+import { getWorkerItemEarningRate } from './state';
 
 const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 
@@ -915,7 +916,7 @@ export function listWorkers(state: AppState) {
         const row = seed[day];
         if (!row) return;
         row.completedItems += 1;
-        row.earnings += ROLE_EARNING_RATE[worker.role] || 0;
+        row.earnings += getWorkerItemEarningRate(worker.role, item);
       });
     });
 
@@ -1099,7 +1100,7 @@ export function listTeamUsers(state: AppState) {
           const row = seed[day];
           if (!row) return;
           row.completedItems += 1;
-          row.earnings += ROLE_EARNING_RATE[user.role] || 0;
+          row.earnings += getWorkerItemEarningRate(user.role, item);
         });
       });
 
@@ -1118,7 +1119,7 @@ export function listTeamUsers(state: AppState) {
           const row = monthlySeed[day];
           if (!row) return;
           row.completedItems += 1;
-          row.earnings += ROLE_EARNING_RATE[user.role] || 0;
+          row.earnings += getWorkerItemEarningRate(user.role, item);
         });
       });
       const earningsToday = dailySeries[dailySeries.length - 1]?.earnings || 0;
