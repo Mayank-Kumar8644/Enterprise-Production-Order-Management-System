@@ -46,6 +46,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set<WorkflowStage>([
   'inStitching',
   'inHandwork',
   'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);

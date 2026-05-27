@@ -64,6 +64,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inStitching',
   'inHandwork',
   'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);
@@ -73,6 +74,7 @@ const MANUFACTURING_ACTIVE_STAGES = new Set([
   'inStitching',
   'inHandwork',
   'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);
@@ -598,7 +600,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     const expectedRole = ASSIGNABLE_ROLE_BY_STAGE[nextStage];
     const payloadWorkerId = payload.workerId ? Number(payload.workerId) : undefined;
 
-    if (nextStage.startsWith('readyFor')) {
+    if (nextStage.startsWith('readyFor') && nextStage !== 'readyForRework') {
       item.assignedWorkerId = undefined;
       item.assignedWorkerName = undefined;
     }
@@ -614,14 +616,18 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
         throw new Error(`Only ${expectedRole} workers can be assigned in ${nextStage}.`);
       }
 
-      const workerBusy = state.items.some((entry) => {
+      const busyItem = state.items.find((entry) => {
         if (entry.id === item.id) return false;
         if (Number(entry.assignedWorkerId || 0) !== resolvedWorkerId) return false;
         const stage = String(entry.currentStage || entry.workflowStatus || '');
         if (TERMINAL_STAGES.has(stage)) return false;
         return MANUFACTURING_ACTIVE_STAGES.has(stage);
       });
-      if (workerBusy) {
+      if (busyItem) {
+        const stage = String(busyItem.currentStage || busyItem.workflowStatus || '');
+        if (stage === 'readyForRework' || stage === 'inRework' || stage === 'rework') {
+          throw new Error(`You have pending rework. Please complete item #${busyItem.id.split('-').pop() || busyItem.id} before starting new work.`);
+        }
         throw new Error('Selected worker already has an active manufacturing task.');
       }
 
@@ -685,14 +691,18 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       throw new Error(`Only ${expectedRole} workers can be assigned in ${currentStage}.`);
     }
 
-    const workerBusy = state.items.some((entry) => {
+    const busyItem = state.items.find((entry) => {
       if (entry.id === item.id) return false;
       if (Number(entry.assignedWorkerId || 0) !== workerId) return false;
       const stage = String(entry.currentStage || entry.workflowStatus || '');
       if (TERMINAL_STAGES.has(stage)) return false;
       return MANUFACTURING_ACTIVE_STAGES.has(stage);
     });
-    if (workerBusy) {
+    if (busyItem) {
+      const stage = String(busyItem.currentStage || busyItem.workflowStatus || '');
+      if (stage === 'readyForRework' || stage === 'inRework' || stage === 'rework') {
+        throw new Error(`You have pending rework. Please complete item #${busyItem.id.split('-').pop() || busyItem.id} before starting new work.`);
+      }
       throw new Error('Selected worker already has an active manufacturing task.');
     }
 
@@ -808,8 +818,10 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 
     item.currentStage = approved ? 'readyForShipping' : 'readyForRework';
     item.workflowStatus = approved ? 'readyForShipping' : 'readyForRework';
-    item.assignedWorkerId = undefined;
-    item.assignedWorkerName = undefined;
+    if (approved) {
+      item.assignedWorkerId = undefined;
+      item.assignedWorkerName = undefined;
+    }
     pushStageTimeline(item, item.currentStage);
   }
 

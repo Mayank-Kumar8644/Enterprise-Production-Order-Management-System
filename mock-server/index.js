@@ -433,6 +433,8 @@ const STAGE_ROLE_MAP = {
   readyForPackaging: ['packing'],
   inPackaging: ['packing'],
   readyForShipping: ['packing'],
+  readyForRework: ['tailor'],
+  inRework: ['tailor'],
   rework: ['tailor'],
 };
 
@@ -440,6 +442,8 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inCutting',
   'inStitching',
   'inHandwork',
+  'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);
@@ -2025,9 +2029,11 @@ app.post('/items/:id/qc', async (req, res) => {
     latestQcTimeline.workerName = req.body.inspectorName || latestQcTimeline.workerName;
   }
 
-  item.currentStage = approved ? 'readyForPackaging' : 'rework';
-  item.assignedWorkerId = null;
-  item.assignedWorkerName = null;
+  item.currentStage = approved ? 'readyForPackaging' : 'readyForRework';
+  if (approved) {
+    item.assignedWorkerId = null;
+    item.assignedWorkerName = null;
+  }
   item.stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
   item.stageTimeline.push({ stage: item.currentStage, startedAt: inspectedAt });
 
