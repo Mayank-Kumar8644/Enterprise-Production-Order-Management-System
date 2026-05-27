@@ -153,8 +153,6 @@ const getTouchDistance = (touches: Array<{ pageX: number; pageY: number }>) => {
 const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.currentStage || item?.workflowStatus || '').trim();
 
 const resolveDisplayStage = (item: ManufacturingItem | null) => {
-  if (item?.qcDecision?.approved === true) return 'readyForShipping';
-  if (item?.qcDecision?.approved === false) return 'readyForRework';
   return resolveEffectiveStage(item);
 };
 
