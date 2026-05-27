@@ -357,13 +357,13 @@ export const WorkerDashboard = () => {
                 <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.displaySku || item.sku)} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
               </View>
               <View style={[s.stageBadge, { backgroundColor: '#e6f4ea', borderColor: '#34a853' }]}>
-                <Text style={[s.stageBadgeText, { color: '#137333' }]}>DONE (पूरा)</Text>
+                <Text style={[s.stageBadgeText, { color: '#137333' }]}>DONE</Text>
               </View>
             </View>
             <Text style={s.customer}>{item.customer}  ·  {completionDateStr} {completionTimeStr}</Text>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
               <View style={[s.assignedTag, { backgroundColor: '#e6f4ea' }]}>
-                <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned (कमाए): ₹{earningAmount}</Text>
+                <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
               </View>
               <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
             </View>
@@ -492,15 +492,15 @@ export const WorkerDashboard = () => {
           {/* Earnings summary HSL gradient cards */}
           <View style={s.insightsSummaryRow}>
             <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
-              <Text style={s.insightsSummaryCardLabel}>TODAY'S EARNINGS{"\n"}आज की कमाई</Text>
+              <Text style={s.insightsSummaryCardLabel}>TODAY'S EARNINGS</Text>
               <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
             </View>
             <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
-              <Text style={s.insightsSummaryCardLabel}>THIS WEEK{"\n"}इस सप्ताह</Text>
+              <Text style={s.insightsSummaryCardLabel}>THIS WEEK</Text>
               <Text style={s.insightsSummaryCardValue}>₹{weekEarnings}</Text>
             </View>
             <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
-              <Text style={s.insightsSummaryCardLabel}>THIS MONTH{"\n"}इस महीने</Text>
+              <Text style={s.insightsSummaryCardLabel}>THIS MONTH</Text>
               <Text style={s.insightsSummaryCardValue}>₹{monthEarnings}</Text>
             </View>
           </View>
@@ -511,7 +511,7 @@ export const WorkerDashboard = () => {
               style={[s.periodBtn, periodFilter === 'today' && s.periodBtnActive]}
               onPress={() => { setPeriodFilter('today'); setCompletedPage(1); }}
             >
-              <Text style={[s.periodBtnText, periodFilter === 'today' && s.periodBtnTextActive]}>TODAY (आज)</Text>
+              <Text style={[s.periodBtnText, periodFilter === 'today' && s.periodBtnTextActive]}>TODAY</Text>
               <View style={[s.periodBadge, periodFilter === 'today' && s.periodBadgeActive]}>
                 <Text style={[s.periodBadgeText, periodFilter === 'today' && s.periodBadgeTextActive]}>{completedTodayItems.length}</Text>
               </View>
@@ -521,7 +521,7 @@ export const WorkerDashboard = () => {
               style={[s.periodBtn, periodFilter === 'week' && s.periodBtnActive]}
               onPress={() => { setPeriodFilter('week'); setCompletedPage(1); }}
             >
-              <Text style={[s.periodBtnText, periodFilter === 'week' && s.periodBtnTextActive]}>THIS WEEK (सप्ताह)</Text>
+              <Text style={[s.periodBtnText, periodFilter === 'week' && s.periodBtnTextActive]}>THIS WEEK</Text>
               <View style={[s.periodBadge, periodFilter === 'week' && s.periodBadgeActive]}>
                 <Text style={[s.periodBadgeText, periodFilter === 'week' && s.periodBadgeTextActive]}>{completedWeekItems.length}</Text>
               </View>
@@ -531,7 +531,7 @@ export const WorkerDashboard = () => {
               style={[s.periodBtn, periodFilter === 'month' && s.periodBtnActive]}
               onPress={() => { setPeriodFilter('month'); setCompletedPage(1); }}
             >
-              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>THIS MONTH (महीना)</Text>
+              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>THIS MONTH</Text>
               <View style={[s.periodBadge, periodFilter === 'month' && s.periodBadgeActive]}>
                 <Text style={[s.periodBadgeText, periodFilter === 'month' && s.periodBadgeTextActive]}>{completedMonthItems.length}</Text>
               </View>
@@ -544,7 +544,7 @@ export const WorkerDashboard = () => {
               style={s.searchInput}
               value={completedSearch}
               onChangeText={(text) => { setCompletedSearch(text); setCompletedPage(1); }}
-              placeholder="Search completed items... (खोजें)"
+              placeholder="Search completed items..."
               placeholderTextColor={Colors.textMuted}
             />
           </View>
@@ -559,7 +559,7 @@ export const WorkerDashboard = () => {
               contentContainerStyle={s.empty}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
             >
-              <Text style={s.emptyTitle}>No completed orders / कोई ऑर्डर नहीं</Text>
+              <Text style={s.emptyTitle}>No completed orders</Text>
               <Text style={s.emptyText}>You haven't completed any items matching this filter in this period.</Text>
             </ScrollView>
           ) : (
@@ -578,7 +578,7 @@ export const WorkerDashboard = () => {
                       disabled={completedPage <= 1}
                       onPress={() => setCompletedPage(prev => Math.max(1, prev - 1))}
                     >
-                      <Text style={s.mobilePagerBtnText}>Previous (पीछे)</Text>
+                      <Text style={s.mobilePagerBtnText}>Previous</Text>
                     </TouchableOpacity>
                     <Text style={s.mobilePagerInfo}>Page {completedPage} / {totalPages}</Text>
                     <TouchableOpacity
@@ -586,7 +586,7 @@ export const WorkerDashboard = () => {
                       disabled={completedPage >= totalPages}
                       onPress={() => setCompletedPage(prev => Math.min(totalPages, prev + 1))}
                     >
-                      <Text style={s.mobilePagerBtnText}>Next (आगे)</Text>
+                      <Text style={s.mobilePagerBtnText}>Next</Text>
                     </TouchableOpacity>
                   </View>
                 ) : null
