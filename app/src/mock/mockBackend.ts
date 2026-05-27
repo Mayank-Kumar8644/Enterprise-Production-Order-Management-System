@@ -1040,9 +1040,102 @@ const reconcileFactoryDb = (db: MockDatabase): MockDatabase => {
   return db;
 };
 
-const todayStamp = () => new Date().toISOString().slice(0, 10);
+const todayStamp = () => {
+  const now = new Date();
+  const kolkataTime = new Date(now.getTime() + 19800000);
+  return kolkataTime.toISOString().slice(0, 10);
+};
 
-const isSameDay = (timestamp: string | undefined, day = todayStamp()) => String(timestamp || '').slice(0, 10) === day;
+const isSameDay = (timestamp: string | undefined, day = todayStamp()) => {
+  if (!timestamp) return false;
+  try {
+    const time = new Date(timestamp);
+    if (isNaN(time.getTime())) return String(timestamp).slice(0, 10) === day;
+    const kolkataTime = new Date(time.getTime() + 19800000);
+    return kolkataTime.toISOString().slice(0, 10) === day;
+  } catch {
+    return String(timestamp).slice(0, 10) === day;
+  }
+};
+
+export let mockWagesRates: Record<string, number> = {
+  kurta_set: 200,
+  kurta: 100,
+  pants: 100,
+  top: 100,
+  dress: 140,
+  saree_dress: 200,
+  jackets_full: 240,
+  jackets_half: 140,
+};
+
+export const syncMockWagesRates = async () => {
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client) return;
+  try {
+    const { data } = await client.from('indubindu_wages_rates').select('item_category, rate');
+    if (data && data.length > 0) {
+      data.forEach((row: any) => {
+        mockWagesRates[row.item_category] = Number(row.rate);
+      });
+    }
+  } catch (err) {
+    console.warn('Failed to load custom wages rates in mockBackend:', err);
+  }
+};
+
+export const getWorkerItemEarningRate = (role: User['role'], item: ManufacturingItem): number => {
+  if (role !== 'tailor') {
+    const staticRates: Record<string, number> = {
+      cutting: 140,
+      handwork: 160,
+      qc: 110,
+    };
+    return staticRates[role] || 0;
+  }
+
+  const pType = String(item.productType || '').trim().toUpperCase();
+  const pName = String(item.productName || '').trim().toLowerCase();
+
+  // 1. Saree / Saree Dress
+  if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
+    return mockWagesRates.saree_dress ?? 200;
+  }
+
+  // 2. Kurta Set
+  if (pType === 'KURTASET' || pName.includes('kurta set')) {
+    return mockWagesRates.kurta_set ?? 200;
+  }
+
+  // 3. Kurta / Kaftan
+  if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
+    return mockWagesRates.kurta ?? 100;
+  }
+
+  // 4. Pants / Palazzo / Trouser / Pajama
+  if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
+    return mockWagesRates.pants ?? 100;
+  }
+
+  // 5. Top / Shirt / Blouse
+  if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
+    return mockWagesRates.top ?? 100;
+  }
+
+  // 6. Jackets / Blazers
+  if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
+    const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
+    return isHalf ? (mockWagesRates.jackets_half ?? 140) : (mockWagesRates.jackets_full ?? 240);
+  }
+
+  // 7. Dress / Anarkali
+  if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
+    return mockWagesRates.dress ?? 140;
+  }
+
+  // Default fallback
+  return 180;
+};
 
 const isTerminalStage = (stage?: string) => TERMINAL_STAGES.has(String(stage || ''));
 
@@ -1073,7 +1166,7 @@ const getWorkerWorkEvents = (db: MockDatabase, workerId: number) => db.items.fla
 
 const getWorkerEarningsToday = (db: MockDatabase, worker: User) => {
   const events = getWorkerWorkEvents(db, worker.id).filter(({ stage }) => isSameDay(stage.completedAt));
-  return events.reduce((total) => total + getWorkerRoleEarningRate(worker.role), 0);
+  return events.reduce((total, { item }) => total + getWorkerItemEarningRate(worker.role, item), 0);
 };
 
 const getRecentDateKeys = (days = 7) => {
@@ -1092,12 +1185,12 @@ const buildWorkerDailySeries = (db: MockDatabase, worker: User, days = 7) => {
   const seed = Object.fromEntries(keys.map((date) => [date, { date, completedItems: 0, earnings: 0 }]));
   const events = getWorkerWorkEvents(db, worker.id);
 
-  events.forEach(({ stage }) => {
+  events.forEach(({ item, stage }) => {
     const day = String(stage.completedAt || '').slice(0, 10);
     const row = seed[day];
     if (!row) return;
     row.completedItems += 1;
-    row.earnings += getWorkerRoleEarningRate(worker.role);
+    row.earnings += getWorkerItemEarningRate(worker.role, item);
   });
 
   return keys.map((date) => seed[date]);
@@ -1224,6 +1317,7 @@ const loadDb = async (mode: DataMode = getDataMode()): Promise<MockDatabase> => 
           const normalized = mode === 'factory' ? reconcileFactoryDb(base) : base;
           const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalized));
           setMemoryDbForMode(mode, standardized);
+          void syncMockWagesRates();
           return standardized;
         }
       } catch {
@@ -1262,6 +1356,7 @@ const hydrateDbFromRemote = async (mode: DataMode): Promise<MockDatabase | null>
       const normalized = mode === 'factory' ? reconcileFactoryDb(base) : base;
       const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalized));
       setMemoryDbForMode(mode, standardized);
+      void syncMockWagesRates();
       return standardized;
     }
   } catch {
@@ -2374,7 +2469,7 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   if (nextStage.startsWith('in')) {
     item.stageTimeline.push({ stage: nextStage as any, startedAt: now, workerId: body.workerId, workerName: body.workerName });
   } else if (item.currentStage.startsWith('in') && nextStage.startsWith('ready')) {
-    const currentTimeline = item.stageTimeline.find(stage => stage.stage === item.currentStage);
+    const currentTimeline = [...item.stageTimeline].reverse().find(stage => stage.stage === item.currentStage && !stage.completedAt) || [...item.stageTimeline].reverse().find(stage => stage.stage === item.currentStage);
     if (currentTimeline) currentTimeline.completedAt = now;
     item.stageTimeline.push({ stage: nextStage as any, startedAt: now, workerId: body.workerId, workerName: body.workerName });
   } else {
@@ -2768,11 +2863,18 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     const limit = Number.isFinite(limitParam) && limitParam > 0 ? limitParam : null;
     const stage = url.searchParams.get('stage');
     const assignedTo = url.searchParams.get('assignedTo');
+    const completedBy = url.searchParams.get('completedBy');
     const orderId = url.searchParams.get('orderId');
     const barcode = url.searchParams.get('barcode');
     let result = db.items;
     if (stage) result = result.filter(item => getEffectiveStage(item) === stage);
     if (assignedTo) result = result.filter(item => String(item.assignedWorkerId) === assignedTo);
+    if (completedBy) {
+      const workerIdNum = Number(completedBy);
+      result = result.filter(item => 
+        item.stageTimeline?.some(stage => stage.workerId === workerIdNum && !!stage.completedAt)
+      );
+    }
     if (orderId) {
       const order = getOrderByLookup(db, orderId);
       result = order ? result.filter(item => item.orderId === order.id) : [];

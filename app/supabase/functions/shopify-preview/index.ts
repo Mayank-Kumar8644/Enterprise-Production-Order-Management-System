@@ -482,6 +482,7 @@ function mapShopifyOrder(order: any) {
       altText: item.variant?.image?.altText || item.variant?.product?.featuredImage?.altText || null,
       productId: item.variant?.product?.id || null,
       variantId: item.variant?.id || null,
+      productType: item.variant?.product?.productType || null,
     })),
   };
 }
@@ -638,6 +639,7 @@ const ORDERS_QUERY = `#graphql
               }
               product {
                 id
+                productType
                 featuredImage {
                   url
                   altText
@@ -727,6 +729,7 @@ const ORDERS_QUERY_RESTRICTED = `#graphql
               }
               product {
                 id
+                productType
                 featuredImage {
                   url
                   altText
@@ -869,6 +872,7 @@ function bulkOrdersQuery(ordersQuery: string) {
                   }
                   product {
                     id
+                    productType
                     featuredImage {
                       url
                       altText

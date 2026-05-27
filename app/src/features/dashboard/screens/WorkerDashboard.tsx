@@ -51,27 +51,6 @@ function PriorityBar({ priority }: { priority: string }) {
   return <View style={[s.priorityBar, { backgroundColor: color }]} />;
 }
 
-function TrendBars({ dailySeries }: { dailySeries: Array<{ date: string; completedItems: number; earnings: number }> }) {
-  if (!dailySeries.length) {
-    return <Text style={s.trendEmpty}>No earnings trend yet.</Text>;
-  }
-
-  const maxEarnings = Math.max(1, ...dailySeries.map((row) => row.earnings));
-  return (
-    <View style={s.trendWrap}>
-      {dailySeries.map((row) => {
-        const barHeight = Math.max(6, Math.round((row.earnings / maxEarnings) * 52));
-        return (
-          <View key={row.date} style={s.trendCol}>
-            <View style={[s.trendBar, { height: barHeight }]} />
-            <Text style={s.trendValue}>₹{row.earnings}</Text>
-            <Text style={s.trendLabel}>{row.date.slice(5)}</Text>
-          </View>
-        );
-      })}
-    </View>
-  );
-}
 
 export const WorkerDashboard = () => {
   const { user, logout } = useAuthStore();
@@ -86,6 +65,11 @@ export const WorkerDashboard = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'readyForRework' | 'inRework'>('all');
   const [activeTab, setActiveTab] = useState<'queue' | 'insights'>('queue');
+  const [completedItems, setCompletedItems] = useState<ManufacturingItem[]>([]);
+  const [completedLoading, setCompletedLoading] = useState(false);
+  const [periodFilter, setPeriodFilter] = useState<'today' | 'week' | 'month'>('today');
+  const [completedSearch, setCompletedSearch] = useState('');
+  const [completedPage, setCompletedPage] = useState(1);
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
   const stageFilterOptions = user?.role === 'tailor'
@@ -130,11 +114,18 @@ export const WorkerDashboard = () => {
       const workerRow = (workerRes.data || []).find((entry) => entry.id === user?.id) || null;
       setMyEarnings(Number(workerRow?.earningsToday || 0));
       setMyProfile(workerRow);
+
+      // Fetch completed items for worker
+      setCompletedLoading(true);
+      const completedRes = await apiClient.get<ManufacturingItem[]>(`/items?completedBy=${user?.id}`).catch(() => ({ data: [] }));
+      setCompletedItems(completedRes.data || []);
+      setCompletedLoading(false);
     } catch (e) {
       console.log('Queue fetch error', e);
     } finally {
       setLoading(false);
       setRefreshing(false);
+      setCompletedLoading(false);
     }
   }, [user, stagesForRole]);
 
@@ -192,6 +183,195 @@ export const WorkerDashboard = () => {
     }
     return base;
   }, [filtered, stageFilter, getEffectiveStage, user?.id, scannedBarcode]);
+
+  // Kolkata timezone-aware helpers for completed items filtering
+  const getKolkataLocalDateString = (dateInput: Date | string) => {
+    const date = new Date(dateInput);
+    if (isNaN(date.getTime())) return '';
+    const kolkataTime = new Date(date.getTime() + 19800000);
+    return kolkataTime.toISOString().slice(0, 10);
+  };
+
+  const getStartOfWeekKolkata = () => {
+    const now = new Date();
+    const kolkataTime = new Date(now.getTime() + 19800000);
+    const day = kolkataTime.getUTCDay();
+    const diff = kolkataTime.getUTCDate() - day + (day === 0 ? -6 : 1);
+    const startOfWeek = new Date(kolkataTime.setDate(diff));
+    return startOfWeek.toISOString().slice(0, 10);
+  };
+
+  const getStartOfMonthKolkata = () => {
+    const now = new Date();
+    const kolkataTime = new Date(now.getTime() + 19800000);
+    return `${kolkataTime.toISOString().slice(0, 7)}-01`;
+  };
+
+  const todayStamp = () => {
+    const now = new Date();
+    const kolkataTime = new Date(now.getTime() + 19800000);
+    return kolkataTime.toISOString().slice(0, 10);
+  };
+
+  const getItemWorkerCompletionDate = (item: ManufacturingItem, workerId: number) => {
+    const completionEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === workerId && !!t.completedAt);
+    return completionEntry?.completedAt ? getKolkataLocalDateString(completionEntry.completedAt) : '';
+  };
+
+  const getMobileItemEarning = (item: ManufacturingItem) => {
+    if (user?.role !== 'tailor') {
+      const staticRates: Record<string, number> = {
+        cutting: 140,
+        handwork: 160,
+        qc: 110,
+      };
+      return staticRates[user?.role || ''] || 0;
+    }
+
+    const rates = {
+      kurta_set: 200,
+      kurta: 100,
+      pants: 100,
+      top: 100,
+      dress: 140,
+      saree_dress: 200,
+      jackets_full: 240,
+      jackets_half: 140,
+    };
+
+    const pType = String(item.productType || '').trim().toUpperCase();
+    const pName = String(item.productName || '').trim().toLowerCase();
+
+    if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
+      return rates.saree_dress;
+    }
+    if (pType === 'KURTASET' || pName.includes('kurta set')) {
+      return rates.kurta_set;
+    }
+    if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
+      return rates.kurta;
+    }
+    if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
+      return rates.pants;
+    }
+    if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
+      return rates.top;
+    }
+    if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
+      const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
+      return isHalf ? rates.jackets_half : rates.jackets_full;
+    }
+    if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
+      return rates.dress;
+    }
+    return 180;
+  };
+
+  const completedTodayItems = useMemo(() => {
+    const todayStr = todayStamp();
+    return completedItems.filter(item => {
+      const compDate = getItemWorkerCompletionDate(item, user?.id || 0);
+      return compDate === todayStr;
+    });
+  }, [completedItems, user?.id]);
+
+  const completedWeekItems = useMemo(() => {
+    const startOfWeek = getStartOfWeekKolkata();
+    return completedItems.filter(item => {
+      const compDate = getItemWorkerCompletionDate(item, user?.id || 0);
+      return compDate && compDate >= startOfWeek;
+    });
+  }, [completedItems, user?.id]);
+
+  const completedMonthItems = useMemo(() => {
+    const startOfMonth = getStartOfMonthKolkata();
+    return completedItems.filter(item => {
+      const compDate = getItemWorkerCompletionDate(item, user?.id || 0);
+      return compDate && compDate >= startOfMonth;
+    });
+  }, [completedItems, user?.id]);
+
+  const todayEarnings = useMemo(() => {
+    return completedTodayItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+  }, [completedTodayItems]);
+
+  const weekEarnings = useMemo(() => {
+    return completedWeekItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+  }, [completedWeekItems]);
+
+  const monthEarnings = useMemo(() => {
+    return completedMonthItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+  }, [completedMonthItems]);
+
+  const activeCompletedPeriodItems = useMemo(() => {
+    if (periodFilter === 'today') return completedTodayItems;
+    if (periodFilter === 'week') return completedWeekItems;
+    return completedMonthItems;
+  }, [periodFilter, completedTodayItems, completedWeekItems, completedMonthItems]);
+
+  const searchedCompletedItems = useMemo(() => {
+    if (!completedSearch.trim()) return activeCompletedPeriodItems;
+    const q = completedSearch.toLowerCase().trim();
+    return activeCompletedPeriodItems.filter(item =>
+      item.productName.toLowerCase().includes(q) ||
+      item.sku.toLowerCase().includes(q) ||
+      item.orderId.toLowerCase().includes(q) ||
+      String(item.orderNumber || '').toLowerCase().includes(q) ||
+      String(item.size || '').toLowerCase().includes(q)
+    );
+  }, [activeCompletedPeriodItems, completedSearch]);
+
+  const pagedCompleted = useMemo(() => {
+    const startIndex = (completedPage - 1) * 10;
+    return searchedCompletedItems.slice(startIndex, startIndex + 10);
+  }, [searchedCompletedItems, completedPage]);
+
+  const totalPages = Math.ceil(searchedCompletedItems.length / 10) || 1;
+
+  const renderCompletedItem = ({ item }: { item: ManufacturingItem }) => {
+    const primaryImage = getPrimaryItemImage(item);
+    const earningAmount = getMobileItemEarning(item);
+    const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === user?.id && !!t.completedAt);
+    const completionTimeStr = timelineEntry?.completedAt
+      ? new Date(timelineEntry.completedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+      : '';
+    const completionDateStr = timelineEntry?.completedAt
+      ? new Date(timelineEntry.completedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+      : '';
+
+    return (
+      <View style={s.card}>
+        <View style={[s.priorityBar, { backgroundColor: '#10b981' }]} />
+        <View style={s.cardInner}>
+          {primaryImage ? (
+            <Image source={{ uri: primaryImage }} style={s.thumb} resizeMode="cover" />
+          ) : (
+            <View style={[s.thumb, s.thumbEmpty]}>
+              <Text style={s.thumbEmptyText}>No image</Text>
+            </View>
+          )}
+          <View style={s.info}>
+            <View style={s.infoTop}>
+              <View style={{ flex: 1, marginRight: 8 }}>
+                <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
+                <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.displaySku || item.sku)} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+              </View>
+              <View style={[s.stageBadge, { backgroundColor: '#e6f4ea', borderColor: '#34a853' }]}>
+                <Text style={[s.stageBadgeText, { color: '#137333' }]}>DONE (पूरा)</Text>
+              </View>
+            </View>
+            <Text style={s.customer}>{item.customer}  ·  {completionDateStr} {completionTimeStr}</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+              <View style={[s.assignedTag, { backgroundColor: '#e6f4ea' }]}>
+                <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned (कमाए): ₹{earningAmount}</Text>
+              </View>
+              <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+  };
 
   const emptyTitle = useMemo(() => {
     if (search) return 'No matches';
@@ -308,35 +488,112 @@ export const WorkerDashboard = () => {
       </View>
 
       {activeTab === 'insights' ? (
-        <ScrollView
-          contentContainerStyle={s.insightsWrap}
-          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={s.earningsCard}>
-            <Text style={s.earningsLabel}>Today&apos;s Earnings</Text>
-            <Text style={s.earningsValue}>₹{myEarnings.toFixed(0)}</Text>
+        <View style={{ flex: 1 }}>
+          {/* Earnings summary HSL gradient cards */}
+          <View style={s.insightsSummaryRow}>
+            <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
+              <Text style={s.insightsSummaryCardLabel}>TODAY'S EARNINGS{"\n"}आज की कमाई</Text>
+              <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
+            </View>
+            <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
+              <Text style={s.insightsSummaryCardLabel}>THIS WEEK{"\n"}इस सप्ताह</Text>
+              <Text style={s.insightsSummaryCardValue}>₹{weekEarnings}</Text>
+            </View>
+            <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
+              <Text style={s.insightsSummaryCardLabel}>THIS MONTH{"\n"}इस महीने</Text>
+              <Text style={s.insightsSummaryCardValue}>₹{monthEarnings}</Text>
+            </View>
           </View>
 
-          <View style={s.profileCard}>
-            <Text style={s.profileTitle}>My Productivity Profile</Text>
-            <View style={s.profileStatsRow}>
-              <View style={s.profileStat}>
-                <Text style={s.profileStatLabel}>Weekly Earnings</Text>
-                <Text style={s.profileStatValue}>₹{Number(myProfile?.earningsWeek || 0).toFixed(0)}</Text>
+          {/* Period Selection Buttons */}
+          <View style={s.periodSelectionRow}>
+            <TouchableOpacity
+              style={[s.periodBtn, periodFilter === 'today' && s.periodBtnActive]}
+              onPress={() => { setPeriodFilter('today'); setCompletedPage(1); }}
+            >
+              <Text style={[s.periodBtnText, periodFilter === 'today' && s.periodBtnTextActive]}>TODAY (आज)</Text>
+              <View style={[s.periodBadge, periodFilter === 'today' && s.periodBadgeActive]}>
+                <Text style={[s.periodBadgeText, periodFilter === 'today' && s.periodBadgeTextActive]}>{completedTodayItems.length}</Text>
               </View>
-              <View style={s.profileStat}>
-                <Text style={s.profileStatLabel}>Productivity</Text>
-                <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.productivityScore || 0))}%</Text>
+            </TouchableOpacity>
+            
+            <TouchableOpacity
+              style={[s.periodBtn, periodFilter === 'week' && s.periodBtnActive]}
+              onPress={() => { setPeriodFilter('week'); setCompletedPage(1); }}
+            >
+              <Text style={[s.periodBtnText, periodFilter === 'week' && s.periodBtnTextActive]}>THIS WEEK (सप्ताह)</Text>
+              <View style={[s.periodBadge, periodFilter === 'week' && s.periodBadgeActive]}>
+                <Text style={[s.periodBadgeText, periodFilter === 'week' && s.periodBadgeTextActive]}>{completedWeekItems.length}</Text>
               </View>
-              <View style={s.profileStat}>
-                <Text style={s.profileStatLabel}>Completed</Text>
-                <Text style={s.profileStatValue}>{Math.round(Number(myProfile?.totalCompleted || 0))}</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[s.periodBtn, periodFilter === 'month' && s.periodBtnActive]}
+              onPress={() => { setPeriodFilter('month'); setCompletedPage(1); }}
+            >
+              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>THIS MONTH (महीना)</Text>
+              <View style={[s.periodBadge, periodFilter === 'month' && s.periodBadgeActive]}>
+                <Text style={[s.periodBadgeText, periodFilter === 'month' && s.periodBadgeTextActive]}>{completedMonthItems.length}</Text>
               </View>
-            </View>
-            <TrendBars dailySeries={myProfile?.dailySeries || []} />
+            </TouchableOpacity>
           </View>
-        </ScrollView>
+
+          {/* Search bar */}
+          <View style={s.searchBar}>
+            <TextInput
+              style={s.searchInput}
+              value={completedSearch}
+              onChangeText={(text) => { setCompletedSearch(text); setCompletedPage(1); }}
+              placeholder="Search completed items... (खोजें)"
+              placeholderTextColor={Colors.textMuted}
+            />
+          </View>
+
+          {completedLoading ? (
+            <View style={s.centered}>
+              <ActivityIndicator size="large" color={Colors.brand} />
+              <Text style={s.loadingText}>Loading completed orders...</Text>
+            </View>
+          ) : pagedCompleted.length === 0 ? (
+            <ScrollView
+              contentContainerStyle={s.empty}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+            >
+              <Text style={s.emptyTitle}>No completed orders / कोई ऑर्डर नहीं</Text>
+              <Text style={s.emptyText}>You haven't completed any items matching this filter in this period.</Text>
+            </ScrollView>
+          ) : (
+            <FlatList
+              data={pagedCompleted}
+              keyExtractor={i => i.id}
+              renderItem={renderCompletedItem}
+              contentContainerStyle={s.list}
+              showsVerticalScrollIndicator={false}
+              refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
+              ListFooterComponent={
+                totalPages > 1 ? (
+                  <View style={s.mobilePagerRow}>
+                    <TouchableOpacity
+                      style={[s.mobilePagerBtn, completedPage <= 1 && s.mobilePagerBtnDisabled]}
+                      disabled={completedPage <= 1}
+                      onPress={() => setCompletedPage(prev => Math.max(1, prev - 1))}
+                    >
+                      <Text style={s.mobilePagerBtnText}>Previous (पीछे)</Text>
+                    </TouchableOpacity>
+                    <Text style={s.mobilePagerInfo}>Page {completedPage} / {totalPages}</Text>
+                    <TouchableOpacity
+                      style={[s.mobilePagerBtn, completedPage >= totalPages && s.mobilePagerBtnDisabled]}
+                      disabled={completedPage >= totalPages}
+                      onPress={() => setCompletedPage(prev => Math.min(totalPages, prev + 1))}
+                    >
+                      <Text style={s.mobilePagerBtnText}>Next (आगे)</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : null
+              }
+            />
+          )}
+        </View>
       ) : (
         <>
           {stageFilterOptions.length > 0 && (
@@ -443,22 +700,29 @@ const s = StyleSheet.create({
   searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },
   pullHint:      { ...Typography.xs, color: Colors.textMuted, marginTop: 8, paddingHorizontal: 4 },
 
-  earningsCard:  { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.brandDim, borderWidth: 1, borderColor: Colors.brandBorder },
-  earningsLabel: { ...Typography.xs, color: Colors.brand, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1 },
-  earningsValue: { ...Typography.h1, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
-  profileCard:   { marginHorizontal: Spacing.xl, marginBottom: Spacing.md, padding: Spacing.lg, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
-  insightsWrap:  { paddingBottom: 30 },
-  profileTitle:  { ...Typography.sm, color: Colors.textPrimary, fontWeight: '900', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10 },
-  profileStatsRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
-  profileStat:   { flex: 1, backgroundColor: Colors.bg0, borderRadius: Radius.md, paddingVertical: 10, paddingHorizontal: 8 },
-  profileStatLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.7, fontWeight: '700' },
-  profileStatValue: { ...Typography.base, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
-  trendWrap:     { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 6, paddingTop: 6 },
-  trendCol:      { flex: 1, alignItems: 'center' },
-  trendBar:      { width: '68%', borderRadius: Radius.sm, backgroundColor: Colors.info },
-  trendValue:    { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
-  trendLabel:    { ...Typography.xs, color: Colors.textDisabled, marginTop: 2 },
-  trendEmpty:    { ...Typography.sm, color: Colors.textMuted },
+  insightsSummaryRow: { flexDirection: 'row', gap: 8, marginHorizontal: Spacing.xl, marginBottom: Spacing.md, marginTop: Spacing.xs },
+  insightsSummaryCard: { flex: 1, padding: Spacing.md, borderRadius: Radius.lg, borderWidth: 1, ...shadow },
+  insightsSummaryCardToday: { backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' },
+  insightsSummaryCardWeek: { backgroundColor: '#f0f9ff', borderColor: '#bae6fd' },
+  insightsSummaryCardMonth: { backgroundColor: '#faf5ff', borderColor: '#e9d5ff' },
+  insightsSummaryCardLabel: { ...Typography.xs, color: Colors.textSecondary, fontWeight: '800', lineHeight: 15, textTransform: 'uppercase' },
+  insightsSummaryCardValue: { ...Typography.lg, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
+
+  periodSelectionRow: { flexDirection: 'row', gap: 8, marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
+  periodBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, paddingHorizontal: 4, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
+  periodBtnActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
+  periodBtnText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.3 },
+  periodBtnTextActive: { color: Colors.white },
+  periodBadge: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: Radius.sm, backgroundColor: Colors.bg0 },
+  periodBadgeActive: { backgroundColor: Colors.white },
+  periodBadgeText: { fontSize: 10, fontWeight: '800', color: Colors.textMuted },
+  periodBadgeTextActive: { color: Colors.brand },
+
+  mobilePagerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: Spacing.lg, borderTopWidth: 1, borderTopColor: Colors.border },
+  mobilePagerBtn: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: Radius.md, backgroundColor: Colors.brandDim },
+  mobilePagerBtnDisabled: { backgroundColor: Colors.bg2, opacity: 0.5 },
+  mobilePagerBtnText: { ...Typography.xs, color: Colors.brand, fontWeight: '800' },
+  mobilePagerInfo: { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
 
   centered:      { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
   loadingText:   { ...Typography.sm, color: Colors.textMuted },

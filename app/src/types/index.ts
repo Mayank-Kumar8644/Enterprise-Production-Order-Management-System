@@ -86,6 +86,7 @@ export interface ManufacturingItem {
   orderPaymentType?: 'cod' | 'prepaid';
   orderPriority?: Priority;
   productName: string;
+  productType?: string;
   productImage?: string;
   productImages?: string[];
   measurementImage?: string;
