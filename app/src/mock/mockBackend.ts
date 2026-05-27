@@ -2342,12 +2342,27 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   if (body.workerId && requiresWorker) {
     const workerId = Number(body.workerId);
     const workerRecord = db.users.find(entry => entry.id === workerId);
-    const activeAssignment = workerRecord ? db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(workerRecord, entry)) : undefined;
-    if (activeAssignment) {
-      if (['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
-        throw createError(config, 409, `You have pending rework. Please complete item #${activeAssignment.id.split('-').pop() || activeAssignment.id} before starting new work.`);
+    if (workerRecord) {
+      const isReworkStage = ['readyForRework', 'inRework', 'rework'].includes(previousStage) || ['inRework', 'rework'].includes(nextStage);
+      if (!isReworkStage) {
+        const pendingReworks = db.items.filter(entry => 
+          entry.id !== item.id && 
+          entry.assignedWorkerId !== undefined && entry.assignedWorkerId !== null && Number(entry.assignedWorkerId) === workerId &&
+          ['readyForRework', 'inRework', 'rework'].includes(entry.currentStage)
+        );
+        if (pendingReworks.length > 0) {
+          const firstRework = pendingReworks[0];
+          throw createError(config, 409, `You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
+        }
       }
-      throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
+      const activeAssignment = db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(workerRecord, entry));
+      if (activeAssignment) {
+        if (!['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
+          throw createError(config, 409, `Finish stitching first — You still have an active item '${activeAssignment.productName || 'in progress'}'. Please complete it and send it to QC before starting ${isReworkStage ? 'rework' : 'new work'}.`);
+        } else {
+          throw createError(config, 409, `Finish current rework first — You have an active rework item '${activeAssignment.productName || 'in progress'}'. Please complete it before starting another.`);
+        }
+      }
     }
   }
 
@@ -2591,13 +2606,29 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   }
 
   if (item.assignedWorkerId && Number(item.assignedWorkerId) !== Number(body.workerId)) throw createError(config, 409, 'Item is assigned to another worker. Unassign first.');
+
+  const workerId = Number(body.workerId);
+  if (!isReworkStage) {
+    const pendingReworks = db.items.filter(entry => 
+      entry.id !== item.id && 
+      entry.assignedWorkerId !== undefined && entry.assignedWorkerId !== null && Number(entry.assignedWorkerId) === workerId &&
+      ['readyForRework', 'inRework', 'rework'].includes(entry.currentStage)
+    );
+    if (pendingReworks.length > 0) {
+      const firstRework = pendingReworks[0];
+      throw createError(config, 409, `You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
+    }
+  }
+
   const activeAssignment = db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(worker, entry));
   if (activeAssignment) {
-    if (['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
-      throw createError(config, 409, `You have pending rework. Please complete item #${activeAssignment.id.split('-').pop() || activeAssignment.id} before starting new work.`);
+    if (!['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
+      throw createError(config, 409, `Finish stitching first — You still have an active item '${activeAssignment.productName || 'in progress'}'. Please complete it and send it to QC before starting ${isReworkStage ? 'rework' : 'new work'}.`);
+    } else {
+      throw createError(config, 409, `Finish current rework first — You have an active rework item '${activeAssignment.productName || 'in progress'}'. Please complete it before starting another.`);
     }
-    throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
   }
+
   item.assignedWorkerId = body.workerId || undefined;
   item.assignedWorkerName = body.workerName || undefined;
   return item;
