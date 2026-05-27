@@ -498,7 +498,7 @@ export default function OrderDetailsPage() {
       }, 1000);
 
       applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
-      showNotice('success', 'Order confirmed.', { persist: true, id: toastId });
+      showNotice('success', 'Order confirmed.', { id: toastId });
     } catch (err) {
       setOrder((prev) => prev ? { ...prev, status: prevStatus } : prev);
       setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });

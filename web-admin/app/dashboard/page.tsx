@@ -814,7 +814,6 @@ function DashboardPageContent() {
   const [actionStates, setActionStates] = useState<Record<string, 'processing' | 'success'>>({});
   const optimisticPatchesRef = useRef<Record<string, { timestamp: number, patch: any }>>({});
   const [syncingOrders, setSyncingOrders] = useState(false);
-  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeOrderIdRef = useRef<string | null>(null);
   const dashboardLoadSeqRef = useRef(0);
   const dashboardRefreshInFlightRef = useRef(false);
@@ -895,14 +894,6 @@ function DashboardPageContent() {
       setViewTab(nextTab as ViewTab);
     }
   }, [currentTab]);
-
-  useEffect(() => {
-    return () => {
-      if (noticeTimerRef.current) {
-        clearTimeout(noticeTimerRef.current);
-      }
-    };
-  }, []);
 
   const openWorkerProfile = useCallback((worker: TeamUser | Worker) => {
     const teamMatch = teamUsers.find((member) => member.id === worker.id);
@@ -1718,7 +1709,7 @@ function DashboardPageContent() {
         await loadOrdersPage();
       }
       
-      showNotice('success', 'Order status updated.', { persist: true, id: toastId });
+      showNotice('success', 'Order status updated.', { id: toastId });
     } catch (err) {
       if (currentOrder && previousStatus) {
          applyOrderPatch({ ...currentOrder, status: previousStatus });
