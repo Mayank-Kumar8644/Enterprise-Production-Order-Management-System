@@ -247,8 +247,8 @@ export const WorkerDashboard = () => {
             )}
             {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
               <View style={s.notePreviewWrap}>
-                <Text style={s.notePreviewText} numberOfLines={1}>Customer: {item.customerNote || 'No note'}</Text>
-                <Text style={s.notePreviewText} numberOfLines={1}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
+                <Text style={s.notePreviewText} numberOfLines={1}>Customer: {item.customerNote || 'No customer note'}</Text>
+                <Text style={s.notePreviewText} numberOfLines={1}>Manager: {item.adminNote || item.sharedInstructions || 'No manager note'}</Text>
               </View>
             ) : null}
           </View>

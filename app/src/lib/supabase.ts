@@ -8,12 +8,9 @@ const cleanEnv = (value: unknown) => String(value || '')
 
 const supabaseUrl = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_URL || '');
 const supabaseKey = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '');
-const supabaseServiceRoleKey = cleanEnv(process.env.EXPO_PUBLIC_SUPABASE_SERVICE_ROLE_KEY || '');
 
 export const supabaseClient = supabaseUrl && supabaseKey
   ? createClient(supabaseUrl, supabaseKey)
   : null;
 
-export const supabaseWriteClient = supabaseUrl && supabaseServiceRoleKey
-  ? createClient(supabaseUrl, supabaseServiceRoleKey)
-  : supabaseClient;
+export const supabaseWriteClient = supabaseClient;

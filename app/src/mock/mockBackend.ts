@@ -43,8 +43,29 @@ const SHOPIFY_SYNC_MAX_ORDERS_FIRST = 1200;
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
   'readyForRework', 'inRework', 'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
-  'readyForPackaging', 'readyForShipping',
+  'readyForShipping',
 ]);
+
+// Strict allowed transitions DAG. Repeated stages are forbidden EXCEPT for the QC
+// re-entry loop: after rework a garment goes back through readyForQc.
+// Format: currentStage -> Set of allowed nextStages (manager/admin bypasses this).
+const ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
+  confirmed:        new Set(['readyForCutting', 'readyForQc']),
+  readyForCutting:  new Set(['inCutting']),
+  inCutting:        new Set(['readyForStitching']),
+  readyForStitching: new Set(['inStitching']),
+  inStitching:      new Set(['readyForHandwork', 'readyForQc']),
+  readyForHandwork: new Set(['inHandwork']),
+  inHandwork:       new Set(['readyForQc']),
+  readyForQc:       new Set(['readyForShipping', 'readyForRework']),   // QC decides
+  readyForRework:   new Set(['inRework']),
+  inRework:         new Set(['readyForQc']),                            // back to QC
+  rework:           new Set(['inRework']),
+  readyForShipping: new Set(['shipped']),
+  shipped:          new Set(['delivered']),
+  delivered:        new Set(),
+  cancelled:        new Set(),
+};
 
 const normalizeSizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
 
@@ -69,7 +90,6 @@ const MANUFACTURING_QUEUE_STAGES = new Set([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
-  'readyForPackaging',
   'inPackaging',
   'readyForShipping',
 ]);
@@ -342,7 +362,7 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
         id: String(item.id || ''),
         orderId: String(item.order_id || order.id || ''),
         orderNumber: String(item.order_number || order.order_number || ''),
-        customerNote: String(raw.customerNote || '').trim() || undefined,
+        customerNote: String(raw.customerNote || raw.customer_note || '').trim() || undefined,
         adminNote: String(item.item_notes || raw.adminNote || raw.sharedInstructions || '').trim() || undefined,
         sharedInstructions: String(raw.sharedInstructions || raw.adminNote || item.item_notes || '').trim() || undefined,
         productName: String(item.product_name || '').trim(),
@@ -489,6 +509,20 @@ const loadRemoteDb = async (mode: DataMode): Promise<MockDatabase | null> => {
 const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
   const client = supabaseWriteClient || supabaseClient;
   if (!client) return;
+  if (mode === 'shopify') {
+    try {
+      const channel = client.channel('dashboard-refresh');
+      await channel.send({
+        type: 'broadcast',
+        event: 'refresh',
+        payload: { timestamp: Date.now() },
+      });
+      client.removeChannel(channel);
+    } catch (err) {
+      console.warn('[broadcast] Failed to broadcast refresh signal:', err);
+    }
+    return;
+  }
   const stateId = getSupabaseStateIdForMode(mode);
   const canonicalDb = normalizeDb(db);
 
@@ -513,12 +547,177 @@ const persistRemoteDb = async (mode: DataMode, db: MockDatabase) => {
   } catch (err) {
     console.warn('[broadcast] Failed to broadcast refresh signal:', err);
   }
+
+  try {
+    const refreshUrl = `${process.env.EXPO_PUBLIC_API_URL || 'https://indubindu.vercel.app'}/api/dashboard/refresh`;
+    fetch(refreshUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timestamp: Date.now() })
+    }).catch(err => {
+      console.warn('[refresh] Background refresh fetch failed:', err);
+    });
+  } catch (err) {
+    console.warn('[refresh] Failed to send Vercel refresh hit:', err);
+  }
 };
 
 
-const syncMutationToPostgres = async (pathname: string, data: any) => {
+const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: any) => {
   const client = supabaseWriteClient || supabaseClient;
   if (!client) return;
+
+  const internalNote = (...values: unknown[]) => {
+    for (const value of values) {
+      const note = String(value || '').trim();
+      if (note) return note;
+    }
+    return null;
+  };
+
+  const normalizeLookupToken = (value: unknown) => {
+    const rawStr = String(value || '').trim();
+    const stripped = rawStr.replace(/(?:::|-)(?:KK|KP)$/i, '');
+    return normalizeUpperToken(stripped);
+  };
+
+  const getItemLookupTokens = (source: any) => {
+    const raw = source?.raw && typeof source.raw === 'object' ? source.raw : {};
+    const tokens = [
+      source.id,
+      source.barcode,
+      source.orderId,
+      source.order_id,
+      source.sku,
+      source.product_code,
+      source.parentSku,
+      source.childSku,
+      raw.barcode,
+      raw.sku,
+      raw.product_code,
+      raw.parentSku,
+      raw.childSku,
+      raw.displaySku,
+      raw.itemBarcode,
+      raw.itemId,
+    ];
+
+    if (source.orderId && source.id) {
+      tokens.push(buildCanonicalBarcode(source.orderId, source.id));
+    }
+    if (source.order_id && source.id) {
+      tokens.push(buildCanonicalBarcode(source.order_id, source.id));
+    }
+    if (source.orderId && source.barcode) {
+      tokens.push(buildCanonicalBarcode(source.orderId, source.barcode));
+    }
+
+    return Array.from(new Set(tokens.map(normalizeLookupToken).filter(Boolean)));
+  };
+
+  const resolveSupabaseItemRow = async (source: any) => {
+    const lookupTokens = new Set(getItemLookupTokens(source));
+    const orderId = normalizeUpperToken(String(source?.orderId || source?.order_id || '').trim());
+    const orderCandidates = Array.from(new Set([
+      source?.orderId,
+      source?.order_id,
+      source?.orderNumber,
+      source?.order_number,
+    ].map((value) => normalizeUpperToken(String(value || '').trim())).filter(Boolean)));
+
+    const candidateRows: any[] = [];
+    if (orderId) {
+      const { data, error } = await client
+        .from('indubindu_order_items')
+        .select('*')
+        .eq('order_id', orderId);
+      if (error) {
+        if (isMissingTableError(error)) return null;
+        throw error;
+      }
+      candidateRows.push(...(data || []));
+    } else if (orderCandidates.length > 0) {
+      const { data, error } = await client
+        .from('indubindu_order_items')
+        .select('*')
+        .in('order_number', orderCandidates);
+      if (error) {
+        if (isMissingTableError(error)) return null;
+        throw error;
+      }
+      candidateRows.push(...(data || []));
+    }
+
+    if (!candidateRows.length) {
+      const { data, error } = await client
+        .from('indubindu_order_items')
+        .select('*')
+        .or([
+          source?.id ? `id.eq.${String(source.id).trim()}` : '',
+          source?.barcode ? `barcode.eq.${String(source.barcode).trim()}` : '',
+          source?.scanBarcode ? `barcode.eq.${String(source.scanBarcode).trim()}` : '',
+        ].filter(Boolean).join(','));
+      if (error) {
+        if (isMissingTableError(error)) return null;
+        throw error;
+      }
+      candidateRows.push(...(data || []));
+    }
+
+    const matched = candidateRows.find((row: any) => {
+      const raw = row?.raw && typeof row.raw === 'object' ? row.raw : {};
+      const rowTokens = [
+        row.id,
+        row.barcode,
+        row.product_code,
+        row.sku,
+        row.order_id,
+        raw.barcode,
+        raw.sku,
+        raw.product_code,
+        raw.parentSku,
+        raw.childSku,
+        raw.displaySku,
+      ].map(normalizeLookupToken).filter(Boolean);
+
+      if (rowTokens.some((token) => lookupTokens.has(token))) {
+        return true;
+      }
+
+      const sourceSku = normalizeLookupToken(source?.parentSku || source?.product_code || source?.sku || raw.parentSku || raw.displaySku || raw.childSku);
+      const rowSku = normalizeLookupToken(row.product_code || row.sku || raw.product_code || raw.sku || raw.parentSku || raw.displaySku || raw.childSku);
+      const sourceSize = normalizeSizeToken(source?.size || raw.size || row.size);
+      const rowSize = normalizeSizeToken(row.size || raw.size);
+
+      if (orderId && normalizeUpperToken(String(row.order_id || '').trim()) !== orderId) {
+        return false;
+      }
+
+      if (sourceSku && rowSku && sourceSku === rowSku) {
+        if (!sourceSize || !rowSize || sourceSize === rowSize) return true;
+      }
+
+      return false;
+    });
+
+    return matched || candidateRows[0] || null;
+  };
+
+  const updateOne = async (table: string, id: string, patch: Record<string, any>, source?: any) => {
+    const query = client.from(table).update(patch);
+    if (table === 'indubindu_order_items') {
+      const matchedRow = await resolveSupabaseItemRow(source || { id });
+      if (!matchedRow) {
+        throw new Error(`No indubindu_order_items row was updated for ${String(source?.id || source?.barcode || id || '').trim()}.`);
+      }
+      const { error } = await query.eq('id', matchedRow.id);
+      if (error) throw error;
+      return;
+    }
+
+    const { error } = await query.eq('id', id);
+    if (error) throw error;
+  };
 
   if (pathname.startsWith('/items/') && data && data.id) {
     const patch = {
@@ -526,19 +725,45 @@ const syncMutationToPostgres = async (pathname: string, data: any) => {
       inventory_status: data.inventoryReviewed ? 'settled' : 'pending',
       inventory_used: !!data.inventoryAvailable,
       inventory_quantity_used: data.inventoryQuantityUsed || 0,
-      item_notes: data.itemNotes || data.adminNote || data.sharedInstructions || null,
+      item_notes: internalNote(data.itemNotes, data.adminNote),
       raw: data
     };
-    await client.from('indubindu_order_items').update(patch).eq('id', data.id);
+    await updateOne('indubindu_order_items', data.id, patch, data);
+
+    const order = db.orders.find(entry => entry.id === data.orderId);
+    if (order) {
+      const orderPatch = {
+        status: order.status,
+        order_notes: internalNote(order.orderNotes, order.adminNote),
+        awb_number: order.awbNumber || null,
+        shipping_method: order.shippingMethod || null,
+        raw: order,
+      };
+      await updateOne('indubindu_orders', order.id, orderPatch);
+    }
   } else if (pathname.startsWith('/orders/') && data && data.id) {
     const patch = {
       status: data.status,
-      order_notes: data.orderNotes || data.adminNote || data.sharedInstructions || null,
+      order_notes: internalNote(data.orderNotes, data.adminNote),
       awb_number: data.awbNumber || null,
       shipping_method: data.shippingMethod || null,
       raw: data
     };
-    await client.from('indubindu_orders').update(patch).eq('id', data.id);
+    await updateOne('indubindu_orders', data.id, patch);
+
+    if (Array.isArray(data.items)) {
+      for (const item of data.items) {
+        const itemPatch = {
+          workflow_status: item.currentStage,
+          inventory_status: item.inventoryReviewed ? 'settled' : 'pending',
+          inventory_used: !!item.inventoryAvailable,
+          inventory_quantity_used: item.inventoryQuantityUsed || 0,
+          item_notes: internalNote(item.itemNotes, item.adminNote),
+          raw: item,
+        };
+        await updateOne('indubindu_order_items', item.id, itemPatch, item);
+      }
+    }
   }
 
   try {
@@ -551,6 +776,19 @@ const syncMutationToPostgres = async (pathname: string, data: any) => {
     client.removeChannel(channel);
   } catch (err) {
     console.warn('[broadcast] Failed to broadcast refresh signal:', err);
+  }
+
+  try {
+    const refreshUrl = `${process.env.EXPO_PUBLIC_API_URL || 'https://indubindu.vercel.app'}/api/dashboard/refresh`;
+    fetch(refreshUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timestamp: Date.now() })
+    }).catch(err => {
+      console.warn('[refresh] Background refresh fetch failed:', err);
+    });
+  } catch (err) {
+    console.warn('[refresh] Failed to send Vercel refresh hit:', err);
   }
 };
 
@@ -809,7 +1047,19 @@ const isSameDay = (timestamp: string | undefined, day = todayStamp()) => String(
 const isTerminalStage = (stage?: string) => TERMINAL_STAGES.has(String(stage || ''));
 
 const isWorkerBusyWithItem = (worker: User, item: ManufacturingItem) =>
-  item.assignedWorkerId === worker.id && (WORKER_QUEUE_STAGES[worker.role] || []).includes(item.currentStage);
+  item.assignedWorkerId !== undefined && item.assignedWorkerId !== null && Number(item.assignedWorkerId) === Number(worker.id) && (WORKER_QUEUE_STAGES[worker.role] || []).includes(item.currentStage);
+
+const resolveOriginalTailorForRework = (db: MockDatabase, item: ManufacturingItem): User | undefined => {
+  const timeline = Array.isArray(item.stageTimeline) ? [...item.stageTimeline].reverse() : [];
+  for (const event of timeline) {
+    if (!['inStitching', 'readyForStitching'].includes(String(event.stage || ''))) continue;
+    const workerId = Number(event.workerId || 0);
+    const worker = db.users.find(entry => entry.id === workerId && entry.role === 'tailor');
+    if (worker) return worker;
+  }
+
+  return db.users.find(entry => entry.id === Number(item.assignedWorkerId || 0) && entry.role === 'tailor');
+};
 
 const getWorkerRoleEarningRate = (role: User['role']) => DAILY_EARNING_RATE[role] || 0;
 
@@ -1365,7 +1615,7 @@ const buildShopifySnapshotDb = (payload: any, factoryDb: MockDatabase | null): M
             id: itemId,
             orderId,
             orderNumber: String(orderName || orderId),
-            customerNote: itemNotes || String(orderNote || '').trim() || undefined,
+            customerNote: String(orderNote || '').trim() || undefined,
             adminNote: undefined,
             productName: String(item.title || 'Shopify Item'),
             productImage: itemImages[0],
@@ -1836,13 +2086,13 @@ const countDelayedItems = (db: MockDatabase) => db.items.filter(item => {
 }).length;
 
 const calcWorkerPerformance = (db: MockDatabase, worker: User) => {
-  const workerItems = db.items.filter(item => item.assignedWorkerId === worker.id || item.stageTimeline.some(stage => stage.workerId === worker.id));
+  const workerItems = db.items.filter(item => (item.assignedWorkerId !== undefined && item.assignedWorkerId !== null && Number(item.assignedWorkerId) === Number(worker.id)) || item.stageTimeline.some(stage => Number(stage.workerId) === Number(worker.id)));
   const completedItems = workerItems.filter(item => ['readyForShipping', 'shipped', 'delivered'].includes(item.currentStage)).length;
   const delayedItems = workerItems.filter(item => new Date(item.dueDate) < new Date(todayKey()) && !['shipped', 'delivered'].includes(item.currentStage)).length;
   const leadHours = workerItems
     .map(item => {
-      const first = item.stageTimeline.find(stage => stage.workerId === worker.id && stage.startedAt);
-      const last = [...item.stageTimeline].reverse().find(stage => stage.workerId === worker.id && (stage.completedAt || stage.startedAt));
+      const first = item.stageTimeline.find(stage => Number(stage.workerId) === Number(worker.id) && stage.startedAt);
+      const last = [...item.stageTimeline].reverse().find(stage => Number(stage.workerId) === Number(worker.id) && (stage.completedAt || stage.startedAt));
       if (!first || !last) return 0;
       const startStamp = first.startedAt ?? first.completedAt ?? todayKey();
       const endStamp = last.completedAt ?? last.startedAt ?? startStamp;
@@ -1854,7 +2104,7 @@ const calcWorkerPerformance = (db: MockDatabase, worker: User) => {
     workerId: worker.id,
     workerName: worker.name,
     role: worker.role,
-    activeItems: db.items.filter(item => item.assignedWorkerId === worker.id).length,
+    activeItems: db.items.filter(item => item.assignedWorkerId !== undefined && item.assignedWorkerId !== null && Number(item.assignedWorkerId) === Number(worker.id)).length,
     completedItems,
     delayedItems,
     onTimeItems: Math.max(completedItems - delayedItems, 0),
@@ -1913,7 +2163,7 @@ const buildStats = (db: MockDatabase): FactoryStats => {
     readyForHandwork: db.items.filter(item => item.currentStage === 'readyForHandwork').length,
     readyForQc: db.items.filter(item => item.currentStage === 'readyForQc').length,
     rework: db.items.filter(item => item.currentStage === 'rework').length,
-    readyForPackaging: db.items.filter(item => item.currentStage === 'readyForPackaging').length,
+    readyForPackaging: 0,
     readyForShipping: db.items.filter(item => item.currentStage === 'readyForShipping').length,
     workers: db.users.filter(user => user.role !== 'admin').length,
     delayedOrders,
@@ -2027,6 +2277,18 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
 
   if (!nextStage) throw createError(config, 400, 'nextStage is required.');
 
+  // Enforce forward-only DAG transitions for non-privileged actors.
+  if (!isPrivilegedActor) {
+    const allowed = ALLOWED_TRANSITIONS[previousStage];
+    if (allowed !== undefined && !allowed.has(nextStage)) {
+      throw createError(
+        config,
+        409,
+        `Invalid transition: '${previousStage}' → '${nextStage}' is not a valid workflow step.`,
+      );
+    }
+  }
+
   const requiresWorker = new Set(['inCutting', 'inStitching', 'inHandwork', 'inRework', 'rework', 'inPackaging']).has(nextStage);
   const allowedRolesForNextStage = getAssignableRolesForStage(nextStage);
   const requestedWorkerId = Number(body.workerId || 0);
@@ -2057,7 +2319,7 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     throw createError(config, 409, 'Your role cannot take this item at the current stage.');
   }
 
-  if (!isPrivilegedActor && item.assignedWorkerId && item.assignedWorkerId !== actorWorkerId) {
+  if (!isPrivilegedActor && item.assignedWorkerId && Number(item.assignedWorkerId) !== Number(actorWorkerId)) {
     throw createError(config, 409, 'This item is assigned to another worker.');
   }
 
@@ -2065,11 +2327,19 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     throw createError(config, 409, 'This item requires handwork before QC. Route it to handwork first.');
   }
 
-  if (item.assignedWorkerId && body.workerId && item.assignedWorkerId !== body.workerId && item.currentStage !== 'readyForQc') {
+  if (item.assignedWorkerId && body.workerId && Number(item.assignedWorkerId) !== Number(body.workerId) && item.currentStage !== 'readyForQc') {
     throw createError(config, 409, 'Item is already assigned to another worker. Unassign it first.');
   }
 
-  if (body.workerId) {
+  const isReworkStage = ['readyForRework', 'inRework', 'rework'].includes(previousStage) || ['inRework', 'rework'].includes(nextStage);
+  if (isReworkStage && body.workerId) {
+    const originalTailor = resolveOriginalTailorForRework(db, item);
+    if (originalTailor && Number(body.workerId) !== originalTailor.id) {
+      throw createError(config, 409, `Rework items can only be handled by the original tailor (${originalTailor.name}).`);
+    }
+  }
+
+  if (body.workerId && requiresWorker) {
     const workerId = Number(body.workerId);
     const workerRecord = db.users.find(entry => entry.id === workerId);
     const activeAssignment = workerRecord ? db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(workerRecord, entry)) : undefined;
@@ -2137,10 +2407,17 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     inspectorId: body.inspectorId || undefined,
   };
   item.rejectionReason = approved ? undefined : trimmedReason;
+  const originalTailor = approved ? undefined : resolveOriginalTailorForRework(db, item);
+  if (!approved && !originalTailor) {
+    throw createError(config, 409, 'Cannot find the original tailor for rework assignment.');
+  }
   setItemStage(item, approved ? 'readyForShipping' : 'readyForRework');
   if (approved) {
     item.assignedWorkerId = undefined;
     item.assignedWorkerName = undefined;
+  } else if (originalTailor) {
+    item.assignedWorkerId = originalTailor.id;
+    item.assignedWorkerName = originalTailor.name;
   }
   item.stageTimeline.push({
     stage: 'readyForQc',
@@ -2305,7 +2582,15 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   if (!worker) throw createError(config, 404, 'Worker not found');
   if (worker.role === 'admin' || worker.role === 'manager') throw createError(config, 409, 'Only production workers can be assigned to items.');
   if (!['admin', 'manager'].includes(actorRole) && !isWorkerRoleAllowed(item, worker.role)) throw createError(config, 409, 'That worker cannot be assigned at the current stage.');
-  if (item.assignedWorkerId && item.assignedWorkerId !== body.workerId) throw createError(config, 409, 'Item is assigned to another worker. Unassign first.');
+  const isReworkStage = ['readyForRework', 'inRework', 'rework'].includes(item.currentStage);
+  if (isReworkStage) {
+    const originalTailor = resolveOriginalTailorForRework(db, item);
+    if (originalTailor && Number(body.workerId) !== originalTailor.id) {
+      throw createError(config, 409, `Rework items can only be handled by the original tailor (${originalTailor.name}).`);
+    }
+  }
+
+  if (item.assignedWorkerId && Number(item.assignedWorkerId) !== Number(body.workerId)) throw createError(config, 409, 'Item is assigned to another worker. Unassign first.');
   const activeAssignment = db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(worker, entry));
   if (activeAssignment) {
     if (['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
@@ -2767,7 +3052,7 @@ export const mockAxiosAdapter: AxiosAdapter = async (config) => {
       }
       await persist(mode);
       if (mode === 'shopify' && response.data) {
-        await syncMutationToPostgres(pathname, response.data);
+        await syncMutationToPostgres(db, pathname, response.data);
       }
     }
     return response;

@@ -28,7 +28,6 @@ const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'ha
   readyForHandwork: ['handwork'],
   inHandwork: ['handwork'],
   readyForQc: ['qc'],
-  readyForPackaging: [],
   inPackaging: [],
   readyForShipping: [],
 };
@@ -60,18 +59,12 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
       { label: 'Send to Handwork', kind: 'transition', nextStage: 'readyForHandwork', requiresConfirm: true },
       { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
     ],
-    readyForRework: [
-      { label: 'Start Rework', kind: 'transition', nextStage: 'inRework' },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
+    // readyForRework & rework: auto-started on scan/load — no manual button needed.
+    readyForRework: [],
     inRework: [
-      { label: 'Rework Done -> Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
-      { label: 'Unassign', kind: 'unassign' },
+      { label: 'Rework Done → Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
     ],
-    rework: [
-      { label: 'Start Rework', kind: 'transition', nextStage: 'inRework' },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
+    rework: [],
   },
   handwork: {
     readyForHandwork: [
@@ -159,6 +152,12 @@ const getTouchDistance = (touches: Array<{ pageX: number; pageY: number }>) => {
 
 const resolveEffectiveStage = (item: ManufacturingItem | null) => String(item?.currentStage || item?.workflowStatus || '').trim();
 
+const resolveDisplayStage = (item: ManufacturingItem | null) => {
+  if (item?.qcDecision?.approved === true) return 'readyForShipping';
+  if (item?.qcDecision?.approved === false) return 'readyForRework';
+  return resolveEffectiveStage(item);
+};
+
 const formatDualSku = (value: string) => {
   const token = String(value || '').trim().toUpperCase();
   const match = token.match(/(KS\d{1,3}[A-Z]\d{2,5}D)/);
@@ -206,11 +205,12 @@ export const ItemDetailScreen = () => {
         let nextItem: ManufacturingItem | null = null;
 
         try {
-          const itemRes = await apiClient.get<ManufacturingItem>(`/items/${itemId}`);
-          nextItem = itemRes.data;
+          const itemRes = await apiClient.get<any>(`/items/${itemId}`);
+          nextItem = itemRes.data?.item || itemRes.data;
         } catch {
-          const itemsRes = await apiClient.get<ManufacturingItem[]>('/items').catch(() => ({ data: [] as ManufacturingItem[] }));
-          nextItem = resolveItemFromList(itemsRes.data || [], itemId);
+          const itemsRes = await apiClient.get<any>('/items').catch(() => ({ data: [] }));
+          const itemList = Array.isArray(itemsRes.data) ? itemsRes.data : [];
+          nextItem = resolveItemFromList(itemList, itemId);
         }
 
         if (!nextItem) {
@@ -218,12 +218,14 @@ export const ItemDetailScreen = () => {
         }
 
         setItem(nextItem);
-        const orderRes = await apiClient.get<Order>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null as Order | null }));
-        setOrderTimeline(orderRes.data?.timelineComments || []);
+        const orderRes = await apiClient.get<any>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null }));
+        const orderData = orderRes.data?.order || orderRes.data;
+        setOrderTimeline(orderData?.timelineComments || []);
         setWorkers(workerRes.data || []);
         if (user?.id) {
-          const assignedRes = await apiClient.get<ManufacturingItem[]>('/items', { params: { assignedTo: user.id } }).catch(() => ({ data: [] as ManufacturingItem[] }));
-          const activeAssigned = (assignedRes.data || []).find((entry) => {
+          const assignedRes = await apiClient.get<any>('/items', { params: { assignedTo: user.id } }).catch(() => ({ data: [] }));
+          const assignedList = Array.isArray(assignedRes.data) ? assignedRes.data : [];
+          const activeAssigned = assignedList.find((entry: ManufacturingItem) => {
             const stage = resolveEffectiveStage(entry);
             return entry.id !== nextItem?.id && ASSIGNABLE_ROLES_BY_STAGE[stage]?.includes(user.role as any);
           }) || null;
@@ -249,7 +251,7 @@ export const ItemDetailScreen = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [itemId, navigation, user?.role]);
+  }, [itemId, navigation, user?.role, user?.id]);
 
   useEffect(() => {
     if (!itemId) {
@@ -259,6 +261,38 @@ export const ItemDetailScreen = () => {
     }
     fetchData();
   }, [fetchData, itemId, navigation]);
+
+  // Auto-start rework when the item is in readyForRework/rework and is assigned to the
+  // current tailor. This mirrors what the scanner already does on scan, covering the case
+  // where the tailor navigates directly to this screen without scanning.
+  const autoStartReworkRef = useRef(false);
+  useEffect(() => {
+    if (!item || !user) return;
+    const stage = resolveEffectiveStage(item);
+    const isReworkStage = ['readyForRework', 'rework'].includes(stage);
+    const isAssignedToMe = item.assignedWorkerId != null && Number(item.assignedWorkerId) === Number(user.id);
+    const hasScan = hasValidScanFor(item.barcode || item.id);
+    // Only auto-start if: correct stage, assigned to this worker, scan verified, and not already triggered.
+    if (!isReworkStage || !isAssignedToMe || !hasScan || autoStartReworkRef.current) return;
+    autoStartReworkRef.current = true;
+    const autoStart = async () => {
+      try {
+        const res = await apiClient.post<any>(`/items/${item.id}/transition`, {
+          nextStage: 'inRework',
+          workerId: user.id,
+          workerName: user.name,
+          actorRole: user.role,
+          scanBarcode: item.barcode,
+        });
+        setItem(res.data?.item || res.data);
+      } catch {
+        // Silently ignore — may have already transitioned. Re-fetch to sync.
+        await fetchData();
+      }
+    };
+    autoStart();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item?.id, item?.currentStage, item?.assignedWorkerId, user?.id]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -270,7 +304,7 @@ export const ItemDetailScreen = () => {
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
   const busyWithAnotherItem = !!activeAssignedItem && activeAssignedItem.id !== item?.id;
   const canAct = !!item && !assignedToAnother && !busyWithAnotherItem;
-  const itemStage = resolveEffectiveStage(item);
+  const itemStage = resolveDisplayStage(item);
   
   const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
   const qcReady = itemStage === 'readyForQc';
@@ -364,14 +398,14 @@ export const ItemDetailScreen = () => {
     const run = async () => {
       setActionLoading(true);
       try {
-        const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/transition`, {
+        const res = await apiClient.post<any>(`/items/${itemId}/transition`, {
           nextStage,
           workerId: user?.id,
           workerName: user?.name,
           actorRole: user?.role,
           scanBarcode: item.barcode,
         });
-        setItem(res.data);
+        setItem(res.data?.item || res.data);
         await fetchData();
         Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
       } catch (err: any) {
@@ -401,17 +435,27 @@ export const ItemDetailScreen = () => {
     const run = async () => {
       setActionLoading(true);
       try {
-        const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/qc`, {
+        const res = await apiClient.post<any>(`/items/${itemId}/qc`, {
           approved,
           rejectionReason: trimmedReason,
           inspectorId: user?.id,
           actorRole: user?.role,
           scanBarcode: item.barcode,
         });
-        setItem(res.data);
+        const nextItem = res.data?.item || res.data;
+        setItem({
+          ...nextItem,
+          currentStage: approved ? 'readyForShipping' : 'readyForRework',
+          workflowStatus: approved ? 'readyForShipping' : 'readyForRework',
+          qcDecision: {
+            ...(nextItem?.qcDecision || {}),
+            approved,
+            rejectionReason: approved ? undefined : trimmedReason,
+          },
+        });
         await fetchData();
         setShowQcModal(false);
-        Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'Sent to packaging.' : 'Sent to rework queue.');
+        Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'QC completed.' : 'Sent to rework queue.');
       } catch (err: any) {
         Alert.alert('QC blocked', err.response?.data?.message || 'Could not complete QC.');
       } finally {
@@ -419,18 +463,7 @@ export const ItemDetailScreen = () => {
       }
     };
 
-    if (approved) {
-      Alert.alert('Confirm QC Approval', 'Approve this item and move it to packaging?', [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Approve', onPress: () => { void run(); } },
-      ]);
-      return;
-    }
-
-    Alert.alert('Confirm QC Rejection', 'Reject this item and move it to rework?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Reject', style: 'destructive', onPress: () => { void run(); } },
-    ]);
+    await run();
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
@@ -455,14 +488,14 @@ export const ItemDetailScreen = () => {
 
     setActionLoading(true);
     try {
-      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/inventory-decision`, {
+      const res = await apiClient.post<any>(`/items/${itemId}/inventory-decision`, {
         useInventory,
         inventoryId: firstInventoryMatch?.id,
         inventoryQuantityUsed,
         actorRole: user?.role,
         scanBarcode: item.barcode,
       });
-      setItem(res.data);
+      setItem(res.data?.item || res.data);
       await fetchData();
       Alert.alert('Confirmed', useInventory ? 'Marked as inventory item.' : 'Marked as not in inventory.');
     } catch (err: any) {
@@ -479,13 +512,13 @@ export const ItemDetailScreen = () => {
     }
     setActionLoading(true);
     try {
-      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/assign`, {
+      const res = await apiClient.post<any>(`/items/${itemId}/assign`, {
         workerId: worker.id,
         workerName: worker.name,
         actorRole: user?.role,
         scanBarcode: item.barcode,
       });
-      setItem(res.data);
+      setItem(res.data?.item || res.data);
       await fetchData();
       Alert.alert('Assigned', `${worker.name} is now handling this item.`);
     } catch (err: any) {
@@ -502,8 +535,8 @@ export const ItemDetailScreen = () => {
     }
     setActionLoading(true);
     try {
-      const res = await apiClient.post<ManufacturingItem>(`/items/${itemId}/unassign`, { actorRole: user?.role, scanBarcode: item.barcode });
-      setItem(res.data);
+      const res = await apiClient.post<any>(`/items/${itemId}/unassign`, { actorRole: user?.role, scanBarcode: item.barcode });
+      setItem(res.data?.item || res.data);
       await fetchData();
       Alert.alert('Unassigned', 'The item can now be assigned to someone else.');
     } catch (err: any) {
@@ -586,7 +619,7 @@ export const ItemDetailScreen = () => {
               <Text style={s.noteText}>{item.customerNote || 'No customer note provided.'}</Text>
             </View>
             <View style={s.noteCard}>
-              <Text style={s.noteLabel}>Manager / Admin Note</Text>
+              <Text style={s.noteLabel}>Worker Note</Text>
               <Text style={s.noteText}>{item.adminNote || 'No manager note provided.'}</Text>
             </View>
           </View>
@@ -871,7 +904,7 @@ export const ItemDetailScreen = () => {
               <TouchableOpacity
                 style={[s.mBtn, s.mBtnApprove]}
                 onPress={() => {
-                  Alert.alert('Confirm QC Approval', 'Approve this item and send it to packaging?', [
+                  Alert.alert('Confirm QC Approval', 'Approve this item and finish QC?', [
                     { text: 'Cancel', style: 'cancel' },
                     { text: 'Accept', onPress: () => { void handleQc(true); } },
                   ]);

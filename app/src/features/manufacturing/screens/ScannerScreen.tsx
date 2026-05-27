@@ -121,11 +121,16 @@ export const ScannerScreen = () => {
     const upper = compact.toUpperCase();
     
     const { user } = useAuthStore.getState();
+    const resumeScan = () => setScanned(false);
+    const alertAndResume = (title: string, message: string) => {
+      Alert.alert(title, message, [{ text: 'OK', onPress: resumeScan }]);
+    };
 
     const validateAndProcessItem = async (resolvedItem: any, resolvedBarcode: string) => {
       if (!user) {
-        Alert.alert('Not logged in', 'Please log in to continue.');
-        navigation.replace('LoginScreen');
+        Alert.alert('Not logged in', 'Please log in to continue.', [
+          { text: 'OK', onPress: () => { resumeScan(); navigation.replace('LoginScreen'); } },
+        ]);
         return true;
       }
       const role = user.role;
@@ -154,20 +159,18 @@ export const ScannerScreen = () => {
 
       const allowedRoles = STAGE_ROLES[stage] || [];
       if (!allowedRoles.includes(role)) {
-        Alert.alert(
+        alertAndResume(
           'Not eligible',
-          `You are not eligible to scan this item. It is currently in the '${stage}' stage, which does not match your role '${role}'.`,
-          [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+          `You are not eligible to scan this item. It is currently in the '${stage}' stage, which does not match your role '${role}'.`
         );
         return true;
       }
 
       // 2. Already assigned to another worker check
       if (resolvedItem.assignedWorkerId && resolvedItem.assignedWorkerId !== user.id) {
-        Alert.alert(
+        alertAndResume(
           'Not eligible',
-          'You are not eligible to scan this item as it is already assigned to another worker.',
-          [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+          'You are not eligible to scan this item as it is already assigned to another worker.'
         );
         return true;
       }
@@ -177,22 +180,27 @@ export const ScannerScreen = () => {
         const assignedRes = await apiClient.get<any[]>('/items', { params: { assignedTo: user.id } });
         const activeAssigned = (assignedRes.data || []).find((entry) => {
           const entryStage = String(entry.currentStage || entry.workflowStatus || '').trim();
-          const isActive = ['inCutting', 'inStitching', 'inHandwork', 'inRework', 'readyForRework', 'rework', 'inPackaging'].includes(entryStage);
+          const isActive = ['inCutting', 'inStitching', 'inHandwork', 'inRework', 'readyForRework', 'rework'].includes(entryStage);
           return entry.id !== resolvedItem.id && isActive;
         });
         if (activeAssigned) {
-          const stage = String(activeAssigned.currentStage || activeAssigned.workflowStatus || '').trim();
-          if (['readyForRework', 'inRework', 'rework'].includes(stage)) {
-            Alert.alert(
-              'Not eligible',
-              `You have pending rework. Please complete item #${activeAssigned.id.split('-').pop() || activeAssigned.id} before starting new work.`,
-              [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+          const activeStage = String(activeAssigned.currentStage || activeAssigned.workflowStatus || '').trim();
+          if (['readyForRework', 'inRework', 'rework'].includes(activeStage)) {
+            alertAndResume(
+              'Rework pending',
+              `You have pending rework on item #${activeAssigned.id.split('-').pop() || activeAssigned.id}. Complete that rework before starting new work.`
+            );
+          } else if (['readyForRework', 'inRework', 'rework'].includes(stage)) {
+            // Worker is scanning their own rework item, but still has an active stitching job.
+            // They must finish stitching first, then come back to scan the rework.
+            alertAndResume(
+              'Finish stitching first',
+              `You still have an active item '${activeAssigned.orderNumber || activeAssigned.id}' in progress. Please complete it and send it to QC before starting rework.`
             );
           } else {
-            Alert.alert(
+            alertAndResume(
               'Not eligible',
-              `You are not eligible to scan this. Finish your currently active assigned garment '${activeAssigned.orderNumber || activeAssigned.id}' first.`,
-              [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+              `You are not eligible to scan this. Finish your currently active assigned garment '${activeAssigned.orderNumber || activeAssigned.id}' first.`
             );
           }
           return true;
@@ -228,10 +236,9 @@ export const ScannerScreen = () => {
           });
         }
       } catch (err) {
-        Alert.alert(
+        alertAndResume(
           'Error starting work',
-          (err as any).response?.data?.message || 'Could not start work on this item.',
-          [{ text: 'OK', onPress: () => navigation.replace('WorkerDashboard') }]
+          (err as any).response?.data?.message || 'Could not start work on this item.'
         );
         return true;
       }
@@ -267,7 +274,7 @@ export const ScannerScreen = () => {
       for (const candidate of itemCandidates) {
         try {
           const response = await apiClient.get(`/items/${encodeURIComponent(candidate)}`);
-          const resolvedItem = response.data;
+          const resolvedItem = response.data?.item || response.data;
           const resolvedBarcode = String(resolvedItem?.barcode || candidate).trim();
           if (resolvedItem?.id) {
             return await validateAndProcessItem(resolvedItem, resolvedBarcode);

@@ -95,11 +95,11 @@ export const OrderDetailScreen = () => {
       let nextOrder: Order | null = null;
 
       try {
-        const res = await apiClient.get<Order>(`/orders/${orderId}`);
-        nextOrder = res.data;
+        const res = await apiClient.get<any>(`/orders/${orderId}`);
+        nextOrder = res.data?.order || res.data;
       } catch {
-        const ordersRes = await apiClient.get<Order[]>('/orders').catch(() => ({ data: [] as Order[] }));
-        nextOrder = resolveOrderFromList(ordersRes.data || [], orderId);
+        const ordersRes = await apiClient.get<any>('/orders').catch(() => ({ data: [] }));
+        nextOrder = resolveOrderFromList(ordersRes.data?.orders || ordersRes.data || [], orderId);
       }
 
       if (!nextOrder) {
@@ -214,14 +214,15 @@ const formatOrderDate = (value?: string) => {
           if (!order) return;
           setActionLoading('shipping');
           try {
-            const response = await apiClient.post<Order>(`/orders/${order.id}/ship-label`, {
+            const response = await apiClient.post<any>(`/orders/${order.id}/ship-label`, {
               shippingMethod: order.shippingMethod || 'Shiprocket',
               workerId: user?.id,
               workerName: user?.name,
               actorRole: user?.role,
             });
-            setOrder(response.data);
-            Alert.alert('Success', `AWB created: ${response.data.awbNumber || 'Generated'} (${response.data.shippingMethod || 'Shiprocket'})`);
+            const updatedOrder = response.data?.order || response.data;
+            setOrder(updatedOrder);
+            Alert.alert('Success', `AWB created: ${updatedOrder.awbNumber || 'Generated'} (${updatedOrder.shippingMethod || 'Shiprocket'})`);
             await fetchOrder();
           } catch (error: any) {
             Alert.alert('Shipping failed', error?.response?.data?.message || 'Could not generate shipping label.');
@@ -237,12 +238,12 @@ const formatOrderDate = (value?: string) => {
     if (!order) return;
     setActionLoading('deliver');
     try {
-      const response = await apiClient.post<Order>(`/orders/${order.id}/deliver`, {
+      const response = await apiClient.post<any>(`/orders/${order.id}/deliver`, {
         workerId: user?.id,
         workerName: user?.name,
         actorRole: user?.role,
       });
-      setOrder(response.data);
+      setOrder(response.data?.order || response.data);
       await fetchOrder();
       Alert.alert('Delivered', 'Order marked as delivered.');
     } catch (error: any) {
@@ -262,7 +263,7 @@ const formatOrderDate = (value?: string) => {
 
   // Section 13: Order Readiness Logic
   const allItemsReady = order.items && order.items.length > 0 && order.items.every(i => 
-    i.currentStage === 'readyForShipping' || i.currentStage === 'shipped' || i.currentStage === 'readyForPackaging'
+    i.currentStage === 'readyForShipping' || i.currentStage === 'shipped'
   );
 
   return (
@@ -325,9 +326,6 @@ const formatOrderDate = (value?: string) => {
             </View>
           </View>
           <View style={s.callCard}>
-            <TouchableOpacity style={s.callBtn} onPress={() => navigation.navigate('CustomerHistoryScreen', { customerKey: order.customer })}>
-              <Text style={s.callBtnText}>View Customer History</Text>
-            </TouchableOpacity>
           </View>
         </View>
 
@@ -337,103 +335,11 @@ const formatOrderDate = (value?: string) => {
             <Text style={s.noteValue}>{order.customerNote || 'No customer note provided.'}</Text>
           </View>
           <View style={s.noteCard}>
-            <Text style={s.noteLabel}>Manager / Admin Note</Text>
+            <Text style={s.noteLabel}>Worker Note</Text>
             <Text style={s.noteValue}>{order.adminNote || order.orderNotes || 'No manager note provided.'}</Text>
           </View>
         </View>
 
-        {/* Section 14: Shipping Controls */}
-        {allItemsReady && order.status !== 'delivered' && (
-          <View style={[s.card, s.shippingCard]}>
-            <Text style={s.shippingTitle}>Ready for Shipping</Text>
-            <Text style={s.shippingText}>All items have cleared QC and are packed. Generate label, then mark delivered after dispatch completion.</Text>
-            <Text style={s.shippingMeta}>Carrier: {order.shippingMethod || 'Not set'} · AWB: {order.awbNumber || 'Pending'}</Text>
-            <View style={s.shippingActionsRow}>
-              <TouchableOpacity
-                style={s.shippingBtn}
-                onPress={handleGenerateLabel}
-                disabled={!!actionLoading || order.status === 'shipped'}
-              >
-                {actionLoading === 'shipping' ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Generate Shipping Label</Text>}
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[s.shippingBtn, s.shippingBtnSecondary]}
-                onPress={handleMarkDelivered}
-                disabled={!!actionLoading || order.status !== 'shipped'}
-              >
-                {actionLoading === 'deliver' ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Mark Delivered</Text>}
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
-
-        {/* Section 5: Order Items */}
-        <View style={s.itemsHeader}>
-          <Text style={s.sectionTitle}>Garments ({order.items?.length || 0})</Text>
-        </View>
-
-        {order.items?.map((item: ManufacturingItem) => {
-          const primaryImage = getPrimaryItemImage(item);
-          return (
-          <View key={item.id} style={s.itemRow}>
-            <TouchableOpacity
-              style={s.itemMain}
-              onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}
-              activeOpacity={0.8}
-            >
-              <View style={s.itemThumbWrapper}>
-                {primaryImage ? (
-                  <Image source={{ uri: primaryImage }} style={s.itemThumb} />
-                ) : (
-                  <View style={[s.itemThumb, s.itemThumbEmpty]} />
-                )}
-              </View>
-              <View style={s.itemInfo}>
-                <Text style={s.itemName}>{item.productName}</Text>
-                <Text style={s.itemMeta}>{item.displaySku || item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
-                <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
-                {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
-                  <View style={s.itemNotesWrap}>
-                    <Text style={s.sharedInstructions} numberOfLines={2}>Customer: {item.customerNote || 'No note'}</Text>
-                    <Text style={s.sharedInstructions} numberOfLines={2}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
-                  </View>
-                ) : null}
-                <View style={s.itemStageRow}>
-                  <View style={[s.itemStageBadge, (Colors.stages as any)[item.currentStage] ? { backgroundColor: (Colors.stages as any)[item.currentStage].bg } : {}]}>
-                    <Text style={[s.itemStageText, (Colors.stages as any)[item.currentStage] ? { color: (Colors.stages as any)[item.currentStage].text } : {}]}>
-                      {STAGE_LABELS[item.currentStage] || item.currentStage}
-                    </Text>
-                  </View>
-                  {item.priority === 'urgent' && <Text style={s.urgentTag}>URGENT</Text>}
-                </View>
-                <View style={s.historyWrap}>
-                  <Text style={s.historyTitle}>Status History</Text>
-                  {getTimelineRows(item).map((entry, index) => (
-                    <View key={`${item.id}-${entry.stage}-${index}`} style={s.historyRow}>
-                      <Text style={s.historyStage}>{entry.label}</Text>
-                      <Text style={s.historyText}>{entry.timeLabel}</Text>
-                      <Text style={s.historyActor}>{entry.actor}</Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            </TouchableOpacity>
-
-            {canEditItemDetails && order.paymentType === 'prepaid' && (
-              <View style={s.managerActions}>
-                <TouchableOpacity style={[s.managerBtn, s.managerEditBtn]} onPress={() => openEditItem(item)} disabled={actionLoading === item.id}>
-                  <Text style={s.managerEditText}>Edit Size / Info</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[s.managerBtn, s.managerRouteBtn]} onPress={() => handleRouteItem(item)} disabled={actionLoading === item.id}>
-                  {actionLoading === item.id ? <ActivityIndicator color={Colors.white} /> : <Text style={s.managerRouteText}>{(inventoryMap[item.id] || []).length > 0 || item.inventoryAvailable ? 'Push to QC' : 'Push to Cutting'}</Text>}
-                </TouchableOpacity>
-              </View>
-            )}
-          </View>
-          );
-        })}
-
-        <View style={{ height: 40 }} />
       </ScrollView>
 
       <Modal visible={!!editingItem} transparent animationType="slide" onRequestClose={() => setEditingItem(null)}>

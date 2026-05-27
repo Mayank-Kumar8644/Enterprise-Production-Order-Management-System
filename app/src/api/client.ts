@@ -16,6 +16,9 @@ const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').tr
 const useRemoteApi = forceRemoteApi && !!rawApiUrl && !isLocalHostUrl;
 const useLocalAdapter = !useRemoteApi;
 const localAdapterBaseUrl = 'http://local-adapter';
+const apiBaseUrl = rawApiUrl
+  ? (rawApiUrl.endsWith('/api') ? rawApiUrl : `${rawApiUrl.replace(/\/+$/, '')}/api`)
+  : localAdapterBaseUrl;
 
 if (!useRemoteApi) {
   if (rawApiUrl && !enableLocalAdapter) {
@@ -26,7 +29,7 @@ if (!useRemoteApi) {
 }
 
 export const apiClient = axios.create({
-  baseURL: useRemoteApi ? rawApiUrl : localAdapterBaseUrl,
+  baseURL: useRemoteApi ? apiBaseUrl : localAdapterBaseUrl,
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json',
@@ -49,7 +52,12 @@ apiClient.interceptors.request.use((config) => {
 });
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (response.data && typeof response.data === 'object' && response.data.ok === true && 'data' in response.data) {
+      response.data = response.data.data;
+    }
+    return response;
+  },
   (error) => {
     const status = error.response?.status;
     if (status === 401) {

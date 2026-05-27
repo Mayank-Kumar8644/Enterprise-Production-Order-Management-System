@@ -367,8 +367,8 @@ export const LoginScreen = () => {
                       <View style={s.prefix}><Text style={s.prefixText}>+91</Text></View>
                       <TextInput
                         style={s.input}
-                        placeholder="8791998458"
-                        placeholderTextColor={Colors.textDisabled}
+                        placeholder="9999999999"
+                        placeholderTextColor={Colors.textSecondary}
                         keyboardType="phone-pad"
                         maxLength={10}
                         value={phoneNumber}
