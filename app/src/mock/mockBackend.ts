@@ -53,6 +53,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inStitching',
   'inHandwork',
   'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);
@@ -2073,6 +2074,9 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
     const workerRecord = db.users.find(entry => entry.id === workerId);
     const activeAssignment = workerRecord ? db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(workerRecord, entry)) : undefined;
     if (activeAssignment) {
+      if (['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
+        throw createError(config, 409, `You have pending rework. Please complete item #${activeAssignment.id.split('-').pop() || activeAssignment.id} before starting new work.`);
+      }
       throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
     }
   }
@@ -2133,9 +2137,11 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     inspectorId: body.inspectorId || undefined,
   };
   item.rejectionReason = approved ? undefined : trimmedReason;
-  setItemStage(item, approved ? 'readyForPackaging' : 'readyForRework');
-  item.assignedWorkerId = undefined;
-  item.assignedWorkerName = undefined;
+  setItemStage(item, approved ? 'readyForShipping' : 'readyForRework');
+  if (approved) {
+    item.assignedWorkerId = undefined;
+    item.assignedWorkerName = undefined;
+  }
   item.stageTimeline.push({
     stage: 'readyForQc',
     completedAt: item.qcDecision.inspectedAt,
@@ -2301,7 +2307,12 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   if (!['admin', 'manager'].includes(actorRole) && !isWorkerRoleAllowed(item, worker.role)) throw createError(config, 409, 'That worker cannot be assigned at the current stage.');
   if (item.assignedWorkerId && item.assignedWorkerId !== body.workerId) throw createError(config, 409, 'Item is assigned to another worker. Unassign first.');
   const activeAssignment = db.items.find(entry => entry.id !== item.id && isWorkerBusyWithItem(worker, entry));
-  if (activeAssignment) throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
+  if (activeAssignment) {
+    if (['readyForRework', 'inRework', 'rework'].includes(activeAssignment.currentStage)) {
+      throw createError(config, 409, `You have pending rework. Please complete item #${activeAssignment.id.split('-').pop() || activeAssignment.id} before starting new work.`);
+    }
+    throw createError(config, 409, 'Worker already has an active item assigned. Unassign it before assigning another.');
+  }
   item.assignedWorkerId = body.workerId || undefined;
   item.assignedWorkerName = body.workerName || undefined;
   return item;

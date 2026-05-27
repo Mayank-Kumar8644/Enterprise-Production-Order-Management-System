@@ -288,6 +288,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'inStitching',
   'inHandwork',
   'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);
@@ -390,6 +391,7 @@ const WORKER_REQUIRED_STAGES = new Set([
   'inStitching',
   'inHandwork',
   'inRework',
+  'readyForRework',
   'rework',
   'inPackaging',
 ]);
