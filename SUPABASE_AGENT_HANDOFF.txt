@@ -1,0 +1,220 @@
+# Supabase Agent Handoff
+
+This file is the current working reference for the InduBindu web admin + Android app stack.
+It is intentionally detailed so another coding agent can continue without guessing.
+
+## Active Supabase Project
+
+- Project ID: `pxhotzevcvzqeapyxwig`
+- Project URL: `https://pxhotzevcvzqeapyxwig.supabase.co`
+- Current active DB is the one used by both the web admin and the Android app.
+- The older paused/free project `ovlujsaqjzzvygwzogyw` is stale and should not be used for live reads/writes.
+
+## Important Credentials
+
+These values are present in local env files in the workspace.
+Do not commit this file unless the user explicitly asks.
+
+- Supabase anon key: use the `SUPABASE_ANON_KEY` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` / `EXPO_PUBLIC_SUPABASE_ANON_KEY` from the local env files.
+- Supabase service role key: use the `SUPABASE_SERVICE_ROLE_KEY` from the web admin `.env.production.local` if server-side admin access is required.
+- Android app currently has `EXPO_PUBLIC_SUPABASE_SERVICE_ROLE_KEY=""` in env and should not rely on a service-role key being embedded in the APK.
+
+## Local Env Locations
+
+Web admin:
+- `/home/yash/InduBindu_webadmin_actual/web-admin/.env.production.local`
+
+Android app:
+- `/home/yash/InduBindu_App/app/.env`
+- `/home/yash/InduBindu_App/app/.env.cloudflare.example`
+
+## Key Tables
+
+The project uses these main tables:
+
+- `indubindu_app_state`
+- `indubindu_orders`
+- `indubindu_order_items`
+- `indubindu_inventory_variants`
+- `indubindu_ready_inventory`
+- `indubindu_team_users`
+- `indubindu_timeline_comments`
+- `indubindu_shopify_credentials`
+- `indubindu_notifications`
+
+## Core Schema / Data Model Notes
+
+### Orders
+
+- `indubindu_orders`
+  - Fields commonly used by the app/web:
+    - `id`
+    - `order_number`
+    - `customer_name`
+    - `customer_phone`
+    - `customer_email`
+    - `address`
+    - `pincode`
+    - `payment_type`
+    - `status`
+    - `order_value`
+    - `order_notes`
+    - `shipping_method`
+    - `awb_number`
+    - `created_at`
+    - `updated_at`
+    - `due_date`
+    - `raw`
+
+### Order Items
+
+- `indubindu_order_items`
+  - Important fields:
+    - `id`
+    - `order_id`
+    - `order_number`
+    - `product_name`
+    - `product_code`
+    - `sku`
+    - `size`
+    - `quantity`
+    - `barcode`
+    - `workflow_status`
+    - `inventory_status`
+    - `inventory_used`
+    - `inventory_quantity_used`
+    - `item_notes`
+    - `created_at`
+    - `updated_at`
+    - `raw`
+
+### Team Users
+
+- `indubindu_team_users`
+  - Used for worker login and team management.
+  - Roles in the system include:
+    - `admin`
+    - `manager`
+    - `cutting`
+    - `tailor`
+    - `handwork`
+    - `qc`
+  - The app is worker-facing only.
+  - The web admin is for admin/manager.
+
+### App State
+
+- `indubindu_app_state`
+  - This is the main normalized/shared state object used by both web and app paths.
+  - It stores the current shopify-cache snapshot and is the shared sync surface.
+
+### Timeline Comments
+
+- `indubindu_timeline_comments`
+  - Used for order timeline comments on the web and app order detail pages.
+
+### Inventory
+
+- `indubindu_inventory_variants`
+  - Used for SKU/size inventory decisions and inventory checks.
+
+### Credentials
+
+- `indubindu_shopify_credentials`
+  - Sensitive table.
+  - RLS should remain enabled.
+  - No public/anon access policies should be added.
+
+## Current Workflow Rules
+
+These are the important business rules that have been enforced or repeatedly requested:
+
+### App Worker Flow
+
+- The Android app is worker-only.
+- The visible app flow is:
+  - login
+  - worker dashboard / queue
+  - scanner
+  - item detail
+  - order detail
+  - worker wages/history pages
+- The app should not expose admin/manager dashboard features.
+
+### QC Flow
+
+- QC is the last worker-visible stage in the app.
+- QC approval should lead to the visible state `readyForShipping` internally.
+- QC rejection should lead to `readyForRework`.
+- The app should not present a separate worker-facing packaging workflow.
+
+### Note Logic
+
+- Customer note must come from Shopify/order customer note source.
+- Worker/admin note must come from internal worker note / `item_notes` / admin note source.
+- Do not let `orderNote` or worker note fallback into customer note.
+- Do not let customer note overwrite worker/admin note.
+
+### Dual QR / KS Logic
+
+- For `KS...D` items:
+  - the database item is conceptually a single item
+  - QR generation can print two QRs in the PDF
+  - both QRs must resolve back to the same underlying database row when scanned
+- Do not convert this into two separate order items in the main normalized data model unless the user explicitly changes direction.
+
+## Relevant Files To Inspect First
+
+### Web Admin
+
+- `/home/yash/InduBindu_webadmin_actual/web-admin/src/lib/server/state.ts`
+- `/home/yash/InduBindu_webadmin_actual/web-admin/src/lib/server/normalizedDb.ts`
+- `/home/yash/InduBindu_webadmin_actual/web-admin/app/api/orders/[orderId]/route.ts`
+- `/home/yash/InduBindu_webadmin_actual/web-admin/app/api/items/[itemId]/route.ts`
+- `/home/yash/InduBindu_webadmin_actual/web-admin/app/api/inventory/route.ts`
+- `/home/yash/InduBindu_webadmin_actual/web-admin/app/api/workers/route.ts`
+
+### Android App
+
+- `/home/yash/InduBindu_App/app/src/features/manufacturing/screens/ItemDetailScreen.tsx`
+- `/home/yash/InduBindu_App/app/src/features/manufacturing/screens/OrderDetailScreen.tsx`
+- `/home/yash/InduBindu_App/app/src/mock/mockBackend.ts`
+- `/home/yash/InduBindu_App/app/src/lib/supabase.ts`
+- `/home/yash/InduBindu_App/app/src/api/client.ts`
+
+## Current Known Risks / Bugs To Recheck
+
+- QC can visually show `Approved` while some cached stage label still says `Ready for QC` if the UI reads stale state.
+- Notes can still appear under the wrong label if a fallback chain is reintroduced.
+- Sync latency between app and web has been an ongoing issue; check whether the app writes to `indubindu_app_state` and normalized tables consistently.
+- Build artifacts and local-only notes should not be committed.
+
+## Build / Delivery Notes
+
+### Web
+
+- Web app root: `/home/yash/InduBindu_webadmin_actual/web-admin`
+- Typical build command:
+  - `npm run build`
+
+### Android
+
+- Android app root: `/home/yash/InduBindu_App/app`
+- Release build command used successfully:
+  - `export JAVA_HOME=/home/yash/.local/jdks/jdk-21.0.11+10`
+  - `export NODE_BINARY=/home/yash/.nvm/versions/node/v20.19.4/bin/node`
+  - `export NODE_ENV=production`
+  - `export PATH=/home/yash/.nvm/versions/node/v20.19.4/bin:$PATH`
+  - `cd /home/yash/InduBindu_App/app/android && ./gradlew --no-daemon assembleRelease`
+- APK output:
+  - `/home/yash/InduBindu_App/app/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk`
+- Delivery path that worked:
+  - KDE Connect to device `T2 5G`
+
+## Do Not Do By Default
+
+- Do not switch web admin routes to worker roles.
+- Do not re-embed the Supabase service role key in the Android APK unless the user explicitly approves that security tradeoff.
+- Do not use the old paused Supabase project for live sync.
+- Do not introduce unrelated UI refactors when fixing a concrete workflow bug.
+

@@ -2159,10 +2159,22 @@ export async function saveState(
 export async function broadcastRefreshSignal(client: SupabaseClient) {
   try {
     const channel = client.channel('dashboard-refresh');
-    await channel.send({
-      type: 'broadcast',
-      event: 'refresh',
-      payload: { timestamp: Date.now() },
+    await new Promise<void>((resolve, reject) => {
+      channel.subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          try {
+            await channel.send({
+              type: 'broadcast',
+              event: 'refresh',
+              payload: { timestamp: Date.now() },
+            });
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        }
+      });
+      setTimeout(() => resolve(), 2500);
     });
     client.removeChannel(channel);
   } catch (err) {

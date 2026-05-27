@@ -17,10 +17,22 @@ export async function broadcastRefreshSignal() {
   if (!supabase) return;
   try {
     const channel = supabase.channel('dashboard-refresh');
-    await channel.send({
-      type: 'broadcast',
-      event: 'refresh',
-      payload: { timestamp: Date.now() },
+    await new Promise<void>((resolve, reject) => {
+      channel.subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          try {
+            await channel.send({
+              type: 'broadcast',
+              event: 'refresh',
+              payload: { timestamp: Date.now() },
+            });
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        }
+      });
+      setTimeout(() => resolve(), 2500);
     });
     supabase.removeChannel(channel);
   } catch (err) {
@@ -211,6 +223,27 @@ const READY_STAGE_TO_ACTIVE_STAGE: Record<string, string> = {
   readyForRework: 'inRework',
   readyForHandwork: 'inHandwork',
   readyForPackaging: 'inPackaging',
+};
+
+// Forward-only workflow DAG. Every stage maps to its only valid successors.
+// The sole permitted re-entry is inRework → readyForQc (QC loop after rework).
+// Manager/admin actions bypass this guard (they have override authority).
+const WORKFLOW_ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
+  confirmed:         new Set(['readyForCutting', 'readyForQc']),
+  readyForCutting:   new Set(['inCutting']),
+  inCutting:         new Set(['readyForStitching']),
+  readyForStitching: new Set(['inStitching']),
+  inStitching:       new Set(['readyForHandwork', 'readyForQc']),
+  readyForHandwork:  new Set(['inHandwork']),
+  inHandwork:        new Set(['readyForQc']),
+  readyForQc:        new Set(['readyForShipping', 'readyForRework']),
+  readyForRework:    new Set(['inRework']),
+  inRework:          new Set(['readyForQc']),
+  rework:            new Set(['inRework']),
+  readyForShipping:  new Set(['shipped']),
+  shipped:           new Set(['delivered']),
+  delivered:         new Set(),
+  cancelled:         new Set(),
 };
 
 const normalizeShipmentStage = (stage: string) => {
@@ -2046,6 +2079,19 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     : nextStage;
   if (resolvedNextStage) {
     const normalizedResolvedStage = normalizeShipmentStage(resolvedNextStage);
+    const currentStage = normalizeText(currentRaw.currentStage || existing.workflow_status);
+    const isManagerOrAdmin = ['manager', 'admin'].includes(normalizeText(payload.actorRole));
+
+    // Enforce forward-only DAG for non-manager actors.
+    if (!isManagerOrAdmin && currentStage) {
+      const allowed = WORKFLOW_ALLOWED_TRANSITIONS[currentStage];
+      if (allowed !== undefined && !allowed.has(normalizedResolvedStage)) {
+        throw new Error(
+          `Invalid transition: '${currentStage}' → '${normalizedResolvedStage}' is not a valid workflow step.`,
+        );
+      }
+    }
+
     patch.workflow_status = normalizedResolvedStage;
     rawPatch.currentStage = normalizedResolvedStage;
     rawPatch.workflowStatus = normalizedResolvedStage;
