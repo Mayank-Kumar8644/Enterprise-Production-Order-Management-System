@@ -104,6 +104,18 @@ const CANCEL_RESTORE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
 
 const shouldKeepAssignmentForStage = (stage: string) => ACTIVE_ASSIGNMENT_STAGES.has(stage);
 
+const resolveOriginalTailorForRework = (state: AppState, item: OrderItem): User | undefined => {
+  const timeline = Array.isArray(item.stageTimeline) ? [...item.stageTimeline].reverse() : [];
+  for (const event of timeline) {
+    if (!['inStitching', 'readyForStitching'].includes(String(event.stage || ''))) continue;
+    const workerId = Number(event.workerId || 0);
+    const worker = state.users.find((entry) => entry.id === workerId && entry.role === 'tailor');
+    if (worker) return worker;
+  }
+
+  return state.users.find((entry) => entry.id === Number(item.assignedWorkerId || 0) && entry.role === 'tailor');
+};
+
 const normalizeSku = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeName = (value: unknown) => String(value || '').trim().toLowerCase();
 const FABRIC_FREE_READMADE_TOKENS = ['saree', 'dupatta'];
@@ -625,17 +637,17 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
           const firstRework = pendingReworks[0];
           throw new Error(`You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
         }
-      }
 
-      const activeAssignment = state.items.find((entry) => {
-        if (entry.id === item.id) return false;
-        if (Number(entry.assignedWorkerId || 0) !== resolvedWorkerId) return false;
-        const stage = String(entry.currentStage || entry.workflowStatus || '');
-        if (TERMINAL_STAGES.has(stage)) return false;
-        return ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework'].includes(stage);
-      });
-      if (activeAssignment) {
-        throw new Error(`Finish active task first — worker has item '${activeAssignment.productName || 'in progress'}' currently in progress.`);
+        const activeNormal = state.items.find((entry) => {
+          if (entry.id === item.id) return false;
+          if (Number(entry.assignedWorkerId || 0) !== resolvedWorkerId) return false;
+          const stage = String(entry.currentStage || entry.workflowStatus || '');
+          if (TERMINAL_STAGES.has(stage)) return false;
+          return ['inCutting', 'inStitching', 'inHandwork', 'inPackaging'].includes(stage);
+        });
+        if (activeNormal) {
+          throw new Error(`Finish active task first — worker has item '${activeNormal.productName || 'in progress'}' currently in progress.`);
+        }
       }
 
       item.assignedWorkerId = resolvedWorkerId;
@@ -709,17 +721,17 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
         const firstRework = pendingReworks[0];
         throw new Error(`You have pending rework. Please complete item #${firstRework.id.split('-').pop() || firstRework.id} before starting new work.`);
       }
-    }
 
-    const activeAssignment = state.items.find((entry) => {
-      if (entry.id === item.id) return false;
-      if (Number(entry.assignedWorkerId || 0) !== workerId) return false;
-      const stage = String(entry.currentStage || entry.workflowStatus || '');
-      if (TERMINAL_STAGES.has(stage)) return false;
-      return ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework'].includes(stage);
-    });
-    if (activeAssignment) {
-      throw new Error(`Finish active task first — worker has item '${activeAssignment.productName || 'in progress'}' currently in progress.`);
+      const activeNormal = state.items.find((entry) => {
+        if (entry.id === item.id) return false;
+        if (Number(entry.assignedWorkerId || 0) !== workerId) return false;
+        const stage = String(entry.currentStage || entry.workflowStatus || '');
+        if (TERMINAL_STAGES.has(stage)) return false;
+        return ['inCutting', 'inStitching', 'inHandwork', 'inPackaging'].includes(stage);
+      });
+      if (activeNormal) {
+        throw new Error(`Finish active task first — worker has item '${activeNormal.productName || 'in progress'}' currently in progress.`);
+      }
     }
 
     item.assignedWorkerId = workerId;
@@ -832,11 +844,21 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       currentQcEntry.completedAt = inspectedAt;
     }
 
-    item.currentStage = approved ? 'readyForShipping' : 'readyForRework';
-    item.workflowStatus = approved ? 'readyForShipping' : 'readyForRework';
+    item.currentStage = approved ? 'readyForShipping' : 'inRework';
+    item.workflowStatus = approved ? 'readyForShipping' : 'inRework';
+    
     if (approved) {
       item.assignedWorkerId = undefined;
       item.assignedWorkerName = undefined;
+    } else {
+      const originalTailor = resolveOriginalTailorForRework(state, item);
+      if (originalTailor) {
+        item.assignedWorkerId = originalTailor.id;
+        item.assignedWorkerName = originalTailor.name;
+      } else {
+        item.assignedWorkerId = undefined;
+        item.assignedWorkerName = undefined;
+      }
     }
     pushStageTimeline(item, item.currentStage);
   }

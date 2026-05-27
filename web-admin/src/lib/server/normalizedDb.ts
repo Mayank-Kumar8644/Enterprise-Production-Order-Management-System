@@ -236,7 +236,7 @@ const WORKFLOW_ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
   inStitching:       new Set(['readyForHandwork', 'readyForQc']),
   readyForHandwork:  new Set(['inHandwork']),
   inHandwork:        new Set(['readyForQc']),
-  readyForQc:        new Set(['readyForShipping', 'readyForRework']),
+  readyForQc:        new Set(['readyForShipping', 'readyForRework', 'inRework']),
   readyForRework:    new Set(['inRework']),
   inRework:          new Set(['readyForQc']),
   rework:            new Set(['inRework']),
@@ -2208,12 +2208,33 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const approved = !!payload.approved;
     const rejectionReason = normalizeText(payload.rejectionReason);
     if (!approved && !rejectionReason) throw new Error('Rejection reason is required for QC rejection.');
-    const next = approved ? 'readyForShipping' : 'readyForRework';
+    const next = approved ? 'readyForShipping' : 'inRework';
     patch.workflow_status = next;
     rawPatch.currentStage = next;
     rawPatch.workflowStatus = next;
-    rawPatch.assignedWorkerId = null;
-    rawPatch.assignedWorkerName = null;
+
+    if (approved) {
+      rawPatch.assignedWorkerId = null;
+      rawPatch.assignedWorkerName = null;
+    } else {
+      // Auto-assign to original tailor
+      const timeline = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline].reverse() : [];
+      let originalTailor: { id: number; name: string } | null = null;
+      for (const event of timeline) {
+        if (['inStitching', 'readyForStitching'].includes(String(event.stage || '')) && event.workerId) {
+          originalTailor = { id: Number(event.workerId), name: String(event.workerName || '') };
+          break;
+        }
+      }
+      if (originalTailor) {
+        rawPatch.assignedWorkerId = originalTailor.id;
+        rawPatch.assignedWorkerName = originalTailor.name;
+      } else {
+        rawPatch.assignedWorkerId = currentRaw.assignedWorkerId || null;
+        rawPatch.assignedWorkerName = currentRaw.assignedWorkerName || null;
+      }
+    }
+
     rawPatch.qcDecision = {
       approved,
       rejectionReason: approved ? undefined : rejectionReason,
@@ -2222,7 +2243,12 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     };
     rawPatch.stageTimeline = [
       ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
-      { stage: next, startedAt: now },
+      { 
+        stage: next, 
+        startedAt: now,
+        workerId: rawPatch.assignedWorkerId || undefined,
+        workerName: rawPatch.assignedWorkerName || undefined
+      },
     ];
   }
 
