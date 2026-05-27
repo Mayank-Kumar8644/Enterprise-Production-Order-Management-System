@@ -797,6 +797,7 @@ function DashboardPageContent() {
   const [wagesPage, setWagesPage] = useState(1);
   const [wagesPageDraft, setWagesPageDraft] = useState('1');
   const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
+  const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting'>('stitching');
   const [wagesRates, setWagesRates] = useState<Record<string, number>>({
     kurta_set: 200,
     kurta: 100,
@@ -806,6 +807,21 @@ function DashboardPageContent() {
     saree_dress: 200,
     jackets_full: 240,
     jackets_half: 140,
+    // Default cutting rates
+    cut_kurta_set: 60,
+    cut_kurta: 40,
+    cut_pants: 40,
+    cut_top: 40,
+    cut_sample: 80,
+    cut_dress: 50,
+    cut_saree: 50,
+    cut_p_cutting: 10,
+    cut_p_press: 8,
+    cut_fabric_selection: 15,
+    cut_foam_cutting: 7.5,
+    cut_foam_selection: 15,
+    cut_buttons: 3,
+    cut_misc: 5,
   });
   const [savingWagesRates, setSavingWagesRates] = useState(false);
   const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
@@ -4598,43 +4614,154 @@ function DashboardPageContent() {
                 </div>
 
                 {showWagesRatesConfig ? (
-                  <div className="shopify-card" style={{ padding: '20px', marginBottom: '20px', backgroundColor: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-                      <h4 style={{ margin: 0, fontSize: '16px', fontWeight: '600' }}>Configure Stitching Wages (Rates per Piece)</h4>
-                      <button type="button" className="ghost-btn" onClick={() => setShowWagesRatesConfig(false)}>Close</button>
+                  <div className="shopify-card" style={{
+                    padding: '24px',
+                    marginBottom: '25px',
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #e5e7eb',
+                    borderRadius: '12px',
+                    boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.02)',
+                    transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)'
+                  }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+                      <div>
+                        <h4 style={{ margin: 0, fontSize: '18px', fontWeight: '700', color: '#111827' }}>Configure Wages & Piece Rates</h4>
+                        <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#6b7280' }}>Set per-piece wages for tailors and cutters based on category & tasks.</p>
+                      </div>
+                      <button type="button" className="ghost-btn" style={{ padding: '8px 12px', fontSize: '13px' }} onClick={() => setShowWagesRatesConfig(false)}>Close</button>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '15px', marginBottom: '20px' }}>
-                      {[
-                        { key: 'kurta_set', label: 'Kurta Set' },
-                        { key: 'kurta', label: 'Kurta / Kaftan' },
-                        { key: 'pants', label: 'Pants / Pajama / Palazzo' },
-                        { key: 'top', label: 'Top / Shirt / Blouse' },
-                        { key: 'dress', label: 'Dress / Anarkali' },
-                        { key: 'saree_dress', label: 'Saree Dress' },
-                        { key: 'jackets_full', label: 'Jackets Full Sleeves' },
-                        { key: 'jackets_half', label: 'Jackets Half Sleeves / Nehru' },
-                      ].map((cat) => (
-                        <label key={cat.key} style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
-                          <span style={{ fontSize: '12px', fontWeight: '500', color: '#4b5563' }}>
-                            {cat.label}
-                          </span>
-                          <input
-                            type="number"
-                            style={{ padding: '8px', border: '1px solid #d1d5db', borderRadius: '6px', fontSize: '14px', width: '100%' }}
-                            value={wagesRates[cat.key] ?? 0}
-                            onChange={(e) => {
-                              const val = Math.max(0, Number(e.target.value) || 0);
-                              setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
-                            }}
-                          />
-                        </label>
-                      ))}
+
+                    {/* Navigation Tabs */}
+                    <div style={{ display: 'flex', borderBottom: '1px solid #f3f4f6', marginBottom: '24px', gap: '8px' }}>
+                      <button
+                        type="button"
+                        style={{
+                          padding: '12px 18px',
+                          fontSize: '14px',
+                          fontWeight: '600',
+                          color: wagesConfigTab === 'stitching' ? '#008060' : '#4b5563',
+                          borderBottom: wagesConfigTab === 'stitching' ? '3px solid #008060' : '3px solid transparent',
+                          background: 'none',
+                          borderTop: 'none',
+                          borderLeft: 'none',
+                          borderRight: 'none',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s ease',
+                        }}
+                        onClick={() => setWagesConfigTab('stitching')}
+                      >
+                        Stitching Rates (Tailors)
+                      </button>
+                      <button
+                        type="button"
+                        style={{
+                          padding: '12px 18px',
+                          fontSize: '14px',
+                          fontWeight: '600',
+                          color: wagesConfigTab === 'cutting' ? '#008060' : '#4b5563',
+                          borderBottom: wagesConfigTab === 'cutting' ? '3px solid #008060' : '3px solid transparent',
+                          background: 'none',
+                          borderTop: 'none',
+                          borderLeft: 'none',
+                          borderRight: 'none',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s ease',
+                        }}
+                        onClick={() => setWagesConfigTab('cutting')}
+                      >
+                        Cutting Rates (Cutters)
+                      </button>
                     </div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                      <button type="button" className="ghost-btn" onClick={() => setShowWagesRatesConfig(false)}>Cancel</button>
+
+                    {/* Form Grid */}
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: '16px', marginBottom: '24px' }}>
+                      {wagesConfigTab === 'stitching' ? (
+                        [
+                          { key: 'kurta_set', label: 'Kurta Set', desc: 'Matching Kurta & Pants set' },
+                          { key: 'kurta', label: 'Kurta / Kaftan', desc: 'Kurta or Kaftan Only stitching' },
+                          { key: 'pants', label: 'Pants / Pajama / Palazzo', desc: 'Pants, Pajama, Palazzo or Trouser' },
+                          { key: 'top', label: 'Top / Shirt / Blouse', desc: 'Top, Shirt or Blouse Only stitching' },
+                          { key: 'dress', label: 'Dress / Anarkali', desc: 'Dress or Anarkali stitching' },
+                          { key: 'saree_dress', label: 'Saree Dress', desc: 'Saree Dress stitching' },
+                          { key: 'jackets_full', label: 'Jackets Full Sleeves', desc: 'Full Sleeves Jacket/Blazer/Sherwani' },
+                          { key: 'jackets_half', label: 'Jackets Half Sleeves / Nehru', desc: 'Half Sleeves/Nehru Jacket/Sleeveless' },
+                        ].map((cat) => (
+                          <div key={cat.key} style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            padding: '14px',
+                            backgroundColor: '#f9fafb',
+                            border: '1px solid #f3f4f6',
+                            borderRadius: '8px',
+                          }}>
+                            <span style={{ fontSize: '13px', fontWeight: '600', color: '#374151' }}>{cat.label}</span>
+                            <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #d1d5db', borderRadius: '6px', overflow: 'hidden', backgroundColor: '#ffffff' }}>
+                              <span style={{ padding: '8px 12px', color: '#6b7280', backgroundColor: '#f3f4f6', borderRight: '1px solid #d1d5db', fontSize: '14px', fontWeight: '500' }}>₹</span>
+                              <input
+                                type="number"
+                                style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: '#111827', fontWeight: '600' }}
+                                value={wagesRates[cat.key] ?? 0}
+                                onChange={(e) => {
+                                  const val = Math.max(0, Number(e.target.value) || 0);
+                                  setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
+                                }}
+                              />
+                            </div>
+                            <span style={{ fontSize: '11px', color: '#6b7280' }}>{cat.desc}</span>
+                          </div>
+                        ))
+                      ) : (
+                        [
+                          { key: 'cut_kurta_set', label: 'Kurta Set', desc: 'Kurta & Pants cutting' },
+                          { key: 'cut_kurta', label: 'Kurta Only', desc: 'Kurta Only cutting' },
+                          { key: 'cut_pants', label: 'Pants Only', desc: 'Pants Only cutting' },
+                          { key: 'cut_top', label: 'Top Only', desc: 'Top Only cutting' },
+                          { key: 'cut_sample', label: 'Sample (Kurta Pants)', desc: 'Sample piece cutting' },
+                          { key: 'cut_dress', label: 'Dress', desc: 'Dress cutting' },
+                          { key: 'cut_saree', label: 'Saree Dress', desc: 'Saree Dress cutting' },
+                          { key: 'cut_fabric_selection', label: 'Fabric Selection', desc: 'Jackets base task' },
+                          { key: 'cut_foam_cutting', label: 'Foam Cutting', desc: 'Jackets quilted task' },
+                          { key: 'cut_foam_selection', label: 'Foam Selection', desc: 'Jackets quilted task' },
+                          { key: 'cut_p_cutting', label: 'Palla Cutting', desc: 'Jackets component task' },
+                          { key: 'cut_p_press', label: 'Palla Press', desc: 'Jackets component task' },
+                          { key: 'cut_buttons', label: 'Button Marking', desc: 'Jackets component task' },
+                          { key: 'cut_misc', label: 'Miscellaneous', desc: 'Fallback cutting rate' },
+                        ].map((cat) => (
+                          <div key={cat.key} style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                            padding: '14px',
+                            backgroundColor: '#f9fafb',
+                            border: '1px solid #f3f4f6',
+                            borderRadius: '8px',
+                          }}>
+                            <span style={{ fontSize: '13px', fontWeight: '600', color: '#374151' }}>{cat.label}</span>
+                            <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #d1d5db', borderRadius: '6px', overflow: 'hidden', backgroundColor: '#ffffff' }}>
+                              <span style={{ padding: '8px 12px', color: '#6b7280', backgroundColor: '#f3f4f6', borderRight: '1px solid #d1d5db', fontSize: '14px', fontWeight: '500' }}>₹</span>
+                              <input
+                                type="number"
+                                style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: '#111827', fontWeight: '600' }}
+                                value={wagesRates[cat.key] ?? 0}
+                                onChange={(e) => {
+                                  const val = Math.max(0, Number(e.target.value) || 0);
+                                  setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
+                                }}
+                              />
+                            </div>
+                            <span style={{ fontSize: '11px', color: '#6b7280' }}>{cat.desc}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', borderTop: '1px solid #f3f4f6', paddingTop: '18px' }}>
+                      <button type="button" className="ghost-btn" style={{ padding: '10px 18px', fontSize: '14px' }} onClick={() => setShowWagesRatesConfig(false)}>Cancel</button>
                       <button
                         type="button"
                         className="primary-btn"
+                        style={{ padding: '10px 18px', fontSize: '14px', backgroundColor: '#008060', borderColor: '#008060' }}
                         disabled={savingWagesRates}
                         onClick={async () => {
                           setSavingWagesRates(true);
@@ -4651,7 +4778,7 @@ function DashboardPageContent() {
                               body: JSON.stringify(payload),
                             });
                             if (response.ok) {
-                              alert('Rates saved successfully! They will apply to new and archived stitching items.');
+                              alert('Rates saved successfully! They will apply to new and archived stitching/cutting items.');
                               setShowWagesRatesConfig(false);
                               window.location.reload();
                             } else {
@@ -4666,7 +4793,7 @@ function DashboardPageContent() {
                           }
                         }}
                       >
-                        {savingWagesRates ? 'Saving...' : 'Save Stitching Rates'}
+                        {savingWagesRates ? 'Saving...' : 'Save Rates'}
                       </button>
                     </div>
                   </div>
