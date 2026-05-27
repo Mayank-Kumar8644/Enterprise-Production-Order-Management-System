@@ -2137,7 +2137,7 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     inspectorId: body.inspectorId || undefined,
   };
   item.rejectionReason = approved ? undefined : trimmedReason;
-  setItemStage(item, approved ? 'readyForPackaging' : 'readyForRework');
+  setItemStage(item, approved ? 'readyForShipping' : 'readyForRework');
   if (approved) {
     item.assignedWorkerId = undefined;
     item.assignedWorkerName = undefined;

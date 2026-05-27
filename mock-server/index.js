@@ -2029,7 +2029,7 @@ app.post('/items/:id/qc', async (req, res) => {
     latestQcTimeline.workerName = req.body.inspectorName || latestQcTimeline.workerName;
   }
 
-  item.currentStage = approved ? 'readyForPackaging' : 'readyForRework';
+  item.currentStage = approved ? 'readyForShipping' : 'readyForRework';
   if (approved) {
     item.assignedWorkerId = null;
     item.assignedWorkerName = null;
