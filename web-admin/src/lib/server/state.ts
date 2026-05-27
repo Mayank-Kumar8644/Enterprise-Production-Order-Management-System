@@ -85,65 +85,298 @@ export let globalWagesRates: Record<string, number> = {
   cut_misc: 5,
 };
 
+const DEFAULT_STITCHING_RATES: Record<string, number> = {
+  kurta_set: 200,
+  kurta: 100,
+  pants: 100,
+  top: 100,
+  dress: 140,
+  saree_dress: 200,
+  jackets_full: 240,
+  jackets_half: 140,
+};
+
+const DEFAULT_CUTTING_RATES: Record<string, number> = {
+  cut_kurta_set: 60,
+  cut_kurta: 40,
+  cut_pants: 40,
+  cut_top: 40,
+  cut_sample: 80,
+  cut_dress: 50,
+  cut_saree: 50,
+  cut_p_cutting: 10,
+  cut_p_press: 8,
+  cut_fabric_selection: 15,
+  cut_foam_cutting: 7.5,
+  cut_foam_selection: 15,
+  cut_buttons: 3,
+  cut_misc: 5,
+};
+
+const getCurrentKolkataMonth = (): string => {
+  const now = new Date();
+  const kolkata = new Date(now.getTime() + 19800000); // UTC+5:30
+  return kolkata.toISOString().slice(0, 7); // YYYY-MM
+};
+
+const getItemCompletedAtForRole = (role: string, item: any): string => {
+  if (!item.stageTimeline || !Array.isArray(item.stageTimeline)) return '';
+  let targetStage = '';
+  if (role === 'cutting') targetStage = 'inCutting';
+  else if (role === 'tailor') targetStage = 'inStitching';
+  else if (role === 'handwork') targetStage = 'inHandwork';
+  else if (role === 'packing') targetStage = 'inPackaging';
+  
+  if (!targetStage) return '';
+  const event = [...item.stageTimeline].reverse().find(
+    (e: any) => String(e.stage || '').trim() === targetStage && e.completedAt
+  );
+  return event ? String(event.completedAt) : '';
+};
+
+const isCompletedInCurrentMonth = (role: string, item: any): boolean => {
+  const currentMonth = getCurrentKolkataMonth();
+  const completedAt = getItemCompletedAtForRole(role, item) || item.updated_at || item.created_at || '';
+  if (!completedAt) return true;
+  try {
+    const time = new Date(completedAt);
+    if (isNaN(time.getTime())) {
+      return String(completedAt).slice(0, 7) === currentMonth;
+    }
+    const kolkataTime = new Date(time.getTime() + 19800000);
+    return kolkataTime.toISOString().slice(0, 7) === currentMonth;
+  } catch {
+    return String(completedAt).slice(0, 7) === currentMonth;
+  }
+};
+
+const getStitchingRateCategory = (item: any): string => {
+  const sku = String(item.sku || '').trim().toUpperCase();
+  const pType = String(item.productType || '').trim().toUpperCase();
+  const pName = String(item.productName || '').trim().toLowerCase();
+
+  if (
+    sku.startsWith('KS') ||
+    pType === 'KURTASET' ||
+    pName.includes('set of') ||
+    pName.includes('kurta set') ||
+    pName.includes('kurta pants') ||
+    pName.includes('kurta & pants') ||
+    pName.includes('kurta & palazzo') ||
+    pName.includes('kurta palazzo') ||
+    pName.includes('kurta & salwar') ||
+    pName.includes('kurta salwar') ||
+    pName.includes('kurta plazo') ||
+    pName.includes('kurta & plazo')
+  ) {
+    return 'kurta_set';
+  }
+
+  if (
+    sku.startsWith('SD') ||
+    pType === 'SAREES' ||
+    pName.includes('saree dress') ||
+    pName.includes('saree') ||
+    pName.includes('sari')
+  ) {
+    return 'saree_dress';
+  }
+
+  if (
+    sku.startsWith('JK') ||
+    sku.startsWith('KJ') ||
+    pType === 'JACKETS' ||
+    pType === 'BLAZERS' ||
+    pName.includes('jacket') ||
+    pName.includes('blazer') ||
+    pName.includes('nehru') ||
+    pName.includes('bandhgala') ||
+    pName.includes('sherwani')
+  ) {
+    const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
+    return isHalf ? 'jackets_half' : 'jackets_full';
+  }
+
+  if (
+    sku.startsWith('KK') ||
+    pType === 'KURTAS' ||
+    pType === 'KAFTANS' ||
+    pName.includes('kurta') ||
+    pName.includes('kaftan')
+  ) {
+    return 'kurta';
+  }
+
+  if (
+    sku.startsWith('KP') ||
+    pType === 'PALAZZOS' ||
+    pType === 'PANTS' ||
+    pType === 'TROUSERS' ||
+    pType === 'PAJAMAS' ||
+    pName.includes('pants') ||
+    pName.includes('pant') ||
+    pName.includes('trouser') ||
+    pName.includes('pajama') ||
+    pName.includes('palazzo') ||
+    pName.includes('salwar') ||
+    pName.includes('plazo')
+  ) {
+    return 'pants';
+  }
+
+  if (
+    sku.startsWith('TP') ||
+    pType === 'TOPS' ||
+    pType === 'SHIRTS' ||
+    pType === 'BLOUSES' ||
+    pName.includes('top') ||
+    pName.includes('shirt') ||
+    pName.includes('blouse')
+  ) {
+    return 'top';
+  }
+
+  if (
+    sku.startsWith('DS') ||
+    sku.startsWith('DR') ||
+    pType === 'DRESSES' ||
+    pType === 'ANARKALIS' ||
+    pName.includes('dress') ||
+    pName.includes('anarkali')
+  ) {
+    return 'dress';
+  }
+
+  return '';
+};
+
+const getCuttingRateCategory = (item: any): string => {
+  const sku = String(item.sku || '').trim().toUpperCase();
+  const pType = String(item.productType || '').trim().toUpperCase();
+  const pName = String(item.productName || '').trim().toLowerCase();
+
+  if (
+    sku.startsWith('JK') ||
+    sku.startsWith('KJ') ||
+    pType === 'JACKETS' ||
+    pType === 'BLAZERS' ||
+    pName.includes('jacket') ||
+    pName.includes('blazer') ||
+    pName.includes('nehru') ||
+    pName.includes('bandhgala') ||
+    pName.includes('sherwani')
+  ) {
+    return 'jacket';
+  }
+
+  if (pName.includes('sample')) {
+    return 'cut_sample';
+  }
+
+  if (
+    sku.startsWith('KS') ||
+    pType === 'KURTASET' ||
+    pName.includes('set of') ||
+    pName.includes('kurta set') ||
+    pName.includes('kurta pants') ||
+    pName.includes('kurta & pants') ||
+    pName.includes('kurta & palazzo') ||
+    pName.includes('kurta palazzo') ||
+    pName.includes('kurta & salwar') ||
+    pName.includes('kurta salwar') ||
+    pName.includes('kurta plazo') ||
+    pName.includes('kurta & plazo')
+  ) {
+    return 'cut_kurta_set';
+  }
+
+  if (
+    sku.startsWith('KK') ||
+    pType === 'KURTAS' ||
+    pType === 'KAFTANS' ||
+    pName.includes('kurta') ||
+    pName.includes('kaftan')
+  ) {
+    return 'cut_kurta';
+  }
+
+  if (
+    sku.startsWith('KP') ||
+    pType === 'PALAZZOS' ||
+    pType === 'PANTS' ||
+    pType === 'TROUSERS' ||
+    pType === 'PAJAMAS' ||
+    pName.includes('pants') ||
+    pName.includes('pant') ||
+    pName.includes('trouser') ||
+    pName.includes('pajama') ||
+    pName.includes('palazzo') ||
+    pName.includes('salwar') ||
+    pName.includes('plazo')
+  ) {
+    return 'cut_pants';
+  }
+
+  if (
+    sku.startsWith('TP') ||
+    pType === 'TOPS' ||
+    pType === 'SHIRTS' ||
+    pType === 'BLOUSES' ||
+    pName.includes('top') ||
+    pName.includes('shirt') ||
+    pName.includes('blouse')
+  ) {
+    return 'cut_top';
+  }
+
+  if (
+    sku.startsWith('SD') ||
+    pType === 'SAREES' ||
+    pName.includes('saree dress') ||
+    pName.includes('saree') ||
+    pName.includes('sari')
+  ) {
+    return 'cut_saree';
+  }
+
+  if (
+    sku.startsWith('DS') ||
+    sku.startsWith('DR') ||
+    pType === 'DRESSES' ||
+    pType === 'ANARKALIS' ||
+    pName.includes('dress') ||
+    pName.includes('anarkali')
+  ) {
+    return 'cut_dress';
+  }
+
+  return 'cut_misc';
+};
+
 export function getWorkerItemEarningRate(role: string, item: any, rates?: Record<string, number>): number {
-  const currentRates = rates || globalWagesRates;
+  const useCurrentMonth = isCompletedInCurrentMonth(role, item);
 
   if (role === 'cutting') {
-    const pType = String(item.productType || '').trim().toUpperCase();
-    const pName = String(item.productName || '').trim().toLowerCase();
+    const currentRates = useCurrentMonth ? (rates || globalWagesRates) : DEFAULT_CUTTING_RATES;
+    const cat = getCuttingRateCategory(item);
 
-    // 1. Jackets
-    if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
+    if (cat === 'jacket') {
+      const pName = String(item.productName || '').trim().toLowerCase();
       const isQuilted = pName.includes('quilt') || pName.includes('quilted');
-      const fabricSelection = currentRates.cut_fabric_selection ?? 15;
-      const pCutting = currentRates.cut_p_cutting ?? 10;
-      const pPress = currentRates.cut_p_press ?? 8;
-      const buttons = currentRates.cut_buttons ?? 3;
+      const fabricSelection = currentRates.cut_fabric_selection ?? DEFAULT_CUTTING_RATES.cut_fabric_selection;
+      const pCutting = currentRates.cut_p_cutting ?? DEFAULT_CUTTING_RATES.cut_p_cutting;
+      const pPress = currentRates.cut_p_press ?? DEFAULT_CUTTING_RATES.cut_p_press;
+      const buttons = currentRates.cut_buttons ?? DEFAULT_CUTTING_RATES.cut_buttons;
       let total = fabricSelection + pCutting + pPress + buttons;
       if (isQuilted) {
-        const foamCutting = currentRates.cut_foam_cutting ?? 7.5;
-        const foamSelection = currentRates.cut_foam_selection ?? 15;
+        const foamCutting = currentRates.cut_foam_cutting ?? DEFAULT_CUTTING_RATES.cut_foam_cutting;
+        const foamSelection = currentRates.cut_foam_selection ?? DEFAULT_CUTTING_RATES.cut_foam_selection;
         total += foamCutting + foamSelection;
       }
       return total;
     }
 
-    // 2. Sample
-    if (pName.includes('sample')) {
-      return currentRates.cut_sample ?? 80;
-    }
-
-    // 3. Kurta Set
-    if (pType === 'KURTASET' || pName.includes('kurta set')) {
-      return currentRates.cut_kurta_set ?? 60;
-    }
-
-    // 4. Kurta / Kaftan
-    if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
-      return currentRates.cut_kurta ?? 40;
-    }
-
-    // 5. Pants
-    if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
-      return currentRates.cut_pants ?? 40;
-    }
-
-    // 6. Top / Shirt / Blouse
-    if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
-      return currentRates.cut_top ?? 40;
-    }
-
-    // 7. Saree
-    if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
-      return currentRates.cut_saree ?? 50;
-    }
-
-    // 8. Dress / Anarkali
-    if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
-      return currentRates.cut_dress ?? 50;
-    }
-
-    return currentRates.cut_misc ?? 5;
+    return currentRates[cat] ?? DEFAULT_CUTTING_RATES[cat] ?? DEFAULT_CUTTING_RATES.cut_misc;
   }
 
   if (role !== 'tailor') {
@@ -155,47 +388,11 @@ export function getWorkerItemEarningRate(role: string, item: any, rates?: Record
     return staticRates[role] || 0;
   }
 
-  const pType = String(item.productType || '').trim().toUpperCase();
-  const pName = String(item.productName || '').trim().toLowerCase();
+  const currentRates = useCurrentMonth ? (rates || globalWagesRates) : DEFAULT_STITCHING_RATES;
+  const cat = getStitchingRateCategory(item);
+  if (!cat) return 180;
 
-  // 1. Saree / Saree Dress
-  if (pType === 'SAREES' || pName.includes('saree dress') || pName.includes('saree') || pName.includes('sari')) {
-    return currentRates.saree_dress ?? 200;
-  }
-
-  // 2. Kurta Set
-  if (pType === 'KURTASET' || pName.includes('kurta set')) {
-    return currentRates.kurta_set ?? 200;
-  }
-
-  // 3. Kurta / Kaftan
-  if (pType === 'KURTAS' || pType === 'KAFTANS' || pName.includes('kurta') || pName.includes('kaftan')) {
-    return currentRates.kurta ?? 100;
-  }
-
-  // 4. Pants / Palazzo / Trouser / Pajama
-  if (pType === 'PALAZZOS' || pType === 'PANTS' || pType === 'TROUSERS' || pType === 'PAJAMAS' || pName.includes('pants') || pName.includes('pant') || pName.includes('trouser') || pName.includes('pajama') || pName.includes('palazzo') || pName.includes('salwar')) {
-    return currentRates.pants ?? 100;
-  }
-
-  // 5. Top / Shirt / Blouse
-  if (pType === 'TOPS' || pType === 'SHIRTS' || pType === 'BLOUSES' || pName.includes('top') || pName.includes('shirt') || pName.includes('blouse')) {
-    return currentRates.top ?? 100;
-  }
-
-  // 6. Jackets / Blazers
-  if (pType === 'JACKETS' || pType === 'BLAZERS' || pName.includes('jacket') || pName.includes('blazer') || pName.includes('nehru') || pName.includes('bandhgala') || pName.includes('sherwani')) {
-    const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
-    return isHalf ? (currentRates.jackets_half ?? 140) : (currentRates.jackets_full ?? 240);
-  }
-
-  // 7. Dress / Anarkali
-  if (pType === 'DRESSES' || pType === 'ANARKALIS' || pName.includes('dress') || pName.includes('anarkali')) {
-    return currentRates.dress ?? 140;
-  }
-
-  // Default fallback
-  return 180;
+  return currentRates[cat] ?? DEFAULT_STITCHING_RATES[cat] ?? 180;
 }
 
 
