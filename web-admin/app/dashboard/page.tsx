@@ -582,6 +582,14 @@ const getQcStatusClassName = (item: ItemRow) => {
   return 'status-pending';
 };
 
+const BulkStatusIndicator = ({ status, error }: { status?: 'processing' | 'success' | 'error', error?: string }) => {
+  if (!status) return null;
+  if (status === 'processing') return <span title="Processing" className="notice-spinner" style={{ display: 'inline-block', width: 14, height: 14, verticalAlign: 'middle', marginLeft: 6 }} />;
+  if (status === 'success') return <span title="Success" style={{ display: 'inline-block', width: 12, height: 12, backgroundColor: 'var(--success)', borderRadius: '50%', verticalAlign: 'middle', marginLeft: 6 }} />;
+  if (status === 'error') return <span title={error || 'Error'} style={{ display: 'inline-block', width: 12, height: 12, backgroundColor: 'var(--error)', borderRadius: '50%', verticalAlign: 'middle', marginLeft: 6, cursor: 'help' }} />;
+  return null;
+};
+
 const getShipmentSummary = (order: OrderRow) => {
   const items = Array.isArray(order.items) ? order.items : [];
   const orderStatus = String(order.status || '').trim();
@@ -664,6 +672,24 @@ const formatStageLabel = (value?: string) => {
     .replace(/^./, (match) => match.toUpperCase());
 };
 
+async function pMap<T, R>(
+  items: T[],
+  mapper: (item: T) => Promise<R>,
+  concurrency = 6
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  const queue = items.map((item, index) => ({ item, index }));
+  const worker = async () => {
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current) break;
+      results[current.index] = await mapper(current.item);
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }).map(() => worker()));
+  return results;
+}
+
 function DashboardPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -671,6 +697,7 @@ function DashboardPageContent() {
   const [payload, setPayload] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [bulkStatuses, setBulkStatuses] = useState<Record<string, { status: 'processing' | 'success' | 'error', error?: string }>>({});
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [stateId] = useState<WebStateId>('shopify-cache');
@@ -2067,13 +2094,26 @@ function DashboardPageContent() {
       const errors: string[] = [];
       let shippedCount = 0;
 
-      for (const orderId of orderIds) {
-        const order = manageOrderById[orderId] || payload?.allOrders.find((entry) => entry.id === orderId);
-        if (!order) continue;
-        if (TERMINAL_ORDER_STATUSES.has(String(order.status || ''))) continue;
+      const eligibleOrders = orderIds.map(orderId => manageOrderById[orderId] || payload?.allOrders.find((entry) => entry.id === orderId))
+        .filter((order): order is OrderRow => !!order && !TERMINAL_ORDER_STATUSES.has(String(order.status || '')));
 
+      const newStatuses: Record<string, any> = {};
+      eligibleOrders.forEach(o => newStatuses[o.id] = { status: 'processing' });
+
+      const eligibleItems = Array.from(selectedItemSet).map(itemId => {
+        const ownerOrder = payload?.allOrders.find((order) => order.items.some((entry) => entry.id === itemId));
+        const ownerItem = ownerOrder?.items.find((entry) => entry.id === itemId);
+        return { ownerOrder, ownerItem, itemId };
+      }).filter(({ ownerOrder, ownerItem }) => 
+        ownerOrder && ownerItem && !selectedOrderSet.has(ownerOrder.id) && !TERMINAL_ORDER_STATUSES.has(String(ownerOrder.status || '')) && !TERMINAL_ITEM_STAGES.has(String(ownerItem.currentStage || ''))
+      );
+
+      eligibleItems.forEach(i => newStatuses[i.itemId] = { status: 'processing' });
+      setBulkStatuses(prev => ({ ...prev, ...newStatuses }));
+
+      await pMap(eligibleOrders, async (order) => {
         try {
-          const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, {
+          const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, {
             action: 'ship',
             workerId: currentUser?.id,
             workerName: currentUser?.name,
@@ -2083,19 +2123,15 @@ function DashboardPageContent() {
             (updated.order.items || []).forEach((item) => applyItemPatch(item));
           }
           shippedCount += 1;
+          setBulkStatuses(prev => ({ ...prev, [order.id]: { status: 'success' } }));
         } catch (error) {
-          errors.push(`Order ${order.orderNumber || orderId}: ${(error as Error).message || 'failed to mark shipped'}`);
+          const msg = (error as Error).message || 'failed to mark shipped';
+          errors.push(`Order ${order.orderNumber || order.id}: ${msg}`);
+          setBulkStatuses(prev => ({ ...prev, [order.id]: { status: 'error', error: msg } }));
         }
-      }
+      }, 6);
 
-      for (const itemId of selectedItemSet) {
-        const ownerOrder = payload?.allOrders.find((order) => order.items.some((entry) => entry.id === itemId));
-        const ownerItem = ownerOrder?.items.find((entry) => entry.id === itemId);
-        if (!ownerOrder || !ownerItem) continue;
-        if (selectedOrderSet.has(ownerOrder.id)) continue;
-        if (TERMINAL_ORDER_STATUSES.has(String(ownerOrder.status || ''))) continue;
-        if (TERMINAL_ITEM_STAGES.has(String(ownerItem.currentStage || ''))) continue;
-
+      await pMap(eligibleItems, async ({ ownerOrder, ownerItem, itemId }) => {
         try {
           const updatedItem = await apiPatch<ItemRow>(`/api/items/${itemId}`, {
             action: 'transition',
@@ -2103,13 +2139,17 @@ function DashboardPageContent() {
           }, stateId);
           applyItemPatch(updatedItem);
           shippedCount += 1;
+          setBulkStatuses(prev => ({ ...prev, [itemId]: { status: 'success' } }));
         } catch (error) {
-          errors.push(`Item ${ownerItem.sku || itemId}: ${(error as Error).message || 'failed to mark shipped'}`);
+          const msg = (error as Error).message || 'failed to mark shipped';
+          errors.push(`Item ${ownerItem!.sku || itemId}: ${msg}`);
+          setBulkStatuses(prev => ({ ...prev, [itemId]: { status: 'error', error: msg } }));
         }
-      }
+      }, 6);
 
       if (!shippedCount && !errors.length) {
         showNotice('info', 'No eligible rows found. Terminal rows are skipped automatically.');
+        setBulkStatuses({});
         return;
       }
 
@@ -2120,10 +2160,12 @@ function DashboardPageContent() {
       } else {
         showNotice('success', `Bulk ship completed (${shippedCount} updated).`);
       }
+      setTimeout(() => setBulkStatuses({}), 3000);
     } catch (err) {
       const message = (err as Error).message || 'Bulk ship action failed.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
+      setBulkStatuses({});
     } finally {
       setSaving(false);
     }
@@ -3363,14 +3405,21 @@ function DashboardPageContent() {
       let completed = 0;
       const failures: string[] = [];
 
-      for (const row of selectedRows) {
+      const newStatuses: Record<string, any> = {};
+      selectedRows.forEach(r => newStatuses[r.id] = { status: 'processing' });
+      setBulkStatuses(prev => ({ ...prev, ...newStatuses }));
+
+      await pMap(selectedRows, async (row) => {
         try {
           await routeManufacturingItem(row, nextStage);
           completed += 1;
+          setBulkStatuses(prev => ({ ...prev, [row.id]: { status: 'success' } }));
         } catch (error) {
-          failures.push(`${row.order.orderNumber}/${row.sku}: ${(error as Error).message || 'failed'}`);
+          const msg = (error as Error).message || 'failed';
+          failures.push(`${row.order.orderNumber}/${row.sku}: ${msg}`);
+          setBulkStatuses(prev => ({ ...prev, [row.id]: { status: 'error', error: msg } }));
         }
-      }
+      }, 6);
 
       setSelectedManufacturingItems({});
       if (failures.length) {
@@ -3378,10 +3427,12 @@ function DashboardPageContent() {
       } else {
         showNotice('success', `Bulk routing completed (${completed} updated).`);
       }
+      setTimeout(() => setBulkStatuses({}), 3000);
     } catch (err) {
       const message = (err as Error).message || 'Bulk routing failed.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
+      setBulkStatuses({});
     } finally {
       setSaving(false);
     }
@@ -3405,14 +3456,21 @@ function DashboardPageContent() {
       let completed = 0;
       const failures: string[] = [];
 
-      for (const row of selectedRows) {
+      const newStatuses: Record<string, any> = {};
+      selectedRows.forEach(r => newStatuses[r.id] = { status: 'processing' });
+      setBulkStatuses(prev => ({ ...prev, ...newStatuses }));
+
+      await pMap(selectedRows, async (row) => {
         try {
           await submitQcDecision(row, approved, rejectionReason);
           completed += 1;
+          setBulkStatuses(prev => ({ ...prev, [row.id]: { status: 'success' } }));
         } catch (error) {
-          failures.push(`${row.order.orderNumber}/${row.sku}: ${(error as Error).message || 'failed'}`);
+          const msg = (error as Error).message || 'failed';
+          failures.push(`${row.order.orderNumber}/${row.sku}: ${msg}`);
+          setBulkStatuses(prev => ({ ...prev, [row.id]: { status: 'error', error: msg } }));
         }
-      }
+      }, 6);
 
       setSelectedManufacturingItems({});
       if (failures.length) {
@@ -3420,10 +3478,12 @@ function DashboardPageContent() {
       } else {
         showNotice('success', `Bulk QC ${approved ? 'approval' : 'rejection'} completed (${completed} updated).`);
       }
+      setTimeout(() => setBulkStatuses({}), 3000);
     } catch (err) {
       const message = (err as Error).message || 'Bulk QC action failed.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
+      setBulkStatuses({});
     } finally {
       setSaving(false);
     }
@@ -3976,7 +4036,10 @@ function DashboardPageContent() {
                                 />
                               </td>
                             ) : null}
-                            <td><button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button></td>
+                            <td>
+                              <button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button>
+                              <BulkStatusIndicator status={bulkStatuses[entry.id]?.status} error={bulkStatuses[entry.id]?.error} />
+                            </td>
                             <td>
                               {entry.productName}
                               {manufacturingTab === 'pending' && entry.qrDownloadedAt ? (
@@ -5101,6 +5164,7 @@ function DashboardPageContent() {
                     >
                       {order.orderNumber}
                     </Link>
+                    <BulkStatusIndicator status={bulkStatuses[order.id]?.status} error={bulkStatuses[order.id]?.error} />
                   </td>
                   <td>{order.customer}</td>
                   <td>{summary.itemsReadyLabel}</td>
