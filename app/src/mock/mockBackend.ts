@@ -1082,6 +1082,15 @@ export let mockWagesRates: Record<string, number> = {
   cut_foam_selection: 15,
   cut_buttons: 3,
   cut_misc: 5,
+  // Default QC rates
+  qc_kurta_set: 120,
+  qc_kurta: 60,
+  qc_pants: 50,
+  qc_top: 50,
+  qc_dress: 80,
+  qc_saree_dress: 120,
+  qc_jackets_full: 120,
+  qc_jackets_half: 80,
 };
 
 export const syncMockWagesRates = async () => {
@@ -1127,6 +1136,17 @@ const DEFAULT_CUTTING_RATES: Record<string, number> = {
   cut_misc: 5,
 };
 
+const DEFAULT_QC_RATES: Record<string, number> = {
+  qc_kurta_set: 120,
+  qc_kurta: 60,
+  qc_pants: 50,
+  qc_top: 50,
+  qc_dress: 80,
+  qc_saree_dress: 120,
+  qc_jackets_full: 120,
+  qc_jackets_half: 80,
+};
+
 const getCurrentKolkataMonth = (): string => {
   const now = new Date();
   const kolkata = new Date(now.getTime() + 19800000); // UTC+5:30
@@ -1162,6 +1182,11 @@ const isCompletedInCurrentMonth = (role: string, item: any): boolean => {
   } catch {
     return String(completedAt).slice(0, 7) === currentMonth;
   }
+};
+
+const getQcRateCategory = (item: any): string => {
+  const stitchCat = getStitchingRateCategory(item);
+  return stitchCat ? `qc_${stitchCat}` : '';
 };
 
 const getStitchingRateCategory = (item: any): string => {
@@ -1393,10 +1418,16 @@ export const getWorkerItemEarningRate = (role: User['role'], item: Manufacturing
     return currentRates[cat] ?? DEFAULT_CUTTING_RATES[cat] ?? DEFAULT_CUTTING_RATES.cut_misc;
   }
 
+  if (role === 'qc') {
+    const currentRates = useCurrentMonth ? mockWagesRates : DEFAULT_QC_RATES;
+    const cat = getQcRateCategory(item);
+    if (!cat) return 110;
+    return currentRates[cat] ?? DEFAULT_QC_RATES[cat] ?? 110;
+  }
+
   if (role !== 'tailor') {
     const staticRates: Record<string, number> = {
       handwork: 160,
-      qc: 110,
     };
     return staticRates[role] || 0;
   }
@@ -1431,7 +1462,7 @@ const getWorkerWorkEvents = (db: MockDatabase, workerId: number) => db.items.fla
   const order = db.orders.find(entry => entry.id === item.orderId);
   if (order?.status === 'cancelled') return [];
   return (item.stageTimeline || [])
-    .filter(stage => stage.workerId === workerId && !!stage.completedAt)
+    .filter(stage => stage.workerId === workerId && !!stage.completedAt && stage.stage !== 'inRework' && stage.stage !== 'rework' && stage.stage !== 'readyForRework')
     .map(stage => ({ item, stage }));
 });
 
@@ -3144,7 +3175,7 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     if (completedBy) {
       const workerIdNum = Number(completedBy);
       result = result.filter(item => 
-        item.stageTimeline?.some(stage => stage.workerId === workerIdNum && !!stage.completedAt)
+        item.stageTimeline?.some(stage => stage.workerId === workerIdNum && !!stage.completedAt && stage.stage !== 'inRework' && stage.stage !== 'rework' && stage.stage !== 'readyForRework')
       );
     }
     if (orderId) {

@@ -214,7 +214,7 @@ export const WorkerDashboard = () => {
   };
 
   const getItemWorkerCompletionDate = (item: ManufacturingItem, workerId: number) => {
-    const completionEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === workerId && !!t.completedAt);
+    const completionEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === workerId && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
     return completionEntry?.completedAt ? getKolkataLocalDateString(completionEntry.completedAt) : '';
   };
 
@@ -289,7 +289,7 @@ export const WorkerDashboard = () => {
   const renderCompletedItem = ({ item }: { item: ManufacturingItem }) => {
     const primaryImage = getPrimaryItemImage(item);
     const earningAmount = getMobileItemEarning(item);
-    const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === user?.id && !!t.completedAt);
+    const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === user?.id && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
     const completionTimeStr = timelineEntry?.completedAt
       ? new Date(timelineEntry.completedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
       : '';
