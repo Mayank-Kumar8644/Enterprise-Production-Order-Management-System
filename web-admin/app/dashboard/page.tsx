@@ -479,17 +479,16 @@ const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
 const normalizeInventorySizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
-const normalizeText = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizeText = (value: unknown) => String(value || '').trim();
 const normalizeSize = normalizeInventorySizeToken;
+
+const CUSTOM_SIZE_SEP = ':::';
 
 const parseCustomSize = (value: string | undefined) => {
   const str = String(value || '').trim();
-  if (str.includes('|')) {
-    const parts = str.split('|').map((s) => s.trim());
-    const top = parts.find((p) => p.startsWith('T:'))?.slice(2).trim() || '';
-    const btm = parts.find((p) => p.startsWith('B:'))?.slice(2).trim() || '';
-    if (top || btm) return { top, btm };
-    return { top: parts[0] || '', btm: parts[1] || '' };
+  if (str.includes(CUSTOM_SIZE_SEP)) {
+    const [top, btm] = str.split(CUSTOM_SIZE_SEP);
+    return { top: top?.trim() || '', btm: btm?.trim() || '' };
   }
   return { top: str, btm: '' };
 };
@@ -498,7 +497,7 @@ const combineCustomSize = (top: string, btm: string) => {
   const t = top.trim();
   const b = btm.trim();
   if (!b) return t;
-  return `T:${t} | B:${b}`;
+  return `${t}${CUSTOM_SIZE_SEP}${b}`;
 };
 
 const extractCatalogCode = (value: unknown) => {
@@ -2639,17 +2638,17 @@ function DashboardPageContent() {
           
           pdf.setFont('helvetica', 'bold');
           const sizeLine = row.customSize || '--';
-          pdf.text(sizeLine, x + 4, y + 24);
+          pdf.text(pdf.splitTextToSize(sizeLine, cardWidth - 8), x + 4, y + 24);
 
           const productionLine = row.productionCodes.length ? `Prod ${row.productionCodes.join(' / ')}` : '';
           if (productionLine) {
             pdf.setFont('helvetica', 'normal');
-            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 29);
+            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 31);
           }
 
           const imageWidth = exportMode === 'barcode' ? (cardWidth - 8) : imageHeight;
           const imageX = x + (cardWidth - imageWidth) / 2;
-          const imageY = y + (productionLine ? 34 : 29);
+          const imageY = y + (productionLine ? 36 : 31);
           pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
 
           if (row.customerName) {
@@ -4367,7 +4366,7 @@ function DashboardPageContent() {
                                       const { btm } = parseCustomSize(inventorySizeDraft[row.id] ?? row.customSize);
                                       setInventorySizeDraft((prev) => ({ ...prev, [row.id]: combineCustomSize(e.target.value, btm) }));
                                     }}
-                                    style={{ maxWidth: 100 }}
+                                    style={{ maxWidth: 150 }}
                                     placeholder="Top"
                                   />
                                   <input
@@ -4376,7 +4375,7 @@ function DashboardPageContent() {
                                       const { top } = parseCustomSize(inventorySizeDraft[row.id] ?? row.customSize);
                                       setInventorySizeDraft((prev) => ({ ...prev, [row.id]: combineCustomSize(top, e.target.value) }));
                                     }}
-                                    style={{ maxWidth: 100 }}
+                                    style={{ maxWidth: 150 }}
                                     placeholder="Bottom"
                                   />
                                 </div>
@@ -4384,7 +4383,7 @@ function DashboardPageContent() {
                                 <input
                                   value={inventorySizeDraft[row.id] ?? (row.customSize ?? '')}
                                   onChange={(event) => setInventorySizeDraft((prev) => ({ ...prev, [row.id]: event.target.value }))}
-                                  style={{ maxWidth: 200 }}
+                                  style={{ maxWidth: 300 }}
                                   placeholder="Custom Size"
                                 />
                               )}
