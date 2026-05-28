@@ -19,6 +19,9 @@ type InventoryRow = {
   size: string;
   quantity: number;
   source: string;
+  waist?: number;
+  length?: number;
+  height?: number;
   isManualQuantity?: boolean;
   productId?: string;
   productHandle?: string;
@@ -279,6 +282,10 @@ type CodeRow = {
   createdAt?: string;
   inventoryTag: 'IN-Y' | 'IN-N' | 'IN-P';
   productionCodes: string[];
+  assignedWorkerName?: string;
+  waist?: number;
+  length?: number;
+  height?: number;
 };
 
 type CodeMode = 'barcode' | 'qr';
@@ -476,6 +483,8 @@ const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
 const normalizeInventorySizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+const normalizeText = (value: unknown) => String(value || '').trim().toLowerCase();
+const normalizeSize = normalizeInventorySizeToken;
 
 const extractCatalogCode = (value: unknown) => {
   const token = String(value || '').trim();
@@ -717,6 +726,9 @@ function DashboardPageContent() {
   const [readyInventoryPage, setReadyInventoryPage] = useState(1);
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryQtyDraft, setInventoryQtyDraft] = useState<Record<string, string>>({});
+  const [inventoryWaistDraft, setInventoryWaistDraft] = useState<Record<string, string>>({});
+  const [inventoryLengthDraft, setInventoryLengthDraft] = useState<Record<string, string>>({});
+  const [inventoryHeightDraft, setInventoryHeightDraft] = useState<Record<string, string>>({});
   const [savingInventoryRowIds, setSavingInventoryRowIds] = useState<Record<string, boolean>>({});
   const [savingInventoryBulk, setSavingInventoryBulk] = useState(false);
   const [search, setSearch] = useState('');
@@ -2310,6 +2322,11 @@ function DashboardPageContent() {
             : (item.inventoryUsed ? 'IN-Y' : 'IN-N');
           const dualBody = extractDualBody(item.sku);
 
+          const invMatch = payload.readyInventory.find((inv) =>
+            normalizeText(inv.sku) === normalizeText(item.sku) &&
+            normalizeSize(inv.size) === normalizeSize(item.size)
+          );
+
           // For KS dual-SKU items, generate two QR cards (Kurta + Pants)
           // sharing the same barcode value so the scanner resolves to the same DB row.
           if (dualBody) {
@@ -2327,6 +2344,10 @@ function DashboardPageContent() {
                 createdAt: order.createdAt,
                 inventoryTag,
                 productionCodes: [`${baseSku}-KK${dualBody}`],
+                assignedWorkerName: item.assignedWorkerName,
+                waist: invMatch?.waist,
+                length: invMatch?.length,
+                height: invMatch?.height,
               },
               {
                 id: `${item.id}::KP`,
@@ -2340,6 +2361,10 @@ function DashboardPageContent() {
                 createdAt: order.createdAt,
                 inventoryTag,
                 productionCodes: [`${baseSku}-KP${dualBody}`],
+                assignedWorkerName: item.assignedWorkerName,
+                waist: invMatch?.waist,
+                length: invMatch?.length,
+                height: invMatch?.height,
               },
             ];
           }
@@ -2356,6 +2381,10 @@ function DashboardPageContent() {
             createdAt: order.createdAt,
             inventoryTag,
             productionCodes: productionCodesForCatalogCode(item.sku || item.productName),
+            assignedWorkerName: item.assignedWorkerName,
+            waist: invMatch?.waist,
+            length: invMatch?.length,
+            height: invMatch?.height,
           }];
         })
     );
@@ -2599,15 +2628,27 @@ function DashboardPageContent() {
           pdf.setFontSize(8);
           pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14);
           pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19);
+          
+          pdf.setFont('helvetica', 'bold');
+          const sizeLine = `W: ${row.waist ?? '--'}" • L: ${row.length ?? '--'}" • H: ${row.height ?? '--'}"`;
+          pdf.text(sizeLine, x + 4, y + 24);
+
           const productionLine = row.productionCodes.length ? `Prod ${row.productionCodes.join(' / ')}` : '';
           if (productionLine) {
-            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 24);
+            pdf.setFont('helvetica', 'normal');
+            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 29);
           }
 
           const imageWidth = exportMode === 'barcode' ? (cardWidth - 8) : imageHeight;
           const imageX = x + (cardWidth - imageWidth) / 2;
-          const imageY = y + (productionLine ? 29 : 22);
+          const imageY = y + (productionLine ? 34 : 29);
           pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+
+          if (row.assignedWorkerName) {
+            pdf.setFont('helvetica', 'bolditalic');
+            pdf.setFontSize(9);
+            pdf.text(`Handcrafted for ${row.assignedWorkerName}`, x + cardWidth / 2, imageY + imageHeight + 6, { align: 'center' });
+          }
 
           pdf.setFont('helvetica', 'bold');
           pdf.setFontSize(8);
@@ -3676,23 +3717,48 @@ function DashboardPageContent() {
   const saveAllInventoryQuantities = useCallback(async () => {
     if (!payload) return;
     const rowsById = new Map(payload.readyInventory.map((row) => [row.id, row] as const));
-    const targets = Object.entries(inventoryQtyDraft)
-      .map(([id, draft]) => ({
-        row: rowsById.get(id),
-        value: Math.floor(Number(draft)),
-      }))
-      .filter((entry): entry is { row: InventoryRow; value: number } => !!entry.row && Number.isFinite(entry.value) && entry.value >= 0);
+    
+    const allIds = new Set([
+      ...Object.keys(inventoryQtyDraft),
+      ...Object.keys(inventoryWaistDraft),
+      ...Object.keys(inventoryLengthDraft),
+      ...Object.keys(inventoryHeightDraft),
+    ]);
+
+    const targets = Array.from(allIds).map((id) => {
+      const row = rowsById.get(id);
+      if (!row) return null;
+      
+      const qtyDraft = inventoryQtyDraft[id];
+      const waistDraft = inventoryWaistDraft[id];
+      const lengthDraft = inventoryLengthDraft[id];
+      const heightDraft = inventoryHeightDraft[id];
+      
+      const hasQty = qtyDraft !== undefined && qtyDraft !== '' && Number.isFinite(Number(qtyDraft));
+      const hasWaist = waistDraft !== undefined && waistDraft !== '' && Number.isFinite(Number(waistDraft));
+      const hasLength = lengthDraft !== undefined && lengthDraft !== '' && Number.isFinite(Number(lengthDraft));
+      const hasHeight = heightDraft !== undefined && heightDraft !== '' && Number.isFinite(Number(heightDraft));
+
+      if (!hasQty && !hasWaist && !hasLength && !hasHeight) return null;
+
+      return {
+        row,
+        quantity: hasQty ? Math.floor(Number(qtyDraft)) : row.quantity,
+        waist: hasWaist ? Number(waistDraft) : row.waist,
+        length: hasLength ? Number(lengthDraft) : row.length,
+        height: hasHeight ? Number(heightDraft) : row.height,
+      };
+    }).filter((entry): entry is { row: InventoryRow; quantity: number; waist: number | undefined; length: number | undefined; height: number | undefined } => !!entry);
 
     if (!targets.length) {
-      showNotice('info', 'No inventory quantity changes to save.');
+      showNotice('info', 'No inventory changes to save.');
       return;
     }
 
     setSavingInventoryBulk(true);
     setError(null);
     try {
-      const uniqueTargets = Array.from(new Map(targets.map((entry) => [entry.row.id, entry])).values());
-      const updatedRows = await Promise.all(uniqueTargets.map(({ row, value }) => apiPatch<InventoryRow>('/api/inventory', {
+      const updatedRows = await Promise.all(targets.map(({ row, quantity, waist, length, height }) => apiPatch<InventoryRow>('/api/inventory', {
         action: 'set-quantity',
         inventoryId: row.id,
         sku: displayCatalogCode(row),
@@ -3704,28 +3770,30 @@ function DashboardPageContent() {
         productVendor: row.productVendor,
         imageUrl: row.imageUrl,
         onlineStoreUrl: row.onlineStoreUrl,
-        quantity: value,
+        quantity,
+        waist,
+        length,
+        height,
       }, stateId)));
 
       updatedRows.forEach((row) => {
         applyInventoryPatch(row);
       });
-      setInventoryQtyDraft((prev) => {
-        const next = { ...prev };
-        uniqueTargets.forEach(({ row }) => {
-          next[row.id] = '';
-        });
-        return next;
-      });
-      showNotice('success', `${updatedRows.length} inventory rows saved.`);
+      
+      setInventoryQtyDraft({});
+      setInventoryWaistDraft({});
+      setInventoryLengthDraft({});
+      setInventoryHeightDraft({});
+      
+      showNotice('success', `${updatedRows.length} inventory rows updated.`);
     } catch (err) {
-      const message = (err as Error).message || 'Could not save all inventory quantities.';
+      const message = (err as Error).message || 'Could not save all inventory changes.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
     } finally {
       setSavingInventoryBulk(false);
     }
-  }, [applyInventoryPatch, inventoryQtyDraft, payload, showNotice, stateId]);
+  }, [applyInventoryPatch, inventoryHeightDraft, inventoryLengthDraft, inventoryQtyDraft, inventoryWaistDraft, payload, showNotice, stateId]);
 
   const filteredInventoryRows = useMemo(() => {
     if (!payload) return [] as InventoryRow[];
@@ -4245,7 +4313,21 @@ function DashboardPageContent() {
                     value={inventorySearch}
                     onChange={(event) => setInventorySearch(event.target.value)}
                   />
-                  <button className="solid-btn" onClick={() => void saveAllInventoryQuantities()} disabled={savingInventoryBulk || !Object.values(inventoryQtyDraft).some((value) => String(value || '').trim())}>Save All</button>
+                  <button
+                    className="solid-btn"
+                    onClick={() => void saveAllInventoryQuantities()}
+                    disabled={
+                      savingInventoryBulk ||
+                      !(
+                        Object.values(inventoryQtyDraft).some((v) => String(v || '').trim()) ||
+                        Object.values(inventoryWaistDraft).some((v) => String(v || '').trim()) ||
+                        Object.values(inventoryLengthDraft).some((v) => String(v || '').trim()) ||
+                        Object.values(inventoryHeightDraft).some((v) => String(v || '').trim())
+                      )
+                    }
+                  >
+                    Save All
+                  </button>
                 </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
@@ -4256,7 +4338,9 @@ function DashboardPageContent() {
                         <th>Size</th>
                         <th>Quantity</th>
                         <th>Set Quantity</th>
-                        <th>Source</th>
+                        <th>Waist</th>
+                        <th>Length</th>
+                        <th>Height (inches)</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -4278,26 +4362,34 @@ function DashboardPageContent() {
                                 <input
                                   value={inventoryQtyDraft[row.id] ?? ''}
                                   onChange={(event) => setInventoryQtyDraft((prev) => ({ ...prev, [row.id]: event.target.value.replace(/[^0-9]/g, '') }))}
-                                  style={{ maxWidth: 120 }}
+                                  style={{ maxWidth: 80 }}
                                 />
-                                <button
-                                  className="solid-btn"
-                                  onClick={() => {
-                                    const draft = String(inventoryQtyDraft[row.id] || '').trim();
-                                    if (!draft) {
-                                      showNotice('info', 'Enter a quantity before saving.');
-                                      return;
-                                    }
-                                    const value = Math.floor(Number(draft));
-                                    void setInventoryQuantity(row, value);
-                                  }}
-                                  disabled={!!savingInventoryRowIds[row.id]}
-                                >
-                                  {savingInventoryRowIds[row.id] ? 'Saving...' : 'Save'}
-                                </button>
                               </div>
                             </td>
-                            <td>{row.isManualQuantity ? 'manual' : row.source}</td>
+                            <td>
+                              <input
+                                value={inventoryWaistDraft[row.id] ?? (row.waist ?? '')}
+                                onChange={(event) => setInventoryWaistDraft((prev) => ({ ...prev, [row.id]: event.target.value }))}
+                                style={{ maxWidth: 80 }}
+                                placeholder="Waist"
+                              />
+                            </td>
+                            <td>
+                              <input
+                                value={inventoryLengthDraft[row.id] ?? (row.length ?? '')}
+                                onChange={(event) => setInventoryLengthDraft((prev) => ({ ...prev, [row.id]: event.target.value }))}
+                                style={{ maxWidth: 80 }}
+                                placeholder="Length"
+                              />
+                            </td>
+                            <td>
+                              <input
+                                value={inventoryHeightDraft[row.id] ?? (row.height ?? '')}
+                                onChange={(event) => setInventoryHeightDraft((prev) => ({ ...prev, [row.id]: event.target.value }))}
+                                style={{ maxWidth: 80 }}
+                                placeholder="Height"
+                              />
+                            </td>
                           </tr>
                         ))}
                     </tbody>
