@@ -282,7 +282,7 @@ type CodeRow = {
   createdAt?: string;
   inventoryTag: 'IN-Y' | 'IN-N' | 'IN-P';
   productionCodes: string[];
-  assignedWorkerName?: string;
+  customerName?: string;
   waist?: number;
   length?: number;
   height?: number;
@@ -2344,7 +2344,7 @@ function DashboardPageContent() {
                 createdAt: order.createdAt,
                 inventoryTag,
                 productionCodes: [`${baseSku}-KK${dualBody}`],
-                assignedWorkerName: item.assignedWorkerName,
+                customerName: order.customer,
                 waist: invMatch?.waist,
                 length: invMatch?.length,
                 height: invMatch?.height,
@@ -2361,7 +2361,7 @@ function DashboardPageContent() {
                 createdAt: order.createdAt,
                 inventoryTag,
                 productionCodes: [`${baseSku}-KP${dualBody}`],
-                assignedWorkerName: item.assignedWorkerName,
+                customerName: order.customer,
                 waist: invMatch?.waist,
                 length: invMatch?.length,
                 height: invMatch?.height,
@@ -2381,7 +2381,7 @@ function DashboardPageContent() {
             createdAt: order.createdAt,
             inventoryTag,
             productionCodes: productionCodesForCatalogCode(item.sku || item.productName),
-            assignedWorkerName: item.assignedWorkerName,
+            customerName: order.customer,
             waist: invMatch?.waist,
             length: invMatch?.length,
             height: invMatch?.height,
@@ -2644,10 +2644,10 @@ function DashboardPageContent() {
           const imageY = y + (productionLine ? 34 : 29);
           pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
 
-          if (row.assignedWorkerName) {
+          if (row.customerName) {
             pdf.setFont('helvetica', 'bolditalic');
             pdf.setFontSize(9);
-            pdf.text(`Handcrafted for ${row.assignedWorkerName}`, x + cardWidth / 2, imageY + imageHeight + 6, { align: 'center' });
+            pdf.text(`Handcrafted for ${row.customerName}`, x + cardWidth / 2, imageY + imageHeight + 6, { align: 'center' });
           }
 
           pdf.setFont('helvetica', 'bold');
@@ -4338,8 +4338,8 @@ function DashboardPageContent() {
                         <th>Size</th>
                         <th>Quantity</th>
                         <th>Set Quantity</th>
-                        <th>Waist</th>
-                        <th>Length</th>
+                        <th>Waist (inches)</th>
+                        <th>Length (inches)</th>
                         <th>Height (inches)</th>
                       </tr>
                     </thead>
