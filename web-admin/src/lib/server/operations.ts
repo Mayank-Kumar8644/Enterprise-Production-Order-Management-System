@@ -912,6 +912,7 @@ export function listWorkers(state: AppState) {
     state.items.forEach((item) => {
       item.stageTimeline.forEach((stage) => {
         if (stage.workerId !== worker.id || !stage.completedAt) return;
+        if (['readyForRework', 'inRework', 'rework'].includes(String(stage.stage || ''))) return;
         const day = String(stage.completedAt).slice(0, 10);
         const row = seed[day];
         if (!row) return;
@@ -930,6 +931,7 @@ export function listWorkers(state: AppState) {
         stage.workerId === worker.id
         && stage.completedAt
         && String(stage.completedAt).slice(0, 10) === today
+        && !['readyForRework', 'inRework', 'rework'].includes(String(stage.stage || ''))
       )
     ).length;
     const completedTodayArchived = Math.max(0, Number(archivedWorkerDailyById[String(worker.id)]?.[today]?.completedItems || 0));
@@ -1056,6 +1058,7 @@ export function listTeamUsers(state: AppState) {
           stage.workerId === user.id
           && stage.completedAt
           && String(stage.completedAt).slice(0, 10) === today
+          && !['readyForRework', 'inRework', 'rework'].includes(String(stage.stage || ''))
         )
       ).length;
       const completedTodayArchived = Math.max(0, Number(archivedWorkerDailyById[String(user.id)]?.[today]?.completedItems || 0));
@@ -1096,6 +1099,7 @@ export function listTeamUsers(state: AppState) {
       state.items.forEach((item) => {
         item.stageTimeline.forEach((stage) => {
           if (stage.workerId !== user.id || !stage.completedAt) return;
+          if (['readyForRework', 'inRework', 'rework'].includes(String(stage.stage || ''))) return;
           const day = String(stage.completedAt).slice(0, 10);
           const row = seed[day];
           if (!row) return;
@@ -1115,6 +1119,7 @@ export function listTeamUsers(state: AppState) {
       state.items.forEach((item) => {
         item.stageTimeline.forEach((stage) => {
           if (stage.workerId !== user.id || !stage.completedAt) return;
+          if (['readyForRework', 'inRework', 'rework'].includes(String(stage.stage || ''))) return;
           const day = String(stage.completedAt).slice(0, 10);
           const row = monthlySeed[day];
           if (!row) return;

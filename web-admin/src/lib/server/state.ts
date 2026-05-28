@@ -83,6 +83,15 @@ export let globalWagesRates: Record<string, number> = {
   cut_foam_selection: 15,
   cut_buttons: 3,
   cut_misc: 5,
+  // Default QC rates
+  qc_kurta_set: 120,
+  qc_kurta: 60,
+  qc_pants: 50,
+  qc_top: 50,
+  qc_dress: 80,
+  qc_saree_dress: 120,
+  qc_jackets_full: 120,
+  qc_jackets_half: 80,
 };
 
 const DEFAULT_STITCHING_RATES: Record<string, number> = {
@@ -111,6 +120,17 @@ const DEFAULT_CUTTING_RATES: Record<string, number> = {
   cut_foam_selection: 15,
   cut_buttons: 3,
   cut_misc: 5,
+};
+
+const DEFAULT_QC_RATES: Record<string, number> = {
+  qc_kurta_set: 120,
+  qc_kurta: 60,
+  qc_pants: 50,
+  qc_top: 50,
+  qc_dress: 80,
+  qc_saree_dress: 120,
+  qc_jackets_full: 120,
+  qc_jackets_half: 80,
 };
 
 const getCurrentKolkataMonth = (): string => {
@@ -148,6 +168,11 @@ const isCompletedInCurrentMonth = (role: string, item: any): boolean => {
   } catch {
     return String(completedAt).slice(0, 7) === currentMonth;
   }
+};
+
+const getQcRateCategory = (item: any): string => {
+  const stitchCat = getStitchingRateCategory(item);
+  return stitchCat ? `qc_${stitchCat}` : '';
 };
 
 const getStitchingRateCategory = (item: any): string => {
@@ -379,10 +404,16 @@ export function getWorkerItemEarningRate(role: string, item: any, rates?: Record
     return currentRates[cat] ?? DEFAULT_CUTTING_RATES[cat] ?? DEFAULT_CUTTING_RATES.cut_misc;
   }
 
+  if (role === 'qc') {
+    const currentRates = useCurrentMonth ? (rates || globalWagesRates) : DEFAULT_QC_RATES;
+    const cat = getQcRateCategory(item);
+    if (!cat) return 110;
+    return currentRates[cat] ?? DEFAULT_QC_RATES[cat] ?? 110;
+  }
+
   if (role !== 'tailor') {
     const staticRates: Record<string, number> = {
       handwork: 160,
-      qc: 110,
       packing: 90,
     };
     return staticRates[role] || 0;
@@ -1018,6 +1049,7 @@ const pruneShopifyState = (state: AppState): AppState => {
         const workerId = Number(entry?.workerId || 0);
         const completedAt = String(entry?.completedAt || '').trim();
         if (!workerId || !completedAt) return;
+        if (['readyForRework', 'inRework', 'rework'].includes(String(entry.stage || ''))) return;
 
         const workerKey = String(workerId);
         const day = completedAt.slice(0, 10);
