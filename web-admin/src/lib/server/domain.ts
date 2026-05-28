@@ -83,9 +83,7 @@ export type ReadyInventory = {
   size: string;
   quantity: number;
   source: InventorySource;
-  waist?: number;
-  length?: number;
-  height?: number;
+  customSize?: string;
   warehouseLocation?: string;
   isManualQuantity?: boolean;
   productId?: string;
