@@ -482,6 +482,25 @@ const normalizeInventorySizeToken = (value: unknown) => String(value || '').trim
 const normalizeText = (value: unknown) => String(value || '').trim().toLowerCase();
 const normalizeSize = normalizeInventorySizeToken;
 
+const parseCustomSize = (value: string | undefined) => {
+  const str = String(value || '').trim();
+  if (str.includes('|')) {
+    const parts = str.split('|').map((s) => s.trim());
+    const top = parts.find((p) => p.startsWith('T:'))?.slice(2).trim() || '';
+    const btm = parts.find((p) => p.startsWith('B:'))?.slice(2).trim() || '';
+    if (top || btm) return { top, btm };
+    return { top: parts[0] || '', btm: parts[1] || '' };
+  }
+  return { top: str, btm: '' };
+};
+
+const combineCustomSize = (top: string, btm: string) => {
+  const t = top.trim();
+  const b = btm.trim();
+  if (!b) return t;
+  return `T:${t} | B:${b}`;
+};
+
 const extractCatalogCode = (value: unknown) => {
   const token = String(value || '').trim();
   const matches = token.match(/\b[A-Z]{1,4}\d{1,3}[A-Z]\d{2,5}[A-Z]?\b/gi);
@@ -2320,6 +2339,7 @@ function DashboardPageContent() {
             normalizeText(inv.sku) === normalizeText(item.sku) &&
             normalizeSize(inv.size) === normalizeSize(item.size)
           );
+          const { top: topSize, btm: btmSize } = parseCustomSize(invMatch?.customSize);
 
           // For KS dual-SKU items, generate two QR cards (Kurta + Pants)
           // sharing the same barcode value so the scanner resolves to the same DB row.
@@ -2339,7 +2359,7 @@ function DashboardPageContent() {
                 inventoryTag,
                 productionCodes: [`${baseSku}-KK${dualBody}`],
                 customerName: order.customer,
-                customSize: invMatch?.customSize,
+                customSize: topSize,
               },
               {
                 id: `${item.id}::KP`,
@@ -2354,7 +2374,7 @@ function DashboardPageContent() {
                 inventoryTag,
                 productionCodes: [`${baseSku}-KP${dualBody}`],
                 customerName: order.customer,
-                customSize: invMatch?.customSize,
+                customSize: btmSize,
               },
             ];
           }
@@ -4339,12 +4359,35 @@ function DashboardPageContent() {
                               </div>
                             </td>
                             <td>
-                              <input
-                                value={inventorySizeDraft[row.id] ?? (row.customSize ?? '')}
-                                onChange={(event) => setInventorySizeDraft((prev) => ({ ...prev, [row.id]: event.target.value }))}
-                                style={{ maxWidth: 200 }}
-                                placeholder="Custom Size"
-                              />
+                              {displayCatalogCode(row).includes('KS') ? (
+                                <div className="action-row" style={{ gap: 4 }}>
+                                  <input
+                                    value={parseCustomSize(inventorySizeDraft[row.id] ?? row.customSize).top}
+                                    onChange={(e) => {
+                                      const { btm } = parseCustomSize(inventorySizeDraft[row.id] ?? row.customSize);
+                                      setInventorySizeDraft((prev) => ({ ...prev, [row.id]: combineCustomSize(e.target.value, btm) }));
+                                    }}
+                                    style={{ maxWidth: 100 }}
+                                    placeholder="Top"
+                                  />
+                                  <input
+                                    value={parseCustomSize(inventorySizeDraft[row.id] ?? row.customSize).btm}
+                                    onChange={(e) => {
+                                      const { top } = parseCustomSize(inventorySizeDraft[row.id] ?? row.customSize);
+                                      setInventorySizeDraft((prev) => ({ ...prev, [row.id]: combineCustomSize(top, e.target.value) }));
+                                    }}
+                                    style={{ maxWidth: 100 }}
+                                    placeholder="Bottom"
+                                  />
+                                </div>
+                              ) : (
+                                <input
+                                  value={inventorySizeDraft[row.id] ?? (row.customSize ?? '')}
+                                  onChange={(event) => setInventorySizeDraft((prev) => ({ ...prev, [row.id]: event.target.value }))}
+                                  style={{ maxWidth: 200 }}
+                                  placeholder="Custom Size"
+                                />
+                              )}
                             </td>
                           </tr>
                         ))}
