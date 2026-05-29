@@ -380,51 +380,12 @@ const getCuttingRateCategory = (item: any): string => {
 };
 
 export function getWorkerItemEarningRate(role: string, item: any, rates?: Record<string, number>): number {
-  const useCurrentMonth = isCompletedInCurrentMonth(role, item);
-
-  if (role === 'cutting') {
-    const currentRates = useCurrentMonth ? (rates || globalWagesRates) : DEFAULT_CUTTING_RATES;
-    const cat = getCuttingRateCategory(item);
-
-    if (cat === 'jacket') {
-      const pName = String(item.productName || '').trim().toLowerCase();
-      const isQuilted = pName.includes('quilt') || pName.includes('quilted');
-      const fabricSelection = currentRates.cut_fabric_selection ?? DEFAULT_CUTTING_RATES.cut_fabric_selection;
-      const pCutting = currentRates.cut_p_cutting ?? DEFAULT_CUTTING_RATES.cut_p_cutting;
-      const pPress = currentRates.cut_p_press ?? DEFAULT_CUTTING_RATES.cut_p_press;
-      const buttons = currentRates.cut_buttons ?? DEFAULT_CUTTING_RATES.cut_buttons;
-      let total = fabricSelection + pCutting + pPress + buttons;
-      if (isQuilted) {
-        const foamCutting = currentRates.cut_foam_cutting ?? DEFAULT_CUTTING_RATES.cut_foam_cutting;
-        const foamSelection = currentRates.cut_foam_selection ?? DEFAULT_CUTTING_RATES.cut_foam_selection;
-        total += foamCutting + foamSelection;
-      }
-      return total;
-    }
-
-    return currentRates[cat] ?? DEFAULT_CUTTING_RATES[cat] ?? DEFAULT_CUTTING_RATES.cut_misc;
-  }
-
-  if (role === 'qc') {
-    const currentRates = useCurrentMonth ? (rates || globalWagesRates) : DEFAULT_QC_RATES;
-    const cat = getQcRateCategory(item);
-    if (!cat) return 110;
-    return currentRates[cat] ?? DEFAULT_QC_RATES[cat] ?? 110;
-  }
-
-  if (role !== 'tailor') {
-    const staticRates: Record<string, number> = {
-      handwork: 0,
-      packing: 90,
-    };
-    return staticRates[role] || 0;
-  }
-
-  const currentRates = useCurrentMonth ? (rates || globalWagesRates) : DEFAULT_STITCHING_RATES;
-  const cat = getStitchingRateCategory(item);
-  if (!cat) return 180;
-
-  return currentRates[cat] ?? DEFAULT_STITCHING_RATES[cat] ?? 180;
+  if (role === 'handwork') return -1; // wages not tracked for handwork
+  const roleKey = role === 'tailor' ? 'stitching' : role;
+  const currentRates = rates || globalWagesRates;
+  const productType = String(item.productType || '').trim() || '__misc__';
+  const categoryKey = `${roleKey}__${productType}`;
+  return currentRates[categoryKey] ?? currentRates[`${roleKey}____misc__`] ?? 0;
 }
 
 

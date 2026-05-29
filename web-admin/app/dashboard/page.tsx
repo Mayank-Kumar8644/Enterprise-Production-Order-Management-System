@@ -4840,6 +4840,8 @@ function DashboardPageContent() {
                               });
                               if (response.ok) {
                                 setShowWagesRatesConfig(false);
+                                void loadDashboard(stateId, false, false);
+                                void loadTeamUsers(stateId);
                               } else {
                                 const err = await response.json();
                                 alert(`Failed to save rates: ${err.message || 'Unknown error'}`);
