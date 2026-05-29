@@ -414,7 +414,14 @@ export const ItemDetailScreen = () => {
         await fetchData();
         Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
       } catch (err: any) {
-        Alert.alert('Action blocked', err.response?.data?.message || 'Could not update item.');
+        const serverMsg = err.response?.data?.message;
+        const isNetworkErr = !err.response;
+        Alert.alert(
+          isNetworkErr ? 'Network issue' : 'Action blocked',
+          isNetworkErr
+            ? 'Could not connect to the server. Please check your internet connection and try again.'
+            : (serverMsg || 'Could not update item. Please try again.')
+        );
       } finally {
         setActionLoading(false);
       }
@@ -462,7 +469,14 @@ export const ItemDetailScreen = () => {
         setShowQcModal(false);
         Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'QC completed.' : 'Sent to rework queue.');
       } catch (err: any) {
-        Alert.alert('QC blocked', err.response?.data?.message || 'Could not complete QC.');
+        const serverMsg = err.response?.data?.message;
+        const isNetworkErr = !err.response;
+        Alert.alert(
+          isNetworkErr ? 'Network issue' : 'QC blocked',
+          isNetworkErr
+            ? 'Could not connect to the server. Please check your internet connection and try again.'
+            : (serverMsg || 'Could not complete QC. Please try again.')
+        );
       } finally {
         setActionLoading(false);
       }

@@ -238,9 +238,13 @@ export const ScannerScreen = () => {
           });
         }
       } catch (err) {
+        const serverMsg = (err as any).response?.data?.message;
+        const isNetworkErr = !(err as any).response;
         alertAndResume(
-          'Error starting work',
-          (err as any).response?.data?.message || 'Could not start work on this item.'
+          isNetworkErr ? 'Network issue' : 'Could not start work',
+          isNetworkErr
+            ? 'Could not connect to the server. Please check your internet connection and try again.'
+            : (serverMsg || 'An error occurred. Please try again or contact your manager.')
         );
         return true;
       }

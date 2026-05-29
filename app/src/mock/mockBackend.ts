@@ -1061,49 +1061,34 @@ const isSameDay = (timestamp: string | undefined, day = todayStamp()) => {
   }
 };
 
-export let mockWagesRates: Record<string, number> = {
-  kurta_set: 200,
-  kurta: 100,
-  pants: 100,
-  top: 100,
-  dress: 140,
-  saree_dress: 200,
-  jackets_full: 240,
-  jackets_half: 140,
-  // Default cutting rates
-  cut_kurta_set: 60,
-  cut_kurta: 40,
-  cut_pants: 40,
-  cut_top: 40,
-  cut_sample: 80,
-  cut_dress: 50,
-  cut_saree: 50,
-  cut_p_cutting: 10,
-  cut_p_press: 8,
-  cut_fabric_selection: 15,
-  cut_foam_cutting: 7.5,
-  cut_foam_selection: 15,
-  cut_buttons: 3,
-  cut_misc: 5,
-  // Default QC rates
-  qc_kurta_set: 120,
-  qc_kurta: 60,
-  qc_pants: 50,
-  qc_top: 50,
-  qc_dress: 80,
-  qc_saree_dress: 120,
-  qc_jackets_full: 120,
-  qc_jackets_half: 80,
+// Per-role rates map: { stitching: { 'KURTAS': 120, ... }, cutting: {...}, qc: {...} }
+// Populated from Supabase on startup/refresh. Keys are exact productType strings from items.
+export const mockWagesRates: Record<string, Record<string, number>> = {
+  stitching: {},
+  cutting: {},
+  qc: {},
 };
 
 export const syncMockWagesRates = async () => {
   const client = supabaseWriteClient || supabaseClient;
   if (!client) return;
   try {
-    const { data } = await client.from('indubindu_wages_rates').select('item_category, rate');
+    const { data } = await client
+      .from('indubindu_wages_rates')
+      .select('item_category, rate');
     if (data && data.length > 0) {
+      // Reset before repopulating
+      mockWagesRates.stitching = {};
+      mockWagesRates.cutting = {};
+      mockWagesRates.qc = {};
       data.forEach((row: any) => {
-        mockWagesRates[row.item_category] = Number(row.rate);
+        const key = String(row.item_category || '');
+        const sep = key.indexOf('__');
+        if (sep < 0) return;
+        const role = key.slice(0, sep);           // 'stitching' | 'cutting' | 'qc'
+        const productType = key.slice(sep + 2);   // e.g. 'KURTAS', '__misc__'
+        if (!mockWagesRates[role]) return;
+        mockWagesRates[role][productType] = Number(row.rate ?? 0);
       });
     }
   } catch (err) {
@@ -1111,336 +1096,22 @@ export const syncMockWagesRates = async () => {
   }
 };
 
-const DEFAULT_STITCHING_RATES: Record<string, number> = {
-  kurta_set: 200,
-  kurta: 100,
-  pants: 100,
-  top: 100,
-  dress: 140,
-  saree_dress: 200,
-  jackets_full: 240,
-  jackets_half: 140,
-};
-
-const DEFAULT_CUTTING_RATES: Record<string, number> = {
-  cut_kurta_set: 60,
-  cut_kurta: 40,
-  cut_pants: 40,
-  cut_top: 40,
-  cut_sample: 80,
-  cut_dress: 50,
-  cut_saree: 50,
-  cut_p_cutting: 10,
-  cut_p_press: 8,
-  cut_fabric_selection: 15,
-  cut_foam_cutting: 7.5,
-  cut_foam_selection: 15,
-  cut_buttons: 3,
-  cut_misc: 5,
-};
-
-const DEFAULT_QC_RATES: Record<string, number> = {
-  qc_kurta_set: 120,
-  qc_kurta: 60,
-  qc_pants: 50,
-  qc_top: 50,
-  qc_dress: 80,
-  qc_saree_dress: 120,
-  qc_jackets_full: 120,
-  qc_jackets_half: 80,
-};
-
-const getCurrentKolkataMonth = (): string => {
-  const now = new Date();
-  const kolkata = new Date(now.getTime() + 19800000); // UTC+5:30
-  return kolkata.toISOString().slice(0, 7); // YYYY-MM
-};
-
-const getItemCompletedAtForRole = (role: string, item: any): string => {
-  if (!item.stageTimeline || !Array.isArray(item.stageTimeline)) return '';
-  let targetStage = '';
-  if (role === 'cutting') targetStage = 'inCutting';
-  else if (role === 'tailor') targetStage = 'inStitching';
-  else if (role === 'handwork') targetStage = 'inHandwork';
-  else if (role === 'packing') targetStage = 'inPackaging';
-  
-  if (!targetStage) return '';
-  const event = [...item.stageTimeline].reverse().find(
-    (e: any) => String(e.stage || '').trim() === targetStage && e.completedAt
-  );
-  return event ? String(event.completedAt) : '';
-};
-
-const isCompletedInCurrentMonth = (role: string, item: any): boolean => {
-  const currentMonth = getCurrentKolkataMonth();
-  const completedAt = getItemCompletedAtForRole(role, item) || item.updated_at || item.created_at || '';
-  if (!completedAt) return true;
-  try {
-    const time = new Date(completedAt);
-    if (isNaN(time.getTime())) {
-      return String(completedAt).slice(0, 7) === currentMonth;
-    }
-    const kolkataTime = new Date(time.getTime() + 19800000);
-    return kolkataTime.toISOString().slice(0, 7) === currentMonth;
-  } catch {
-    return String(completedAt).slice(0, 7) === currentMonth;
-  }
-};
-
-const getQcRateCategory = (item: any): string => {
-  const stitchCat = getStitchingRateCategory(item);
-  return stitchCat ? `qc_${stitchCat}` : '';
-};
-
-const getStitchingRateCategory = (item: any): string => {
-  const sku = String(item.sku || '').trim().toUpperCase();
-  const pType = String(item.productType || '').trim().toUpperCase();
-  const pName = String(item.productName || '').trim().toLowerCase();
-
-  if (
-    sku.startsWith('KS') ||
-    pType === 'KURTASET' ||
-    pName.includes('set of') ||
-    pName.includes('kurta set') ||
-    pName.includes('kurta pants') ||
-    pName.includes('kurta & pants') ||
-    pName.includes('kurta & palazzo') ||
-    pName.includes('kurta palazzo') ||
-    pName.includes('kurta & salwar') ||
-    pName.includes('kurta salwar') ||
-    pName.includes('kurta plazo') ||
-    pName.includes('kurta & plazo')
-  ) {
-    return 'kurta_set';
-  }
-
-  if (
-    sku.startsWith('SD') ||
-    pType === 'SAREES' ||
-    pName.includes('saree dress') ||
-    pName.includes('saree') ||
-    pName.includes('sari')
-  ) {
-    return 'saree_dress';
-  }
-
-  if (
-    sku.startsWith('JK') ||
-    sku.startsWith('KJ') ||
-    pType === 'JACKETS' ||
-    pType === 'BLAZERS' ||
-    pName.includes('jacket') ||
-    pName.includes('blazer') ||
-    pName.includes('nehru') ||
-    pName.includes('bandhgala') ||
-    pName.includes('sherwani')
-  ) {
-    const isHalf = pName.includes('half') || pName.includes('nehru') || pName.includes('sleeveless') || pName.includes(' sleeveless') || pName.includes('half sleeves') || pName.includes('half sleeve');
-    return isHalf ? 'jackets_half' : 'jackets_full';
-  }
-
-  if (
-    sku.startsWith('KK') ||
-    pType === 'KURTAS' ||
-    pType === 'KAFTANS' ||
-    pName.includes('kurta') ||
-    pName.includes('kaftan')
-  ) {
-    return 'kurta';
-  }
-
-  if (
-    sku.startsWith('KP') ||
-    pType === 'PALAZZOS' ||
-    pType === 'PANTS' ||
-    pType === 'TROUSERS' ||
-    pType === 'PAJAMAS' ||
-    pName.includes('pants') ||
-    pName.includes('pant') ||
-    pName.includes('trouser') ||
-    pName.includes('pajama') ||
-    pName.includes('palazzo') ||
-    pName.includes('salwar') ||
-    pName.includes('plazo')
-  ) {
-    return 'pants';
-  }
-
-  if (
-    sku.startsWith('TP') ||
-    pType === 'TOPS' ||
-    pType === 'SHIRTS' ||
-    pType === 'BLOUSES' ||
-    pName.includes('top') ||
-    pName.includes('shirt') ||
-    pName.includes('blouse')
-  ) {
-    return 'top';
-  }
-
-  if (
-    sku.startsWith('DS') ||
-    sku.startsWith('DR') ||
-    pType === 'DRESSES' ||
-    pType === 'ANARKALIS' ||
-    pName.includes('dress') ||
-    pName.includes('anarkali')
-  ) {
-    return 'dress';
-  }
-
-  return '';
-};
-
-const getCuttingRateCategory = (item: any): string => {
-  const sku = String(item.sku || '').trim().toUpperCase();
-  const pType = String(item.productType || '').trim().toUpperCase();
-  const pName = String(item.productName || '').trim().toLowerCase();
-
-  if (
-    sku.startsWith('JK') ||
-    sku.startsWith('KJ') ||
-    pType === 'JACKETS' ||
-    pType === 'BLAZERS' ||
-    pName.includes('jacket') ||
-    pName.includes('blazer') ||
-    pName.includes('nehru') ||
-    pName.includes('bandhgala') ||
-    pName.includes('sherwani')
-  ) {
-    return 'jacket';
-  }
-
-  if (pName.includes('sample')) {
-    return 'cut_sample';
-  }
-
-  if (
-    sku.startsWith('KS') ||
-    pType === 'KURTASET' ||
-    pName.includes('set of') ||
-    pName.includes('kurta set') ||
-    pName.includes('kurta pants') ||
-    pName.includes('kurta & pants') ||
-    pName.includes('kurta & palazzo') ||
-    pName.includes('kurta palazzo') ||
-    pName.includes('kurta & salwar') ||
-    pName.includes('kurta salwar') ||
-    pName.includes('kurta plazo') ||
-    pName.includes('kurta & plazo')
-  ) {
-    return 'cut_kurta_set';
-  }
-
-  if (
-    sku.startsWith('KK') ||
-    pType === 'KURTAS' ||
-    pType === 'KAFTANS' ||
-    pName.includes('kurta') ||
-    pName.includes('kaftan')
-  ) {
-    return 'cut_kurta';
-  }
-
-  if (
-    sku.startsWith('KP') ||
-    pType === 'PALAZZOS' ||
-    pType === 'PANTS' ||
-    pType === 'TROUSERS' ||
-    pType === 'PAJAMAS' ||
-    pName.includes('pants') ||
-    pName.includes('pant') ||
-    pName.includes('trouser') ||
-    pName.includes('pajama') ||
-    pName.includes('palazzo') ||
-    pName.includes('salwar') ||
-    pName.includes('plazo')
-  ) {
-    return 'cut_pants';
-  }
-
-  if (
-    sku.startsWith('TP') ||
-    pType === 'TOPS' ||
-    pType === 'SHIRTS' ||
-    pType === 'BLOUSES' ||
-    pName.includes('top') ||
-    pName.includes('shirt') ||
-    pName.includes('blouse')
-  ) {
-    return 'cut_top';
-  }
-
-  if (
-    sku.startsWith('SD') ||
-    pType === 'SAREES' ||
-    pName.includes('saree dress') ||
-    pName.includes('saree') ||
-    pName.includes('sari')
-  ) {
-    return 'cut_saree';
-  }
-
-  if (
-    sku.startsWith('DS') ||
-    sku.startsWith('DR') ||
-    pType === 'DRESSES' ||
-    pType === 'ANARKALIS' ||
-    pName.includes('dress') ||
-    pName.includes('anarkali')
-  ) {
-    return 'cut_dress';
-  }
-
-  return 'cut_misc';
-};
-
+/**
+ * Returns the wage for one completed item for the given worker role.
+ * Uses the item's productType directly — no SKU or name matching.
+ *   - 'handwork' always returns -1 (caller should hide wages for this role)
+ *   - Blank/missing productType maps to the '__misc__' bucket
+ *   - Returns 0 if the product type is not configured yet
+ */
 export const getWorkerItemEarningRate = (role: User['role'], item: ManufacturingItem): number => {
-  const useCurrentMonth = isCompletedInCurrentMonth(role, item);
+  if (role === 'handwork') return -1; // wages not tracked for hand workers
+  const roleKey = role === 'tailor' ? 'stitching' : role; // tailor → stitching bucket
+  const roleRates = mockWagesRates[roleKey];
+  if (!roleRates) return 0;
+  const productType = String(item.productType || '').trim() || '__misc__';
+  return roleRates[productType] ?? roleRates['__misc__'] ?? 0;
+};
 
-  if (role === 'cutting') {
-    const currentRates = useCurrentMonth ? mockWagesRates : DEFAULT_CUTTING_RATES;
-    const cat = getCuttingRateCategory(item);
-
-    if (cat === 'jacket') {
-      const pName = String(item.productName || '').trim().toLowerCase();
-      const isQuilted = pName.includes('quilt') || pName.includes('quilted');
-      const fabricSelection = currentRates.cut_fabric_selection ?? DEFAULT_CUTTING_RATES.cut_fabric_selection;
-      const pCutting = currentRates.cut_p_cutting ?? DEFAULT_CUTTING_RATES.cut_p_cutting;
-      const pPress = currentRates.cut_p_press ?? DEFAULT_CUTTING_RATES.cut_p_press;
-      const buttons = currentRates.cut_buttons ?? DEFAULT_CUTTING_RATES.cut_buttons;
-      let total = fabricSelection + pCutting + pPress + buttons;
-      if (isQuilted) {
-        const foamCutting = currentRates.cut_foam_cutting ?? DEFAULT_CUTTING_RATES.cut_foam_cutting;
-        const foamSelection = currentRates.cut_foam_selection ?? DEFAULT_CUTTING_RATES.cut_foam_selection;
-        total += foamCutting + foamSelection;
-      }
-      return total;
-    }
-
-    return currentRates[cat] ?? DEFAULT_CUTTING_RATES[cat] ?? DEFAULT_CUTTING_RATES.cut_misc;
-  }
-
-  if (role === 'qc') {
-    const currentRates = useCurrentMonth ? mockWagesRates : DEFAULT_QC_RATES;
-    const cat = getQcRateCategory(item);
-    if (!cat) return 110;
-    return currentRates[cat] ?? DEFAULT_QC_RATES[cat] ?? 110;
-  }
-
-  if (role !== 'tailor') {
-    const staticRates: Record<string, number> = {
-      handwork: 0,
-    };
-    return staticRates[role] || 0;
-  }
-
-  const currentRates = useCurrentMonth ? mockWagesRates : DEFAULT_STITCHING_RATES;
-  const cat = getStitchingRateCategory(item);
-  if (!cat) return 180;
-
-  return currentRates[cat] ?? DEFAULT_STITCHING_RATES[cat] ?? 180;
-};;
 
 const isTerminalStage = (stage?: string) => TERMINAL_STAGES.has(String(stage || ''));
 

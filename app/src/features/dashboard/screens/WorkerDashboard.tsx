@@ -218,12 +218,13 @@ export const WorkerDashboard = () => {
     return completionEntry?.completedAt ? getKolkataLocalDateString(completionEntry.completedAt) : '';
   };
 
-  // Delegate to the authoritative rate engine in mockBackend which uses:
-  // - SKU prefix matching (KS > KK > KP > TP > DS/DR > SD > JK/KJ)
-  // - Supabase-synced live rates for the current month
-  // - Kolkata-timezone month lock (previous months use frozen default rates)
-  // - Component-sum for jackets (Fabric Selection + Palla Cutting + Palla Press + Buttons, +Foam if quilted)
-  const getMobileItemEarning = (item: ManufacturingItem) => getWorkerItemEarningRate(user?.role as any, item);
+  // Direct productType lookup via mockBackend — returns -1 for handwork (wages hidden)
+  const isHandwork = user?.role === 'handwork';
+  const getMobileItemEarning = (item: ManufacturingItem) => {
+    const rate = getWorkerItemEarningRate(user?.role as any, item);
+    return rate < 0 ? 0 : rate; // -1 sentinel for handwork → 0 for sum purposes
+  };
+  const showWages = !isHandwork; // hide wages UI for handwork role
 
   const completedTodayItems = useMemo(() => {
     const todayStr = todayStamp();
@@ -319,12 +320,14 @@ export const WorkerDashboard = () => {
               </View>
             </View>
             <Text style={s.customer}>{item.customer}  ·  {completionDateStr} {completionTimeStr}</Text>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-              <View style={[s.assignedTag, { backgroundColor: '#e6f4ea' }]}>
-                <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
+            {showWages ? (
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+                <View style={[s.assignedTag, { backgroundColor: '#e6f4ea' }]}>
+                  <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
+                </View>
+                <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
               </View>
-              <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
-            </View>
+            ) : null}
           </View>
         </View>
       </View>
@@ -441,27 +444,35 @@ export const WorkerDashboard = () => {
           onPress={() => setActiveTab('insights')}
           activeOpacity={0.85}
         >
-          <Text style={[s.viewSwitchText, activeTab === 'insights' && s.viewSwitchTextActive]}>Earnings & Productivity</Text>
+          <Text style={[s.viewSwitchText, activeTab === 'insights' && s.viewSwitchTextActive]}>
+            {showWages ? 'Earnings & Productivity' : 'My Orders'}
+          </Text>
         </TouchableOpacity>
       </View>
 
       {activeTab === 'insights' ? (
         <View style={{ flex: 1 }}>
-          {/* Earnings summary HSL gradient cards */}
-          <View style={s.insightsSummaryRow}>
-            <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
-              <Text style={s.insightsSummaryCardLabel}>TODAY'S EARNINGS</Text>
-              <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
+          {/* Earnings summary cards — hidden for handwork */}
+          {showWages ? (
+            <View style={s.insightsSummaryRow}>
+              <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
+                <Text style={s.insightsSummaryCardLabel}>TODAY'S EARNINGS</Text>
+                <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
+              </View>
+              <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
+                <Text style={s.insightsSummaryCardLabel}>THIS WEEK</Text>
+                <Text style={s.insightsSummaryCardValue}>₹{weekEarnings}</Text>
+              </View>
+              <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
+                <Text style={s.insightsSummaryCardLabel}>THIS MONTH</Text>
+                <Text style={s.insightsSummaryCardValue}>₹{monthEarnings}</Text>
+              </View>
             </View>
-            <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
-              <Text style={s.insightsSummaryCardLabel}>THIS WEEK</Text>
-              <Text style={s.insightsSummaryCardValue}>₹{weekEarnings}</Text>
+          ) : (
+            <View style={[s.insightsSummaryRow, { justifyContent: 'center', paddingVertical: 12 }]}>
+              <Text style={{ color: '#6b7280', fontSize: 13, textAlign: 'center' }}>Wages are managed separately for hand workers.</Text>
             </View>
-            <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
-              <Text style={s.insightsSummaryCardLabel}>THIS MONTH</Text>
-              <Text style={s.insightsSummaryCardValue}>₹{monthEarnings}</Text>
-            </View>
-          </View>
+          )}
 
           {/* Period Selection Buttons */}
           <View style={s.periodSelectionRow}>
