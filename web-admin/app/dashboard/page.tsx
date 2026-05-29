@@ -826,39 +826,11 @@ function DashboardPageContent() {
   const [wagesPageDraft, setWagesPageDraft] = useState('1');
   const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
   const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting' | 'qc'>('stitching');
-  const [wagesRates, setWagesRates] = useState<Record<string, number>>({
-    kurta_set: 200,
-    kurta: 100,
-    pants: 100,
-    top: 100,
-    dress: 140,
-    saree_dress: 200,
-    jackets_full: 240,
-    jackets_half: 140,
-    // Default cutting rates
-    cut_kurta_set: 60,
-    cut_kurta: 40,
-    cut_pants: 40,
-    cut_top: 40,
-    cut_sample: 80,
-    cut_dress: 50,
-    cut_saree: 50,
-    cut_p_cutting: 10,
-    cut_p_press: 8,
-    cut_fabric_selection: 15,
-    cut_foam_cutting: 7.5,
-    cut_foam_selection: 15,
-    cut_buttons: 3,
-    cut_misc: 5,
-    // Default QC rates
-    qc_kurta_set: 120,
-    qc_kurta: 60,
-    qc_pants: 50,
-    qc_top: 50,
-    qc_dress: 80,
-    qc_saree_dress: 120,
-    qc_jackets_full: 120,
-    qc_jackets_half: 80,
+  const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
+  const [wagesRates, setWagesRates] = useState<{ stitching: Record<string, number>; cutting: Record<string, number>; qc: Record<string, number> }>({
+    stitching: {},
+    cutting: {},
+    qc: {},
   });
   const [savingWagesRates, setSavingWagesRates] = useState(false);
   const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
@@ -1259,12 +1231,16 @@ function DashboardPageContent() {
         const response = await fetch('/api/wages');
         if (response.ok) {
           const data = await response.json();
-          if (data && Array.isArray(data.data)) {
-            const mapped: Record<string, number> = {};
-            data.data.forEach((row: any) => {
-              mapped[row.item_category] = Number(row.rate);
-            });
-            setWagesRates((prev) => ({ ...prev, ...mapped }));
+          if (data?.data) {
+            const { productTypes, rates } = data.data;
+            if (Array.isArray(productTypes)) setWagesProductTypes(productTypes);
+            if (rates && typeof rates === 'object') {
+              setWagesRates({
+                stitching: rates.stitching || {},
+                cutting: rates.cutting || {},
+                qc: rates.qc || {},
+              });
+            }
           }
         }
       } catch (err) {
@@ -4784,7 +4760,7 @@ function DashboardPageContent() {
                     <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
                       <div>
                         <strong style={{ fontSize: '15px', color: 'var(--fg-deep)', fontWeight: 800 }}>Configure Piece Rates</strong>
-                        <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--fg-soft)' }}>Set per-piece wages for tailors and cutters. Changes apply to the current month only.</p>
+                        <p style={{ margin: '2px 0 0', fontSize: '12px', color: 'var(--fg-soft)' }}>Set the per-piece rate for each product type. Same product types apply to all worker roles. Handwork wages are not tracked.</p>
                       </div>
                     </div>
 
@@ -4813,101 +4789,39 @@ function DashboardPageContent() {
                       </button>
                     </div>
 
-                    {/* Rate grid */}
+                    {/* Rate grid — one box per product type, same list for all roles */}
                     <div style={{ padding: '18px 20px' }}>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px', marginBottom: '18px' }}>
-                        {wagesConfigTab === 'stitching' ? (
-                          [
-                            { key: 'kurta_set', label: 'Kurta Set', desc: 'Kurta + Pants / Palazzo / Salwar' },
-                            { key: 'kurta', label: 'Kurta / Kaftan', desc: 'Single kurta or kaftan' },
-                            { key: 'pants', label: 'Pants / Pajama', desc: 'Pants, Trouser, Palazzo, Salwar' },
-                            { key: 'top', label: 'Top / Shirt / Blouse', desc: 'Top, Shirt or Blouse' },
-                            { key: 'dress', label: 'Dress / Anarkali', desc: 'Dress or Anarkali' },
-                            { key: 'saree_dress', label: 'Saree Dress', desc: 'Saree Dress stitching' },
-                            { key: 'jackets_full', label: 'Jacket Full Sleeves', desc: 'Full Sleeve / Blazer / Sherwani' },
-                            { key: 'jackets_half', label: 'Jacket Half / Nehru', desc: 'Half Sleeve / Nehru / Sleeveless' },
-                          ].map((cat) => (
-                            <div key={cat.key} className="note-card">
-                              <span className="note-card-title">{cat.label}</span>
-                              <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--line)', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
-                                <span style={{ padding: '8px 11px', color: 'var(--fg-soft)', background: 'var(--card)', borderRight: '1px solid var(--line)', fontWeight: 800, fontSize: '14px', flexShrink: 0 }}>₹</span>
-                                <input
-                                  type="number"
-                                  style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: 'var(--text)', fontWeight: 700, background: 'transparent' }}
-                                  value={wagesRates[cat.key] ?? 0}
-                                  onChange={(e) => {
-                                    const val = Math.max(0, Number(e.target.value) || 0);
-                                    setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
-                                  }}
-                                />
+                      {wagesProductTypes.length === 0 ? (
+                        <p style={{ color: 'var(--fg-soft)', fontSize: '13px' }}>Loading product types…</p>
+                      ) : (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px', marginBottom: '18px' }}>
+                          {wagesProductTypes.map((pt) => {
+                            const label = pt === '__misc__' ? 'Miscellaneous' : pt;
+                            const currentRoleRates = wagesRates[wagesConfigTab] || {};
+                            return (
+                              <div key={pt} className="note-card">
+                                <span className="note-card-title">{label}</span>
+                                <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--line)', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
+                                  <span style={{ padding: '8px 11px', color: 'var(--fg-soft)', background: 'var(--card)', borderRight: '1px solid var(--line)', fontWeight: 800, fontSize: '14px', flexShrink: 0 }}>₹</span>
+                                  <input
+                                    type="number"
+                                    style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: 'var(--text)', fontWeight: 700, background: 'transparent' }}
+                                    value={currentRoleRates[pt] ?? 0}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value) || 0);
+                                      setWagesRates((prev) => ({
+                                        ...prev,
+                                        [wagesConfigTab]: { ...prev[wagesConfigTab], [pt]: val },
+                                      }));
+                                    }}
+                                  />
+                                </div>
+                                <span style={{ fontSize: '11px', color: 'var(--fg-soft)' }}>Rate per piece ({wagesConfigTab})</span>
                               </div>
-                              <span style={{ fontSize: '11px', color: 'var(--fg-soft)' }}>{cat.desc}</span>
-                            </div>
-                          ))
-                        ) : wagesConfigTab === 'cutting' ? (
-                          [
-                            { key: 'cut_kurta_set', label: 'Kurta Set', desc: 'Kurta & Pants cutting', group: 'Garment Rates' },
-                            { key: 'cut_kurta', label: 'Kurta Only', desc: 'Kurta Only cutting', group: 'Garment Rates' },
-                            { key: 'cut_pants', label: 'Pants Only', desc: 'Pants Only cutting', group: 'Garment Rates' },
-                            { key: 'cut_top', label: 'Top Only', desc: 'Top Only cutting', group: 'Garment Rates' },
-                            { key: 'cut_sample', label: 'Sample', desc: 'Sample piece cutting', group: 'Garment Rates' },
-                            { key: 'cut_dress', label: 'Dress', desc: 'Dress cutting', group: 'Garment Rates' },
-                            { key: 'cut_saree', label: 'Saree Dress', desc: 'Saree Dress cutting', group: 'Garment Rates' },
-                            { key: 'cut_fabric_selection', label: 'Fabric Selection', desc: 'Jacket — base task', group: 'Jacket Components' },
-                            { key: 'cut_p_cutting', label: 'Palla Cutting', desc: 'Jacket — component', group: 'Jacket Components' },
-                            { key: 'cut_p_press', label: 'Palla Press', desc: 'Jacket — component', group: 'Jacket Components' },
-                            { key: 'cut_buttons', label: 'Button Marking', desc: 'Jacket — component', group: 'Jacket Components' },
-                            { key: 'cut_foam_cutting', label: 'Foam Cutting', desc: 'Quilted jacket only', group: 'Jacket Components' },
-                            { key: 'cut_foam_selection', label: 'Foam Selection', desc: 'Quilted jacket only', group: 'Jacket Components' },
-                            { key: 'cut_misc', label: 'Miscellaneous', desc: 'Fallback rate', group: 'Other' },
-                          ].map((cat) => (
-                            <div key={cat.key} className="note-card">
-                              <span className="note-card-title">{cat.label}</span>
-                              <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--line)', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
-                                <span style={{ padding: '8px 11px', color: 'var(--fg-soft)', background: 'var(--card)', borderRight: '1px solid var(--line)', fontWeight: 800, fontSize: '14px', flexShrink: 0 }}>₹</span>
-                                <input
-                                  type="number"
-                                  style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: 'var(--text)', fontWeight: 700, background: 'transparent' }}
-                                  value={wagesRates[cat.key] ?? 0}
-                                  onChange={(e) => {
-                                    const val = Math.max(0, Number(e.target.value) || 0);
-                                    setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
-                                  }}
-                                />
-                              </div>
-                              <span style={{ fontSize: '11px', color: 'var(--fg-soft)' }}>{cat.desc}</span>
-                            </div>
-                          ))
-                        ) : (
-                          [
-                            { key: 'qc_kurta_set', label: 'QC Kurta Set', desc: 'Kurta Set Quality Check' },
-                            { key: 'qc_kurta', label: 'QC Kurta / Kaftan', desc: 'Single Kurta or Kaftan QC' },
-                            { key: 'qc_pants', label: 'QC Pants / Pajama', desc: 'Pants, Trouser, Palazzo, Salwar QC' },
-                            { key: 'qc_top', label: 'QC Top / Shirt / Blouse', desc: 'Top, Shirt or Blouse QC' },
-                            { key: 'qc_dress', label: 'QC Dress / Anarkali', desc: 'Dress or Anarkali QC' },
-                            { key: 'qc_saree_dress', label: 'QC Saree Dress', desc: 'Saree Dress QC' },
-                            { key: 'qc_jackets_full', label: 'QC Jacket Full Sleeves', desc: 'Full Sleeve / Blazer / Sherwani QC' },
-                            { key: 'qc_jackets_half', label: 'QC Jacket Half / Nehru', desc: 'Half Sleeve / Nehru / Sleeveless QC' },
-                          ].map((cat) => (
-                            <div key={cat.key} className="note-card">
-                              <span className="note-card-title">{cat.label}</span>
-                              <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--line)', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
-                                <span style={{ padding: '8px 11px', color: 'var(--fg-soft)', background: 'var(--card)', borderRight: '1px solid var(--line)', fontWeight: 800, fontSize: '14px', flexShrink: 0 }}>₹</span>
-                                <input
-                                  type="number"
-                                  style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: 'var(--text)', fontWeight: 700, background: 'transparent' }}
-                                  value={wagesRates[cat.key] ?? 0}
-                                  onChange={(e) => {
-                                    const val = Math.max(0, Number(e.target.value) || 0);
-                                    setWagesRates((prev) => ({ ...prev, [cat.key]: val }));
-                                  }}
-                                />
-                              </div>
-                              <span style={{ fontSize: '11px', color: 'var(--fg-soft)' }}>{cat.desc}</span>
-                            </div>
-                          ))
-                        )}
-                      </div>
+                            );
+                          })}
+                        </div>
+                      )}
 
                       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid var(--line)', paddingTop: '16px' }}>
                         <button type="button" className="ghost-btn" style={{ fontSize: '14px' }} onClick={() => setShowWagesRatesConfig(false)}>Cancel</button>
@@ -4919,20 +4833,13 @@ function DashboardPageContent() {
                           onClick={async () => {
                             setSavingWagesRates(true);
                             try {
-                              const payload = {
-                                rates: Object.entries(wagesRates).map(([item_category, rate]) => ({
-                                  item_category,
-                                  rate,
-                                })),
-                              };
                               const response = await fetch('/api/wages', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify(payload),
+                                body: JSON.stringify({ rates: wagesRates }),
                               });
                               if (response.ok) {
                                 setShowWagesRatesConfig(false);
-                                window.location.reload();
                               } else {
                                 const err = await response.json();
                                 alert(`Failed to save rates: ${err.message || 'Unknown error'}`);
@@ -4967,7 +4874,8 @@ function DashboardPageContent() {
                       </tr>
                     </thead>
                     <tbody>
-                      {pagedWagesRows.length ? pagedWagesRows.map((worker) => (
+                      {pagedWagesRows.filter((worker) => worker.role !== 'handwork').length
+                        ? pagedWagesRows.filter((worker) => worker.role !== 'handwork').map((worker) => (
                         <tr key={worker.id}>
                           <td>
                             <Link className="link-btn" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`}>
