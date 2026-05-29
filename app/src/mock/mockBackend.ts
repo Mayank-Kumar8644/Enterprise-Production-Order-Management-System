@@ -42,7 +42,7 @@ const SHOPIFY_SYNC_MAX_LOOKBACK_DAYS = 730;
 const SHOPIFY_SYNC_MAX_ORDERS_FIRST = 1200;
 const ACTIVE_STAGES = new Set([
   'readyForCutting', 'inCutting', 'readyForStitching', 'inStitching',
-  'readyForRework', 'inRework', 'readyForHandwork', 'inHandwork', 'readyForQc', 'rework',
+  'readyForRework', 'inRework', 'readyForHandwork', 'inHandwork', 'readyForQc', 'inQualityCheck', 'rework',
   'readyForShipping',
 ]);
 
@@ -57,7 +57,8 @@ const ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
   inStitching:      new Set(['readyForHandwork', 'readyForQc']),
   readyForHandwork: new Set(['inHandwork']),
   inHandwork:       new Set(['readyForQc']),
-  readyForQc:       new Set(['readyForShipping', 'readyForRework', 'inRework']),   // QC decides
+  readyForQc:       new Set(['inQualityCheck']),   // QC worker scans to start QC
+  inQualityCheck:   new Set(['readyForShipping', 'readyForRework', 'inRework']),   // QC decides
   readyForRework:   new Set(['inRework']),
   inRework:         new Set(['readyForQc']),                            // back to QC
   rework:           new Set(['inRework']),
@@ -77,6 +78,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'readyForRework',
   'rework',
   'inPackaging',
+  'inQualityCheck',
 ]);
 
 const MANUFACTURING_QUEUE_STAGES = new Set([
@@ -90,6 +92,7 @@ const MANUFACTURING_QUEUE_STAGES = new Set([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
+  'inQualityCheck',
   'inPackaging',
   'readyForShipping',
 ]);
@@ -100,7 +103,7 @@ const TERMINAL_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const DAILY_EARNING_RATE: Record<string, number> = {
   cutting: 140,
   tailor: 180,
-  handwork: 160,
+  handwork: 0,
   qc: 110,
 };
 const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
@@ -109,7 +112,7 @@ const WORKER_QUEUE_STAGES: Record<User['role'], string[]> = {
   cutting: ['readyForCutting', 'inCutting'],
   tailor: ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
-  qc: ['readyForQc'],
+  qc: ['readyForQc', 'inQualityCheck'],
 };
 
 const INVENTORY_DECISION_REQUIRED_STAGES = new Set(['confirmed', 'readyForCutting', 'inCutting']);
@@ -1427,7 +1430,7 @@ export const getWorkerItemEarningRate = (role: User['role'], item: Manufacturing
 
   if (role !== 'tailor') {
     const staticRates: Record<string, number> = {
-      handwork: 160,
+      handwork: 0,
     };
     return staticRates[role] || 0;
   }
@@ -2414,6 +2417,7 @@ const getAssignableRoles = (item: ManufacturingItem) => {
     readyForHandwork: ['handwork'],
     inHandwork: ['handwork'],
     readyForQc: ['qc'],
+    inQualityCheck: ['qc'],
     readyForPackaging: [],
     inPackaging: [],
     readyForShipping: [],
@@ -2433,6 +2437,7 @@ const getAssignableRolesForStage = (stage: string): Array<User['role']> => {
     readyForHandwork: ['handwork'],
     inHandwork: ['handwork'],
     readyForQc: ['qc'],
+    inQualityCheck: ['qc'],
     readyForPackaging: [],
     inPackaging: [],
     readyForShipping: [],
@@ -2812,7 +2817,9 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be QC processed.');
-  if (item.currentStage !== 'readyForQc') throw createError(config, 409, 'QC can only be performed from the ready-for-QC stage.');
+  if (item.currentStage !== 'readyForQc' && item.currentStage !== 'inQualityCheck') {
+    throw createError(config, 409, 'QC can only be performed from the ready-for-QC or in-Quality-Check stage.');
+  }
   if (!hasValidScan(config, item)) throw createError(config, 403, 'Scan the item QR before QC.');
   const approved = !!body.approved;
   const trimmedReason = String(body.rejectionReason || '').trim();
@@ -2828,6 +2835,7 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
   if (!approved && !originalTailor) {
     throw createError(config, 409, 'Cannot find the original tailor for rework assignment.');
   }
+  const prevStage = item.currentStage;
   setItemStage(item, approved ? 'readyForShipping' : 'readyForRework');
   if (approved) {
     item.assignedWorkerId = undefined;
@@ -2836,12 +2844,23 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     item.assignedWorkerId = originalTailor.id;
     item.assignedWorkerName = originalTailor.name;
   }
-  item.stageTimeline.push({
-    stage: 'readyForQc',
-    completedAt: item.qcDecision.inspectedAt,
-    workerId: body.inspectorId,
-    workerName: db.users.find(user => user.id === Number(body.inspectorId))?.name,
-  });
+  
+  const currentQcEntry = item.stageTimeline.find(
+    (entry) => (entry.stage === 'readyForQc' || entry.stage === 'inQualityCheck') && !entry.completedAt
+  );
+  if (currentQcEntry) {
+    currentQcEntry.completedAt = item.qcDecision.inspectedAt;
+    currentQcEntry.workerId = body.inspectorId;
+    currentQcEntry.workerName = db.users.find(user => user.id === Number(body.inspectorId))?.name;
+  } else {
+    item.stageTimeline.push({
+      stage: prevStage,
+      completedAt: item.qcDecision.inspectedAt,
+      workerId: body.inspectorId,
+      workerName: db.users.find(user => user.id === Number(body.inspectorId))?.name,
+    });
+  }
+
   item.stageTimeline.push({
     stage: item.currentStage,
     startedAt: item.qcDecision.inspectedAt,

@@ -32,6 +32,7 @@ export type ManufacturingStage =
   | 'readyForHandwork'
   | 'inHandwork'
   | 'readyForQc'
+  | 'inQualityCheck'
   | 'rework'
   | 'readyForPackaging'
   | 'inPackaging'

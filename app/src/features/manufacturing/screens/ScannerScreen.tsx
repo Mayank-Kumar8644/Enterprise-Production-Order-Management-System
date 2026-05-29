@@ -16,8 +16,9 @@ export const ScannerScreen = () => {
   const markScan = useScanStore(state => state.markScan);
 
   useEffect(() => {
-    if (!permission?.granted && permission?.canAskAgain) {
-       requestPermission();
+    if (!permission) return;
+    if (permission.status === 'undetermined') {
+      requestPermission();
     }
   }, [permission, requestPermission]);
 
@@ -143,7 +144,6 @@ export const ScannerScreen = () => {
 
       const stage = String(resolvedItem.currentStage || resolvedItem.workflowStatus || '').trim();
 
-      // 1. Role-stage mapping match
       const STAGE_ROLES: Record<string, string[]> = {
         readyForCutting: ['cutting'],
         inCutting: ['cutting'],
@@ -155,6 +155,7 @@ export const ScannerScreen = () => {
         readyForHandwork: ['handwork'],
         inHandwork: ['handwork'],
         readyForQc: ['qc'],
+        inQualityCheck: ['qc'],
       };
 
       const allowedRoles = STAGE_ROLES[stage] || [];
@@ -225,6 +226,7 @@ export const ScannerScreen = () => {
         else if (stage === 'readyForStitching') nextStage = 'inStitching';
         else if (['readyForRework', 'rework'].includes(stage)) nextStage = 'inRework';
         else if (stage === 'readyForHandwork') nextStage = 'inHandwork';
+        else if (stage === 'readyForQc') nextStage = 'inQualityCheck';
 
         if (nextStage) {
           await apiClient.post(`/items/${resolvedItem.id}/transition`, {
@@ -335,8 +337,13 @@ export const ScannerScreen = () => {
       <SafeAreaView style={s.safe}>
         <View style={s.centered}>
           <Text style={s.errorText}>No access to camera</Text>
-          <TouchableOpacity style={s.backBtn} onPress={() => navigation.goBack()}>
-            <Text style={s.backBtnText}>Go Back</Text>
+          
+          <TouchableOpacity style={[s.backBtn, { marginBottom: 16 }]} onPress={() => requestPermission()}>
+            <Text style={s.backBtnText}>Grant Permission</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={[s.backBtn, { backgroundColor: Colors.bg3 }]} onPress={() => navigation.goBack()}>
+            <Text style={[s.backBtnText, { color: Colors.textPrimary }]}>Go Back</Text>
           </TouchableOpacity>
         </View>
       </SafeAreaView>
