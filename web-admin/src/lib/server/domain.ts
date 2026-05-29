@@ -30,6 +30,7 @@ export type WorkflowStage =
   | 'readyForHandwork'
   | 'inHandwork'
   | 'readyForQc'
+  | 'inQualityCheck'
   | 'rework'
   | 'readyForPackaging'
   | 'inPackaging'

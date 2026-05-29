@@ -411,6 +411,7 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string[]> = {
   readyForHandwork: ['handwork'],
   inHandwork: ['handwork'],
   readyForQc: ['qc'],
+  inQualityCheck: ['qc'],
   readyForPackaging: ['packing'],
   inPackaging: ['packing'],
   readyForShipping: ['packing'],
@@ -549,6 +550,7 @@ const stageOptions = [
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
+  'inQualityCheck',
   'readyForShipping',
   'shipped',
   'delivered',
@@ -558,7 +560,7 @@ const workflowBuckets = {
   cutting: ['readyForCutting', 'inCutting'],
   stitching: ['readyForStitching', 'inStitching'],
   handwork: ['readyForHandwork', 'inHandwork'],
-  qc: ['readyForQc', 'readyForRework', 'inRework', 'rework'],
+  qc: ['readyForQc', 'inQualityCheck', 'readyForRework', 'inRework', 'rework'],
   packing: ['readyForShipping'],
 };
 
@@ -574,6 +576,7 @@ const MANUFACTURING_ALL_STAGES = new Set([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
+  'inQualityCheck',
   'readyForShipping',
   'shipped',
   'delivered',
@@ -596,6 +599,7 @@ const getAssignedNameForStage = (item: ItemRow) => {
 const getQcStatusLabel = (item: ItemRow) => {
   const stage = String(item.currentStage || item.workflowStatus || '').trim();
   if (stage === 'readyForQc') return 'To be checked';
+  if (stage === 'inQualityCheck') return 'In Quality Check';
   if (['readyForRework', 'inRework', 'rework'].includes(stage)) return 'Rejected';
   if (!item.qcDecision) return 'To be checked';
   return item.qcDecision.approved ? 'Accepted' : 'Rejected';
@@ -2201,6 +2205,30 @@ function DashboardPageContent() {
     });
   }, []);
 
+  const toggleAllManageOrders = useCallback(() => {
+    const allChecked = pagedManageOrders.length > 0 && pagedManageOrders.every((order) => !!selectedManageOrders[order.id]);
+    const targetState = !allChecked;
+
+    setSelectedManageOrders((prev) => {
+      const next = { ...prev };
+      pagedManageOrders.forEach((order) => {
+        next[order.id] = targetState;
+      });
+      return next;
+    });
+
+    setSelectedManageItems((prev) => {
+      const next = { ...prev };
+      pagedManageOrders.forEach((order) => {
+        order.items.forEach((item) => {
+          if (TERMINAL_ITEM_STAGES.has(String(item.currentStage || ''))) return;
+          next[item.id] = targetState;
+        });
+      });
+      return next;
+    });
+  }, [pagedManageOrders, selectedManageOrders]);
+
   const isBulkShipDisabled = useMemo(() => {
     const selectedIds = Object.keys(selectedManageOrders).filter(id => selectedManageOrders[id]);
     if (selectedIds.length === 0) return true;
@@ -3377,7 +3405,7 @@ function DashboardPageContent() {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
       }
       if (manufacturingTab === 'handwork') return ['readyForHandwork', 'inHandwork'].includes(stage);
-      if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && (stage === 'readyForQc' || !!entry.qcDecision);
+      if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && (stage === 'readyForQc' || stage === 'inQualityCheck' || !!entry.qcDecision);
       return ['readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
 
@@ -4499,6 +4527,19 @@ function DashboardPageContent() {
                     </>
                   ) : null}
                 </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={toggleAllManageOrders}
+                    style={{ margin: 0 }}
+                  >
+                    Toggle Selection
+                  </button>
+                  <span style={{ fontSize: 13, opacity: 0.8 }}>
+                    {pagedManageOrders.filter(o => selectedManageOrders[o.id]).length} of {pagedManageOrders.length} orders selected on this page
+                  </span>
+                </div>
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
                     <thead>
@@ -5587,7 +5628,19 @@ function DashboardPageContent() {
               }}
             />
           </div>
-
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={toggleAllManageOrders}
+              style={{ margin: 0 }}
+            >
+              Toggle Selection
+            </button>
+            <span style={{ fontSize: 13, opacity: 0.8 }}>
+              {pagedManageOrders.filter(o => selectedManageOrders[o.id]).length} of {pagedManageOrders.length} orders selected on this page
+            </span>
+          </div>
           <div className="shopify-table-wrap">
             <table className="shopify-table">
               <thead>

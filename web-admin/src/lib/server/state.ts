@@ -49,12 +49,13 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set<WorkflowStage>([
   'readyForRework',
   'rework',
   'inPackaging',
+  'inQualityCheck',
 ]);
 
 const ROLE_EARNING_RATE: Record<string, number> = {
   cutting: 140,
   tailor: 180,
-  handwork: 160,
+  handwork: 0,
   qc: 110,
   packing: 90,
 };
@@ -413,7 +414,7 @@ export function getWorkerItemEarningRate(role: string, item: any, rates?: Record
 
   if (role !== 'tailor') {
     const staticRates: Record<string, number> = {
-      handwork: 160,
+      handwork: 0,
       packing: 90,
     };
     return staticRates[role] || 0;
@@ -600,6 +601,7 @@ const normalizeStage = (value: unknown): WorkflowStage => {
     'readyForHandwork',
     'inHandwork',
     'readyForQc',
+    'inQualityCheck',
     'rework',
         'inPackaging',
     'readyForShipping',
@@ -622,6 +624,7 @@ const MANUFACTURING_QUEUE_STAGES = new Set<WorkflowStage>([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
+  'inQualityCheck',
     'inPackaging',
   'readyForShipping',
 ]);

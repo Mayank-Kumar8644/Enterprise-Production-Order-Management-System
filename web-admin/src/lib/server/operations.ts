@@ -55,6 +55,7 @@ const ASSIGNABLE_ROLE_BY_STAGE: Record<string, string> = {
   readyForHandwork: 'handwork',
   inHandwork: 'handwork',
   readyForQc: 'qc',
+  inQualityCheck: 'qc',
   inPackaging: 'packing',
   readyForShipping: 'packing',
 };
@@ -67,6 +68,7 @@ const ACTIVE_ASSIGNMENT_STAGES = new Set([
   'readyForRework',
   'rework',
   'inPackaging',
+  'inQualityCheck',
 ]);
 
 const MANUFACTURING_ACTIVE_STAGES = new Set([
@@ -77,6 +79,7 @@ const MANUFACTURING_ACTIVE_STAGES = new Set([
   'readyForRework',
   'rework',
   'inPackaging',
+  'inQualityCheck',
 ]);
 
 const MANUFACTURING_QUEUE_STAGES = new Set([
@@ -90,6 +93,7 @@ const MANUFACTURING_QUEUE_STAGES = new Set([
   'readyForHandwork',
   'inHandwork',
   'readyForQc',
+  'inQualityCheck',
   'inPackaging',
   'readyForShipping',
 ]);
@@ -606,7 +610,7 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     const nextStage = String(payload.nextStage || '').trim();
     if (!nextStage) throw new Error('nextStage is required');
 
-    const requiredWorkerStages = new Set(['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework']);
+    const requiredWorkerStages = new Set(['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework', 'inQualityCheck']);
     const requiresWorker = requiredWorkerStages.has(nextStage);
     const expectedRole = ASSIGNABLE_ROLE_BY_STAGE[nextStage];
     const payloadWorkerId = payload.workerId ? Number(payload.workerId) : undefined;
@@ -825,8 +829,9 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
   }
 
   if (action === 'qc') {
-    if ((item.currentStage || item.workflowStatus) !== 'readyForQc') {
-      throw new Error('QC can only be performed from the ready-for-QC stage.');
+    const currentStage = item.currentStage || item.workflowStatus;
+    if (currentStage !== 'readyForQc' && currentStage !== 'inQualityCheck') {
+      throw new Error('QC can only be performed from the ready-for-QC or in-Quality-Check stage.');
     }
 
     const approved = !!payload.approved;
@@ -836,15 +841,24 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
     }
 
     const inspectedAt = new Date().toISOString();
+    const inspectorId = payload.inspectorId ? Number(payload.inspectorId) : undefined;
+    const inspector = inspectorId ? state.users.find((u) => u.id === inspectorId) : undefined;
+
     item.qcDecision = {
       approved,
       rejectionReason: approved ? undefined : rejectionReason,
       inspectedAt,
-      inspectorId: payload.inspectorId ? Number(payload.inspectorId) : undefined,
+      inspectorId,
     };
-    const currentQcEntry = item.stageTimeline.find((entry) => entry.stage === 'readyForQc' && !entry.completedAt);
+    const currentQcEntry = item.stageTimeline.find(
+      (entry) => (entry.stage === 'readyForQc' || entry.stage === 'inQualityCheck') && !entry.completedAt
+    );
     if (currentQcEntry) {
       currentQcEntry.completedAt = inspectedAt;
+      if (inspector) {
+        currentQcEntry.workerId = inspector.id;
+        currentQcEntry.workerName = inspector.name;
+      }
     }
 
     item.currentStage = approved ? 'readyForShipping' : 'readyForRework';

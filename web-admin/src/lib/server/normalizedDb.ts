@@ -223,6 +223,7 @@ const READY_STAGE_TO_ACTIVE_STAGE: Record<string, string> = {
   readyForRework: 'inRework',
   readyForHandwork: 'inHandwork',
   readyForPackaging: 'inPackaging',
+  readyForQc: 'inQualityCheck',
 };
 
 // Forward-only workflow DAG. Every stage maps to its only valid successors.
@@ -236,7 +237,8 @@ const WORKFLOW_ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
   inStitching:       new Set(['readyForHandwork', 'readyForQc']),
   readyForHandwork:  new Set(['inHandwork']),
   inHandwork:        new Set(['readyForQc']),
-  readyForQc:        new Set(['readyForShipping', 'readyForRework', 'inRework']),
+  readyForQc:        new Set(['inQualityCheck']),
+  inQualityCheck:    new Set(['readyForShipping', 'readyForRework', 'inRework']),
   readyForRework:    new Set(['inRework']),
   inRework:          new Set(['readyForQc']),
   rework:            new Set(['inRework']),
