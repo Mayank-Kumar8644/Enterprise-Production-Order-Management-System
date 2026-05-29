@@ -11,6 +11,7 @@ import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
 import auth, { FirebaseAuthTypes, GoogleAuthProvider } from '@react-native-firebase/auth';
+import { refreshActiveDatabase } from '../../../mock/mockBackend';
 
 const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
@@ -250,6 +251,8 @@ export const LoginScreen = () => {
         }
         const firebaseUser = auth().currentUser;
         const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
+        setLoadingMessage('Refreshing team list...');
+        await refreshActiveDatabase().catch(() => undefined);
         login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
       } else {
         throw new Error('OTP session expired. Please request a new code.');
@@ -296,6 +299,8 @@ export const LoginScreen = () => {
         throw new Error('This account is not allowed in the mobile app.');
       }
       const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
+      setLoadingMessage('Refreshing team list...');
+      await refreshActiveDatabase().catch(() => undefined);
       login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
     } catch (error: any) {
       const code = String(error?.code || '');
