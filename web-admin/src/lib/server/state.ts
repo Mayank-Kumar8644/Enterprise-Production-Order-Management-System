@@ -17,7 +17,7 @@ import {
   SUPABASE_STATE_TABLE,
   SUPABASE_URL,
 } from './env';
-import { syncNormalizedState } from './normalizedDb';
+import { syncNormalizedState, getRelationalStatePayload, getReadyInventoryFromDb } from './normalizedDb';
 import type {
   AppState,
   FabricInventory,
@@ -455,10 +455,7 @@ const normalizeMetafieldEntry = (entry: any): MetaFieldEntry | null => {
 };
 
 const normalizeMetafields = (raw: unknown): MetaFieldEntry[] => {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((entry) => normalizeMetafieldEntry(entry))
-    .filter((entry): entry is MetaFieldEntry => !!entry);
+  return [];
 };
 
 const extractCatalogCode = (value: unknown) => {
@@ -515,15 +512,7 @@ const isSizedVariant = (value: unknown) => {
 };
 
 const attributesToMetafields = (attributes: unknown): MetaFieldEntry[] => {
-  if (!Array.isArray(attributes)) return [];
-  return attributes
-    .map((attribute: any) => normalizeMetafieldEntry({
-      namespace: 'custom_attribute',
-      key: attribute?.key,
-      value: attribute?.value,
-      type: 'single_line_text_field',
-    }))
-    .filter((entry): entry is MetaFieldEntry => !!entry);
+  return [];
 };
 
 const normalizePaymentType = (value: unknown): PaymentType => {
@@ -785,8 +774,8 @@ const normalizeReadyInventory = (raw: any[]): ReadyInventory[] => {
       variantPrice: parseMoneyNumber(entry?.variantPrice),
       variantBarcode: String(entry?.variantBarcode || '').trim() || undefined,
       imageUrl: String(entry?.imageUrl || '').trim() || undefined,
-      descriptionHtml: String(entry?.descriptionHtml || '').trim() || undefined,
-      onlineStoreUrl: String(entry?.onlineStoreUrl || '').trim() || undefined,
+      descriptionHtml: undefined,
+      onlineStoreUrl: undefined,
     }))
     .filter((entry) => !!entry.sku);
 };
@@ -1268,8 +1257,8 @@ export const buildShopifyPreviewState = (
         variantPrice: parseMoneyNumber(variant?.price),
         variantBarcode: String(variant?.barcode || '').trim() || undefined,
         imageUrl: String(variant?.imageUrl || product?.imageUrl || '').trim() || undefined,
-        descriptionHtml: String(product?.descriptionHtml || product?.description || '').trim() || undefined,
-        onlineStoreUrl: String(product?.onlineStoreUrl || '').trim() || undefined,
+        descriptionHtml: undefined,
+        onlineStoreUrl: undefined,
       };
     });
 
@@ -1974,9 +1963,9 @@ export const fetchDirectShopifyPreviewPayload = async (options?: {
     handle: product.handle,
     vendor: product.vendor,
     productType: product.productType,
-    onlineStoreUrl: product.onlineStoreUrl,
+    onlineStoreUrl: undefined,
     description: product.description,
-    descriptionHtml: product.descriptionHtml,
+    descriptionHtml: undefined,
     status: product.status,
     tags: product.tags || [],
     createdAt: product.createdAt,
@@ -2312,6 +2301,25 @@ const signatureForState = (state: AppState) => {
   });
 };
 
+const upsertStatePayload = async (supabaseClient: SupabaseClient, stateId: string, payload: AppState) => {
+  const minimalPayload = {
+    ...payload,
+    orders: [],
+    items: [],
+    inventory: []
+  };
+  const { error } = await supabaseClient
+    .from(SUPABASE_STATE_TABLE)
+    .upsert({
+      id: stateId,
+      payload: minimalPayload,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' });
+  if (error) {
+    throw new Error(`Failed to write state to Supabase: ${error.message}`);
+  }
+};
+
 export async function loadState(options?: { stateId?: string; forceSync?: boolean; skipSync?: boolean }): Promise<AppState> {
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
 
@@ -2367,20 +2375,26 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       });
     }
 
-    const { error: bootstrapError } = await supabaseClient
-      .from(SUPABASE_STATE_TABLE)
-      .upsert({
-        id: stateId,
-        payload,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'id' });
-
-    if (bootstrapError) {
-      throw new Error(`Failed to bootstrap state in Supabase: ${bootstrapError.message}`);
-    }
+    await upsertStatePayload(supabaseClient, stateId, payload);
     await syncNormalizedStateQuietly(payload);
   } else {
     payload = normalizeState(unwrapStoredStatePayload(data.payload));
+    
+    // Hydrate orders, items, and inventory from relational tables in parallel
+    try {
+      const [relationalRes, readyInventory] = await Promise.all([
+        getRelationalStatePayload(SHOPIFY_LOOKBACK_DAYS),
+        getReadyInventoryFromDb(true).catch((err) => {
+          console.warn('Failed to load ready inventory in loadState:', err);
+          return [];
+        })
+      ]);
+      payload.orders = relationalRes.orders;
+      payload.items = relationalRes.items;
+      payload.inventory = readyInventory || [];
+    } catch (hydrateErr) {
+      console.error('Failed to hydrate relational state in loadState:', hydrateErr);
+    }
   }
 
   // Always keep cached payload users up to date with the indubindu_team_users table
@@ -2407,18 +2421,11 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   }
 
   if (data?.payload) {
-    const storedPayload = unwrapStoredStatePayload(data.payload);
-    const payloadHasStaleAssignments = Array.isArray((storedPayload as any).items)
-      && (storedPayload as any).items.some((item: any) => item?.assignedWorkerId && !shouldKeepAssignmentForStage(item?.currentStage || item?.workflowStatus));
+    const payloadHasStaleAssignments = Array.isArray(payload.items)
+      && payload.items.some((item: any) => item?.assignedWorkerId && !shouldKeepAssignmentForStage(item?.currentStage || item?.workflowStatus));
     if (payloadHasStaleAssignments) {
       const supabaseClient = requireSupabaseClient();
-      await supabaseClient
-        .from(SUPABASE_STATE_TABLE)
-        .upsert({
-          id: stateId,
-          payload,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'id' });
+      await upsertStatePayload(supabaseClient, stateId, payload);
     }
   }
 
@@ -2445,30 +2452,14 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
       const { state: rebuiltState, affectedOrderIds } = buildShopifyPreviewState(previewPayload, sourceState, nextState);
       if (signatureForState(rebuiltState) !== signatureForState(nextState)) {
         nextState = rebuiltState;
-        const { error: upsertError } = await supabaseClient
-          .from(SUPABASE_STATE_TABLE)
-          .upsert({
-            id: stateId,
-            payload: nextState,
-            updated_at: new Date().toISOString(),
-          }, { onConflict: 'id' });
-
-        if (upsertError) {
-          throw new Error(`Failed to write state to Supabase: ${upsertError.message}`);
-        }
+        await upsertStatePayload(supabaseClient, stateId, nextState);
         void syncNormalizedStateQuietly(nextState, { affectedOrderIds });
       }
     }
   }
 
   if (signatureForState(nextState) !== signatureForState(payload)) {
-    await supabaseClient
-      .from(SUPABASE_STATE_TABLE)
-      .upsert({
-        id: stateId,
-        payload: nextState,
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'id' });
+    await upsertStatePayload(supabaseClient, stateId, nextState);
     void syncNormalizedStateQuietly(nextState);
   }
 
@@ -2485,17 +2476,7 @@ export async function saveState(
 
   const supabaseClient = requireSupabaseClient();
 
-  const { error } = await supabaseClient
-    .from(SUPABASE_STATE_TABLE)
-    .upsert({
-      id: stateId,
-      payload: normalized,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'id' });
-
-  if (error) {
-    throw new Error(`Failed to write state to Supabase: ${error.message}`);
-  }
+  await upsertStatePayload(supabaseClient, stateId, normalized);
 
   await broadcastRefreshSignal(supabaseClient);
   void syncNormalizedStateQuietly(normalized);

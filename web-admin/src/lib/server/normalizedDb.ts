@@ -1239,7 +1239,7 @@ export async function getDashboardStatsFromDb() {
   } satisfies Partial<DashboardStats>;
 }
 
-const mapDbOrderRow = (order: any, items: any[] = []) => ({
+export const mapDbOrderRow = (order: any, items: any[] = []) => ({
   id: String(order.id || ''),
   shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
   orderNumber: normalizeText(order.order_number),
@@ -1256,8 +1256,8 @@ const mapDbOrderRow = (order: any, items: any[] = []) => ({
   orderNotes: normalizeText(order.order_notes) || undefined,
   totalItems: Math.max(0, Number(order.total_items || items.length)),
   dueDate: normalizeText(order.due_date) || normalizeText(order.created_at).slice(0, 10),
-  createdAt: normalizeText(order.created_at) || undefined,
-  updatedAt: normalizeText(order.updated_at) || undefined,
+  createdAt: normalizeText(order.created_at) || new Date().toISOString(),
+  updatedAt: normalizeText(order.updated_at) || new Date().toISOString(),
   shippingMethod: normalizeText(order.shipping_method) || undefined,
   awbNumber: normalizeText(order.awb_number) || undefined,
   cancelledAt: normalizeText(order.cancelled_at) || undefined,
@@ -1910,7 +1910,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 }
 
 
-const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
+export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
   const raw = item?.raw && typeof item.raw === 'object' ? item.raw : {};
   const resolvedStage = normalizeShipmentStage(
     normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation'
@@ -1927,7 +1927,7 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     orderId: String(item.order_id || fallbackOrderId),
     orderNumber: normalizeText(item.order_number),
     productName: normalizeText(item.product_name),
-    sku: normalizedSku,
+    sku: normalizedSku || 'UNKNOWN-SKU',
     displaySku: isDualSet ? parentSku : (normalizeText(raw.displaySku) || undefined),
     parentSku,
     childSku: isDualSet ? parentSku : (normalizeText(raw.childSku) || normalizeText(item.sku) || undefined),
@@ -1935,12 +1935,12 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),
-    currentStage: resolvedStage,
-    workflowStatus: resolvedStage,
+    currentStage: resolvedStage as any,
+    workflowStatus: resolvedStage as any,
     inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : raw.inventoryUsed,
     inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used ?? raw.inventoryQuantityUsed ?? 0)),
     inventoryStatus: normalizeText(item.inventory_status) as any || raw.inventoryStatus || undefined,
-    inventorySource: normalizeText(raw.inventorySource) || undefined,
+    inventorySource: (normalizeText(raw.inventorySource) || undefined) as any,
     itemNotes: normalizeText(item.item_notes) || undefined,
     adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || normalizeText(raw.sharedInstructions) || undefined,
     unitPrice: resolvedUnitPrice,
@@ -2542,4 +2542,85 @@ export async function removeTeamUserInDb(userId: number) {
   await deleteTeamUserFromDb(userId);
   await broadcastRefreshSignal();
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+}
+
+export async function getRelationalStatePayload(lookbackDays = 120) {
+  getSupabase();
+  if (!supabase) return { orders: [], items: [] };
+
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - lookbackDays);
+  const cutoffStr = cutoff.toISOString();
+
+  const ACTIVE_ORDER_STAGES = ['pendingConfirmation', 'confirmed', 'inManufacturing', 'readyForShipping', 'readyForPackaging'];
+  const ACTIVE_ITEM_STAGES = [
+    'pendingConfirmation', 'confirmed', 'readyForQc', 'readyForCutting',
+    'inCutting', 'readyForStitching', 'inStitching', 'readyForHandwork',
+    'inHandwork', 'readyForRework', 'inRework', 'rework', 'readyForShipping',
+    'readyForPackaging', 'inPackaging', 'inQualityCheck'
+  ];
+
+  // Helper to fetch all rows in parallel pages
+  const fetchAllRows = async (table: string, selectFields: string, filterBuilder: (q: any) => any) => {
+    const countQuery = supabase!.from(table).select(selectFields, { count: 'exact', head: true });
+    const { count, error: countError } = await filterBuilder(countQuery);
+    if (countError) throw countError;
+
+    const total = count || 0;
+    if (total === 0) return [];
+
+    const pageSize = 1000;
+    const promises = [];
+    for (let from = 0; from < total; from += pageSize) {
+      const to = from + pageSize - 1;
+      const pageQuery = supabase!.from(table).select(selectFields).range(from, to);
+      promises.push(filterBuilder(pageQuery));
+    }
+
+    const results = await Promise.all(promises);
+    const allRows: any[] = [];
+    for (const res of results) {
+      if (res.error) throw res.error;
+      if (res.data) allRows.push(...res.data);
+    }
+    return allRows;
+  };
+
+  const [activeOrders, recentOrders, activeItems, recentItems] = await Promise.all([
+    fetchAllRows('indubindu_orders', '*', (q) => q.in('status', ACTIVE_ORDER_STAGES)),
+    fetchAllRows('indubindu_orders', '*', (q) => q.gte('created_at', cutoffStr)),
+    fetchAllRows('indubindu_order_items', '*', (q) => q.in('workflow_status', ACTIVE_ITEM_STAGES)),
+    fetchAllRows('indubindu_order_items', '*', (q) => q.gte('created_at', cutoffStr))
+  ]);
+
+  // Merge orders by ID in a Map
+  const orderById = new Map<string, any>();
+  activeOrders.forEach(o => orderById.set(normalizeText(o.id), o));
+  recentOrders.forEach(o => orderById.set(normalizeText(o.id), o));
+
+  // Merge items by ID in a Map
+  const itemById = new Map<string, any>();
+  activeItems.forEach(item => itemById.set(normalizeText(item.id), item));
+  recentItems.forEach(item => itemById.set(normalizeText(item.id), item));
+
+  // Group items by order_id
+  const itemsByOrderId = new Map<string, any[]>();
+  itemById.forEach((item) => {
+    const orderId = normalizeText(item.order_id);
+    if (orderId && orderById.has(orderId)) {
+      const bucket = itemsByOrderId.get(orderId) || [];
+      bucket.push(item);
+      itemsByOrderId.set(orderId, bucket);
+    }
+  });
+
+  // Map orders using existing mapDbOrderRow
+  const orders = Array.from(orderById.values()).map((order) => {
+    const orderId = normalizeText(order.id);
+    return mapDbOrderRow(order, itemsByOrderId.get(orderId) || []);
+  });
+
+  const items = orders.flatMap((order) => order.items || []);
+
+  return { orders, items };
 }
