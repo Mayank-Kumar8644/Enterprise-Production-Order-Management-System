@@ -143,18 +143,10 @@ export async function PATCH(
 
     const stateId = getStateIdFromRequest(request);
     const normalizedItem = await updateItemInDb(itemId, payloadRecord as Record<string, any>);
-    if (normalizedItem) return ok(normalizedItem);
-
-    const nextState = await mutateState(async (state) => {
-      if (batch) {
-        applyBatchItemUpdate(state, itemId, batch);
-        return;
-      }
-      updateItem(state, itemId, payloadRecord as Record<string, any>);
-    }, { stateId, skipSync: true });
-
-    const item = nextState.items.find((entry) => entry.id === itemId || entry.barcode === itemId);
-    return ok(item || null);
+    if (!normalizedItem) {
+      throw new Error('Database connection failed while saving item.');
+    }
+    return ok(normalizedItem);
   } catch (error) {
     const message = (error as Error).message || 'Unable to update item.';
     const status = /not found/i.test(message) ? 404 : 400;

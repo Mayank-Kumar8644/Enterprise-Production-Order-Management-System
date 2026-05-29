@@ -28,28 +28,15 @@ export async function PATCH(
   try {
     const payload = await request.json().catch(() => ({}));
     const dbUsers = await listTeamUsersFromDb();
-    const dbTarget = dbUsers?.find((entry) => Number(entry.id) === userId);
-    const dbNextRole = payload?.role !== undefined ? toUserRole(payload.role) : dbTarget?.role;
-    if (dbTarget && dbNextRole) {
-      assertCanMutateTeamUser(auth.actor.role, dbTarget.role, dbNextRole);
-      const nextUsers = await updateTeamUserInDb(userId, payload as Record<string, any>);
-      if (nextUsers) return ok(nextUsers);
-    }
-
-    const stateId = getStateIdFromRequest(request);
-    let updatedUser: ReturnType<typeof updateTeamUser> | null = null;
-    const nextState = await mutateState((state) => {
-      const target = state.users.find((entry) => Number(entry.id) === userId);
-      if (!target) throw new Error('User not found.');
-
-      const nextRole = payload?.role !== undefined ? toUserRole(payload.role) : target.role;
-      if (!nextRole) throw new Error('Role is required and must be valid.');
-
-      assertCanMutateTeamUser(auth.actor.role, target.role, nextRole);
-      updatedUser = updateTeamUser(state, userId, payload as Record<string, any>);
-    }, { stateId, skipSync: true });
-
-    return ok(listTeamUsers(nextState));
+    if (!dbUsers) throw new Error('Database connection failed.');
+    const dbTarget = dbUsers.find((entry) => Number(entry.id) === userId);
+    if (!dbTarget) throw new Error('User not found.');
+    const dbNextRole = payload?.role !== undefined ? toUserRole(payload.role) : dbTarget.role;
+    if (!dbNextRole) throw new Error('Role is required and must be valid.');
+    assertCanMutateTeamUser(auth.actor.role, dbTarget.role, dbNextRole);
+    const nextUsers = await updateTeamUserInDb(userId, payload as Record<string, any>);
+    if (!nextUsers) throw new Error('Failed to update user in database.');
+    return ok(nextUsers);
   } catch (error) {
     const message = (error as Error).message || 'Unable to update user.';
     const status = /not found/i.test(message) ? 404 : 400;
@@ -71,22 +58,13 @@ export async function DELETE(
 
   try {
     const dbUsers = await listTeamUsersFromDb();
-    const dbTarget = dbUsers?.find((entry) => Number(entry.id) === userId);
-    if (dbTarget) {
-      assertCanMutateTeamUser(auth.actor.role, dbTarget.role);
-      const nextUsers = await removeTeamUserInDb(userId);
-      if (nextUsers) return ok(nextUsers);
-    }
-
-    const stateId = getStateIdFromRequest(request);
-    const nextState = await mutateState((state) => {
-      const target = state.users.find((entry) => Number(entry.id) === userId);
-      if (!target) throw new Error('User not found.');
-      assertCanMutateTeamUser(auth.actor.role, target.role);
-      removeTeamUser(state, userId);
-    }, { stateId, skipSync: true });
-
-    return ok(listTeamUsers(nextState));
+    if (!dbUsers) throw new Error('Database connection failed.');
+    const dbTarget = dbUsers.find((entry) => Number(entry.id) === userId);
+    if (!dbTarget) throw new Error('User not found.');
+    assertCanMutateTeamUser(auth.actor.role, dbTarget.role);
+    const nextUsers = await removeTeamUserInDb(userId);
+    if (!nextUsers) throw new Error('Failed to remove user from database.');
+    return ok(nextUsers);
   } catch (error) {
     const message = (error as Error).message || 'Unable to remove user.';
     const status = /not found/i.test(message) ? 404 : 400;

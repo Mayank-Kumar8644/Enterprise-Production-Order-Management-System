@@ -39,16 +39,10 @@ export async function POST(request: Request) {
     assertCanCreateTeamUser(auth.actor.role, requestedRole);
 
     const dbUsers = await createTeamUserInDb(payload as Record<string, any>);
-    if (dbUsers) {
-      return ok(dbUsers);
+    if (!dbUsers) {
+      throw new Error('Database connection failed while creating user.');
     }
-
-    const stateId = getStateIdFromRequest(request);
-    let createdUser: ReturnType<typeof createTeamUser> | null = null;
-    const nextState = await mutateState((state) => {
-      createdUser = createTeamUser(state, payload as Record<string, any>);
-    }, { stateId, skipSync: true });
-    return ok(listTeamUsers(nextState));
+    return ok(dbUsers);
   } catch (error) {
     const message = (error as Error).message || 'Unable to create user.';
     return fail(message, 400);
