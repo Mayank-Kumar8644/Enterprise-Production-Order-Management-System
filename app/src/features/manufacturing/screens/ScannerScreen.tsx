@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Linking } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -333,14 +333,25 @@ export const ScannerScreen = () => {
   }
 
   if (!permission.granted) {
+    const isPermanentlyDenied = !permission.canAskAgain;
     return (
       <SafeAreaView style={s.safe}>
         <View style={s.centered}>
-          <Text style={s.errorText}>No access to camera</Text>
+          <Text style={s.errorText}>
+            {isPermanentlyDenied 
+              ? 'Camera permission is permanently denied. Please enable it in system settings to scan barcodes.' 
+              : 'No access to camera. Please grant camera permission to scan barcodes.'}
+          </Text>
           
-          <TouchableOpacity style={[s.backBtn, { marginBottom: 16 }]} onPress={() => requestPermission()}>
-            <Text style={s.backBtnText}>Grant Permission</Text>
-          </TouchableOpacity>
+          {isPermanentlyDenied ? (
+            <TouchableOpacity style={[s.backBtn, { marginBottom: 16 }]} onPress={() => Linking.openSettings()}>
+              <Text style={s.backBtnText}>Open Settings</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity style={[s.backBtn, { marginBottom: 16 }]} onPress={() => requestPermission()}>
+              <Text style={s.backBtnText}>Grant Permission</Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity style={[s.backBtn, { backgroundColor: Colors.bg3 }]} onPress={() => navigation.goBack()}>
             <Text style={[s.backBtnText, { color: Colors.textPrimary }]}>Go Back</Text>
