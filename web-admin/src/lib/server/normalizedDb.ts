@@ -4,16 +4,27 @@ import type { AppState, DashboardStats, Order, ReadyInventory, User } from './do
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
-const supabase: SupabaseClient | null = SUPABASE_URL && supabaseKey
-  ? createClient(SUPABASE_URL, supabaseKey, { auth: { persistSession: false } })
-  : null;
+export let supabase: SupabaseClient | null = null;
+
+export const getSupabase = (): SupabaseClient | null => {
+  if (supabase) return supabase;
+  const key = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
+  if (SUPABASE_URL && key) {
+    supabase = createClient(SUPABASE_URL, key, { auth: { persistSession: false } });
+  }
+  return supabase;
+};
+
+// Initial best-effort try
+getSupabase();
 
 const STANDARD_SIZES = ['XS', 'S', 'M', 'L', 'XL', '2XL', '3XL', '4XL', '5XL', '6XL', '7XL'];
 const FREE_SIZE_TOKENS = ['NA', 'N/A', 'FREE', 'FREE SIZE', 'FREESIZE', 'ONE SIZE'];
 
-export const hasNormalizedDb = () => !!supabase;
+export const hasNormalizedDb = () => !!getSupabase();
 
 export async function broadcastRefreshSignal() {
+  getSupabase();
   if (!supabase) return;
   try {
     const channel = supabase.channel('dashboard-refresh');
@@ -1954,6 +1965,7 @@ const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0) => {
 };
 
 export async function updateItemInDb(itemId: string, payload: Record<string, any>) {
+  getSupabase();
   if (!supabase) return null;
   const id = normalizeText(itemId);
   if (!id) throw new Error('itemId is required.');
@@ -2437,6 +2449,7 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
 }
 
 export async function listTeamUsersFromDb() {
+  getSupabase();
   if (!supabase) return null;
   const { data, error } = await supabase
     .from('indubindu_team_users')
@@ -2459,6 +2472,7 @@ export async function listTeamUsersFromDb() {
 }
 
 export async function upsertTeamUserToDb(user: User) {
+  getSupabase();
   if (!supabase) return false;
   const { error } = await supabase.from('indubindu_team_users').upsert({
     id: Number(user.id),
@@ -2479,6 +2493,7 @@ export async function upsertTeamUserToDb(user: User) {
 }
 
 export async function deleteTeamUserFromDb(userId: number) {
+  getSupabase();
   if (!supabase) return false;
   const { error } = await supabase.from('indubindu_team_users').delete().eq('id', userId);
   if (error) {

@@ -2495,7 +2495,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         if (upsertError) {
           throw new Error(`Failed to write state to Supabase: ${upsertError.message}`);
         }
-        await syncNormalizedStateQuietly(nextState, { affectedOrderIds });
+        void syncNormalizedStateQuietly(nextState, { affectedOrderIds });
       }
     }
   }
@@ -2508,7 +2508,7 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
         payload: nextState,
         updated_at: new Date().toISOString(),
       }, { onConflict: 'id' });
-    await syncNormalizedStateQuietly(nextState);
+    void syncNormalizedStateQuietly(nextState);
   }
 
   return clone(nextState);
@@ -2537,7 +2537,7 @@ export async function saveState(
   }
 
   await broadcastRefreshSignal(supabaseClient);
-  await syncNormalizedStateQuietly(normalized);
+  void syncNormalizedStateQuietly(normalized);
 
   return clone(normalized);
 }

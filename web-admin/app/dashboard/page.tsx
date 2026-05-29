@@ -5130,6 +5130,7 @@ function DashboardPageContent() {
                   ))}
                 </select>
               </label>
+              <label>Bank ID<input value={userForm.bankId} onChange={(e) => setUserForm((prev) => ({ ...prev, bankId: e.target.value }))} /></label>
               <label className="checkbox-row"><input type="checkbox" checked={userForm.isActive} onChange={(e) => setUserForm((prev) => ({ ...prev, isActive: e.target.checked }))} />Active</label>
               <div className="action-row">
                 <button type="button" className="ghost-btn" onClick={() => { setShowUserModal(false); resetUserForm(); }}>Cancel</button>
