@@ -3,6 +3,7 @@ import { fail, ok } from '@/lib/server/http';
 import { updateItemInDb } from '@/lib/server/normalizedDb';
 import { updateItem } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
+import { normalizeScannedItemToken, stripPieceSuffix } from '@/lib/shared/itemIdentity';
 
 const MANAGE_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'manufacturing_manager']);
 const WORKER_REQUIRED_STAGES = new Set(['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework', 'rework']);
@@ -12,8 +13,6 @@ const toRecord = (value: unknown): Record<string, unknown> | null => {
     ? (value as Record<string, unknown>)
     : null;
 };
-
-const stripDualQrSuffix = (value: unknown) => String(value || '').trim().replace(/(?:::|-)(?:KK|KP)$/i, '');
 
 const applyBatchItemUpdate = (
   state: Parameters<typeof updateItem>[0],
@@ -79,14 +78,15 @@ export async function GET(
   if (!auth.ok) return auth.response;
 
   try {
-    const itemId = stripDualQrSuffix(context.params.itemId);
+    const identity = normalizeScannedItemToken(context.params.itemId);
+    const itemId = identity.canonical;
     if (!itemId) {
       return fail('itemId is required.', 400);
     }
 
     const stateId = getStateIdFromRequest(request);
     const state = await loadState({ stateId, skipSync: true });
-    const item = state.items.find((entry) => entry.id === itemId || entry.barcode === itemId);
+    const item = state.items.find((entry) => identity.variants.includes(entry.id) || identity.variants.includes(entry.barcode));
     if (!item) {
       return fail('Item not found.', 404);
     }
@@ -136,7 +136,7 @@ export async function PATCH(
       return fail('Only admin, manager, or manufacturing manager can assign workers.', 403);
     }
 
-    const itemId = stripDualQrSuffix(context.params.itemId);
+    const itemId = stripPieceSuffix(context.params.itemId);
     if (!itemId) {
       return fail('itemId is required.', 400);
     }

@@ -779,6 +779,7 @@ function DashboardPageContent() {
   const [teamPage, setTeamPage] = useState(1);
   const [ordersList, setOrdersList] = useState<OrdersListPayload | null>(null);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersRefreshTick, setOrdersRefreshTick] = useState(0);
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
   const [orderDatePreset, setOrderDatePreset] = useState<OrderDatePreset>('all');
   const [orderDateFrom, setOrderDateFrom] = useState('');
@@ -854,9 +855,11 @@ function DashboardPageContent() {
   const [actionStates, setActionStates] = useState<Record<string, 'processing' | 'success'>>({});
   const optimisticPatchesRef = useRef<Record<string, { timestamp: number, patch: any }>>({});
   const [syncingOrders, setSyncingOrders] = useState(false);
+  const [backgroundRefreshing, setBackgroundRefreshing] = useState(false);
   const activeOrderIdRef = useRef<string | null>(null);
   const dashboardLoadSeqRef = useRef(0);
   const dashboardRefreshInFlightRef = useRef(false);
+  const dashboardSignalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -1042,6 +1045,8 @@ function DashboardPageContent() {
     if (!silent) {
       setLoading(true);
       setError(null);
+    } else {
+      setBackgroundRefreshing(true);
     }
     try {
       const dashboardPath = forceSync ? '/api/dashboard?sync=1' : '/api/dashboard';
@@ -1088,6 +1093,8 @@ function DashboardPageContent() {
       dashboardRefreshInFlightRef.current = false;
       if (!silent) {
         setLoading(false);
+      } else {
+        setBackgroundRefreshing(false);
       }
     }
   }, [redirectToLogin, showNotice, canManageTeamUsers]);
@@ -1109,14 +1116,20 @@ function DashboardPageContent() {
     const before = payload;
 
     setSyncingOrders(true);
-    showNotice('info', 'Syncing latest orders from Shopify...', { persist: true });
+    const syncToastId = 'orders-sync-status';
+    showNotice('info', 'Syncing latest orders from Shopify...', { persist: true, id: syncToastId });
     try {
       const data = await loadDashboard(stateId, true, true);
       if (data) {
-        showNotice('success', summarizeOrderSync(before, data), { durationMs: 4200 });
+        setOrdersRefreshTick((value) => value + 1);
+        showNotice('success', `${summarizeOrderSync(before, data)} Displayed order rows are refreshing now.`, { durationMs: 4200, id: syncToastId });
       } else {
-        showNotice('info', 'Sync did not finish. Keeping the current dashboard state.', { durationMs: 3600 });
+        showNotice('info', 'Sync did not finish. Keeping the current dashboard state.', { durationMs: 3600, id: syncToastId });
       }
+    } catch (err) {
+      const message = (err as Error).message || 'Sync failed.';
+      setError(message);
+      showNotice('error', message, { durationMs: 6000, id: syncToastId });
     } finally {
       setSyncingOrders(false);
     }
@@ -1162,8 +1175,10 @@ function DashboardPageContent() {
     
     channel
       .on('broadcast', { event: 'refresh' }, () => {
-        // Trigger a silent background refresh immediately
-        void loadDashboard(stateId, false, true);
+        if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
+        dashboardSignalTimerRef.current = setTimeout(() => {
+          void loadDashboard(stateId, false, true);
+        }, 450);
       })
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
@@ -1172,6 +1187,7 @@ function DashboardPageContent() {
       });
 
     return () => {
+      if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
       void client.removeChannel(channel);
     };
   }, [supabaseUrl, supabaseAnonKey, loadDashboard, stateId]);
@@ -3259,6 +3275,7 @@ function DashboardPageContent() {
         dateTo: orderDateRange.dateTo,
         page: String(orderPage),
         pageSize: String(WORKBENCH_ORDER_PAGE_SIZE),
+        refresh: String(ordersRefreshTick),
       });
       const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId);
       setOrdersList(next);
@@ -3276,7 +3293,7 @@ function DashboardPageContent() {
     } finally {
       setOrdersLoading(false);
     }
-  }, [orderDateRange.dateFrom, orderDateRange.dateTo, orderPage, orderStatusFilter, ordersTab, search, showNotice, stateId]);
+  }, [orderDateRange.dateFrom, orderDateRange.dateTo, orderPage, orderStatusFilter, ordersRefreshTick, ordersTab, search, showNotice, stateId]);
 
   useEffect(() => {
     if (viewTab !== 'orders') return;
@@ -3592,41 +3609,82 @@ function DashboardPageContent() {
     setError(null);
     try {
       const selectedRows = visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]);
-      let completed = 0;
-      const failures: string[] = [];
+      const routeRequests = selectedRows.map((row) => {
+        const candidates = (payload?.readyInventory || [])
+          .filter((inv) => String(inv.sku || '').trim() === String(row.sku || '').trim() && Number(inv.quantity || 0) > 0)
+          .sort((a, b) => {
+            const aExact = normalizeInventorySizeToken(a.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
+            const bExact = normalizeInventorySizeToken(b.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
+            if (aExact !== bExact) return aExact - bExact;
+            return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
+          });
+        const exactCandidate = candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(row.size));
+        if (nextStage === 'readyForQc' && !exactCandidate) {
+          throw new Error(`${row.order.orderNumber}/${row.sku}: QC routing is only available when the exact size exists in inventory.`);
+        }
+        const inventoryQuantityUsed = exactCandidate
+          ? Math.max(1, Math.min(Math.floor(Number(row.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
+          : 0;
+        return {
+          row,
+          matchedInventory: exactCandidate,
+          inventoryQuantityUsed,
+          request: {
+            itemId: row.id,
+            nextStage,
+            useInventory: !!exactCandidate,
+            inventoryId: exactCandidate?.id,
+            inventoryQuantityUsed,
+            workerId: currentUser?.id,
+          },
+        };
+      });
 
       const newStatuses: Record<string, any> = {};
       selectedRows.forEach(r => newStatuses[r.id] = { status: 'processing' });
       setBulkStatuses(prev => ({ ...prev, ...newStatuses }));
 
-      await pMap(selectedRows, async (row) => {
-        try {
-          await routeManufacturingItem(row, nextStage);
-          completed += 1;
-          setBulkStatuses(prev => ({ ...prev, [row.id]: { status: 'success' } }));
-        } catch (error) {
-          const msg = (error as Error).message || 'failed';
-          failures.push(`${row.order.orderNumber}/${row.sku}: ${msg}`);
-          setBulkStatuses(prev => ({ ...prev, [row.id]: { status: 'error', error: msg } }));
-        }
-      }, 6);
+      const progressToastId = 'bulk-routing-status';
+      showNotice('info', `Routing ${selectedRows.length} selected item(s) in one safe batch...`, { persist: true, id: progressToastId });
+
+      const result = await apiPost<{ items: ItemRow[]; count: number }>('/api/items/batch', {
+        action: 'bulk-route',
+        items: routeRequests.map((entry) => entry.request),
+      }, stateId);
+
+      (result.items || []).forEach((item) => {
+        applyItemPatch(item);
+        setBulkStatuses(prev => ({ ...prev, [item.id]: { status: 'success' } }));
+      });
+
+      routeRequests.forEach(({ matchedInventory, inventoryQuantityUsed }) => {
+        if (!matchedInventory) return;
+        applyInventoryPatch({
+          ...matchedInventory,
+          quantity: Math.max(0, Math.floor(Number(matchedInventory.quantity || 0)) - inventoryQuantityUsed),
+          isManualQuantity: true,
+        });
+      });
 
       setSelectedManufacturingItems({});
-      if (failures.length) {
-        showNotice('error', `Bulk routing partially completed (${completed} updated). First issue: ${failures[0]}`, { durationMs: 8000 });
-      } else {
-        showNotice('success', `Bulk routing completed (${completed} updated).`);
-      }
+      showNotice('success', `Bulk routing completed (${result.count || result.items?.length || 0} updated).`, { id: progressToastId });
+      void loadDashboard(stateId, false, true);
       setTimeout(() => setBulkStatuses({}), 3000);
     } catch (err) {
       const message = (err as Error).message || 'Bulk routing failed.';
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
-      setBulkStatuses({});
+      setBulkStatuses((prev) => {
+        const next = { ...prev };
+        selectedIds.forEach((id) => {
+          next[id] = { status: 'error', error: message };
+        });
+        return next;
+      });
     } finally {
       setSaving(false);
     }
-  }, [routeManufacturingItem, selectedManufacturingItemIds, selectedManufacturingItems, showNotice, visibleManufacturingRows]);
+  }, [applyInventoryPatch, applyItemPatch, currentUser?.id, loadDashboard, payload?.readyInventory, selectedManufacturingItemIds, selectedManufacturingItems, showNotice, stateId, visibleManufacturingRows]);
 
   const bulkQcDecision = useCallback(async (approved: boolean) => {
     const selectedIds = selectedManufacturingItemIds;
@@ -3888,6 +3946,7 @@ function DashboardPageContent() {
               <strong>{currentUser?.name || 'User'}</strong>
               <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
             </div>
+            {backgroundRefreshing ? <span className="user-chip"><span className="notice-spinner" aria-hidden="true" /> Refreshing data</span> : null}
             <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
             <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
           </div>
@@ -3937,6 +3996,7 @@ function DashboardPageContent() {
               <strong>{currentUser?.name || 'User'}</strong>
               <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
             </div>
+            {backgroundRefreshing ? <span className="user-chip"><span className="notice-spinner" aria-hidden="true" /> Refreshing data</span> : null}
             <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
             <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
           </div>
@@ -3948,7 +4008,7 @@ function DashboardPageContent() {
           <div className="toast-container">
             {toasts.map(toast => (
               <div key={toast.id} className={`floating-notice notice-${toast.type}`}>
-                {syncingOrders && toast.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
+                {(syncingOrders || backgroundRefreshing) && toast.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
                 <span>{toast.message}</span>
                 <button className="toast-close" onClick={() => dismissToast(toast.id)}>✕</button>
               </div>
@@ -5062,6 +5122,7 @@ function DashboardPageContent() {
             <strong>{currentUser?.name || 'User'}</strong>
             <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
           </div>
+          {backgroundRefreshing ? <span className="user-chip"><span className="notice-spinner" aria-hidden="true" /> Refreshing data</span> : null}
           <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
           <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
         </div>
@@ -5082,7 +5143,7 @@ function DashboardPageContent() {
         <div className="toast-container">
           {toasts.map(toast => (
             <div key={toast.id} className={`floating-notice notice-${toast.type}`}>
-              {syncingOrders && toast.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
+              {(syncingOrders || backgroundRefreshing) && toast.type === 'info' ? <span className="notice-spinner" aria-hidden="true" /> : null}
               <span>{toast.message}</span>
               <button className="toast-close" onClick={() => dismissToast(toast.id)}>✕</button>
             </div>

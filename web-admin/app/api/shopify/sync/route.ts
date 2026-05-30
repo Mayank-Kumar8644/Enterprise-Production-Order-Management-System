@@ -1,6 +1,7 @@
 import { fail, ok } from '@/lib/server/http';
 import { WEB_ADMIN_API_KEY, SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
 import { loadState } from '@/lib/server/state';
+import { broadcastRefreshSignal } from '@/lib/server/normalizedDb';
 
 const hasValidSyncKey = (request: Request) => {
   if (!WEB_ADMIN_API_KEY) return true;
@@ -15,6 +16,7 @@ export async function GET(request: Request) {
 
   try {
     const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, forceSync: true });
+    await broadcastRefreshSignal();
     return ok({
       stateId: SHOPIFY_CACHE_STATE_ID,
       orders: state.orders.length,

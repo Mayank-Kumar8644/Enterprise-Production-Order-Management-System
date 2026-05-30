@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
 import type { AppState, DashboardStats, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
+import { normalizeScannedItemToken } from '../shared/itemIdentity';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 export let supabase: SupabaseClient | null = null;
@@ -810,6 +811,7 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
   const mergedItems = await mergeItemRowsForShopifySync(items);
   await safeUpsert('indubindu_orders', mergedOrders, 'id');
   await safeUpsert('indubindu_order_items', mergedItems, 'id');
+  await broadcastRefreshSignal();
   return true;
 }
 
@@ -1967,17 +1969,43 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
 export async function updateItemInDb(itemId: string, payload: Record<string, any>) {
   getSupabase();
   if (!supabase) return null;
-  const id = normalizeText(itemId);
+  const identity = normalizeScannedItemToken(itemId);
+  const id = identity.canonical;
   if (!id) throw new Error('itemId is required.');
 
   let { data: existing, error: existingError } = await supabase
     .from('indubindu_order_items')
     .select('*')
-    .or(`id.eq.${id},barcode.eq.${id}`)
+    .eq('id', id)
     .maybeSingle();
   if (existingError) {
     if (okTableMissing(existingError)) return null;
     throw new Error(existingError.message);
+  }
+
+  if (!existing) {
+    const barcodeLookup = await supabase
+      .from('indubindu_order_items')
+      .select('*')
+      .eq('barcode', id)
+      .maybeSingle();
+    if (barcodeLookup.error) {
+      if (okTableMissing(barcodeLookup.error)) return null;
+      throw new Error(barcodeLookup.error.message);
+    }
+    existing = barcodeLookup.data;
+  }
+  if (!existing && identity.hadPieceSuffix) {
+    const normalizedLookup = await supabase
+      .from('indubindu_order_items')
+      .select('*')
+      .or(`id.eq.${identity.canonical},barcode.eq.${identity.canonical}`)
+      .maybeSingle();
+    if (normalizedLookup.error) {
+      if (okTableMissing(normalizedLookup.error)) return null;
+      throw new Error(normalizedLookup.error.message);
+    }
+    existing = normalizedLookup.data;
   }
   if (!existing) {
     const source = payload.batch && typeof payload.batch === 'object' && !Array.isArray(payload.batch)
@@ -1986,6 +2014,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const orderId = normalizeText(source.orderId || source.order_id);
     const orderNumber = normalizeText(source.orderNumber || source.order_number);
     const candidateTokens = Array.from(new Set([
+      ...identity.variants,
       id,
       normalizeText(source.id),
       normalizeText(source.barcode),
@@ -2346,6 +2375,36 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   }
   await broadcastRefreshSignal();
   return data ? mapDbItem(data) : null;
+}
+
+export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {
+  getSupabase();
+  if (!supabase) return null;
+
+  const normalizedRequests = requests.map((entry) => ({
+    itemId: normalizeScannedItemToken(entry.itemId || entry.id).canonical,
+    nextStage: normalizeText(entry.nextStage),
+    useInventory: !!entry.useInventory,
+    inventoryId: normalizeText(entry.inventoryId) || null,
+    inventoryQuantityUsed: Math.max(0, Math.floor(Number(entry.inventoryQuantityUsed || 0))),
+    workerId: entry.workerId ? Number(entry.workerId) : null,
+  }));
+
+  if (!normalizedRequests.length) throw new Error('At least one item is required.');
+  if (normalizedRequests.length > 200) throw new Error('A maximum of 200 items can be routed at once.');
+
+  const invalid = normalizedRequests.find((entry) => !entry.itemId || !['readyForCutting', 'readyForQc'].includes(entry.nextStage));
+  if (invalid) throw new Error('Each route request needs an itemId and a valid nextStage.');
+
+  const { data, error } = await supabase.rpc('indubindu_bulk_route_items', {
+    route_requests: normalizedRequests,
+  });
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  await broadcastRefreshSignal();
+  return Array.isArray(data) ? data.map((row) => mapDbItem(row)) : [];
 }
 
 
