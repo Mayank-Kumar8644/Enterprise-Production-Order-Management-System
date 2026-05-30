@@ -63,7 +63,6 @@ export const WorkerDashboard = () => {
   const [search, setSearch]       = useState('');
   const [loading, setLoading]     = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [stageFilter, setStageFilter] = useState<'all' | 'readyForStitching' | 'inStitching' | 'readyForRework' | 'inRework'>('all');
   const [activeTab, setActiveTab] = useState<'queue' | 'insights'>('queue');
   const [completedItems, setCompletedItems] = useState<ManufacturingItem[]>([]);
   const [completedLoading, setCompletedLoading] = useState(false);
@@ -72,9 +71,6 @@ export const WorkerDashboard = () => {
   const [completedPage, setCompletedPage] = useState(1);
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
-  const stageFilterOptions = user?.role === 'tailor'
-    ? ['all', 'readyForStitching', 'inStitching', 'readyForRework', 'inRework'] as const
-    : ([] as const);
 
   const fetchQueue = useCallback(async () => {
     try {
@@ -129,9 +125,6 @@ export const WorkerDashboard = () => {
     }
   }, [user, stagesForRole]);
 
-  useEffect(() => {
-    setStageFilter('all');
-  }, [user?.role]);
 
   useFocusEffect(
     useCallback(() => {
@@ -162,14 +155,10 @@ export const WorkerDashboard = () => {
   };
 
   const visibleItems = useMemo(() => {
-    let base = stageFilter === 'all' ? filtered : filtered.filter((item) => getEffectiveStage(item) === stageFilter);
-    // User Request: Hide confirmed orders from the "All" manufacturing view
-    if (stageFilter === 'all') {
-      base = base.filter(i => {
-        const effStage = getEffectiveStage(i);
-        return effStage !== 'confirmed' && effStage !== 'readyForRework';
-      });
-    }
+    let base = filtered.filter(i => {
+      const effStage = getEffectiveStage(i);
+      return effStage !== 'confirmed' && effStage !== 'readyForRework';
+    });
     // Only show items assigned to the current worker
     base = base.filter((i) => i.assignedWorkerId === user?.id);
     
@@ -182,7 +171,7 @@ export const WorkerDashboard = () => {
       });
     }
     return base;
-  }, [filtered, stageFilter, getEffectiveStage, user?.id, scannedBarcode]);
+  }, [filtered, getEffectiveStage, user?.id, scannedBarcode]);
 
   // Kolkata timezone-aware helpers for completed items filtering
   const getKolkataLocalDateString = (dateInput: Date | string) => {
@@ -565,24 +554,6 @@ export const WorkerDashboard = () => {
         </View>
       ) : (
         <>
-          {stageFilterOptions.length > 0 && (
-            <View style={s.stageFilterWrap}>
-              <Text style={s.stageFilterLabel}>Tailor queue filters</Text>
-              <View style={s.stageFilterRow}>
-                {stageFilterOptions.map((stage) => (
-                  <TouchableOpacity
-                    key={stage}
-                    style={[s.stageFilterChip, stageFilter === stage && s.stageFilterChipActive]}
-                    onPress={() => setStageFilter(stage)}
-                  >
-                    <Text style={[s.stageFilterChipText, stageFilter === stage && s.stageFilterChipTextActive]}>
-                      {stage === 'all' ? 'All' : STAGE_LABELS[stage] || stage}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          )}
 
           {/* Search */}
           <View style={s.searchBar}>
@@ -657,13 +628,7 @@ const s = StyleSheet.create({
   viewSwitchBtnActive: { backgroundColor: Colors.brand },
   viewSwitchText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.6 },
   viewSwitchTextActive: { color: Colors.white },
-  stageFilterWrap: { marginHorizontal: Spacing.xl, marginBottom: Spacing.sm, padding: Spacing.md, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, gap: 8 },
-  stageFilterLabel: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '800' },
-  stageFilterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  stageFilterChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: Radius.full, backgroundColor: Colors.bg0, borderWidth: 1, borderColor: Colors.border },
-  stageFilterChipActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
-  stageFilterChipText: { ...Typography.xs, color: Colors.textMuted, fontWeight: '700' },
-  stageFilterChipTextActive: { color: Colors.white },
+
 
   searchBar:     { marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   searchInput:   { backgroundColor: Colors.bg1, borderRadius: Radius.lg, paddingHorizontal: Spacing.lg, paddingVertical: 14, ...Typography.base, color: Colors.textPrimary, ...shadow },

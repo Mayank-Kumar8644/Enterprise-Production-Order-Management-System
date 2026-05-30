@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ActivityIndicator, Image,
+  View, Text, TouchableOpacity, ActivityIndicator, Image,
   Alert, KeyboardAvoidingView, Platform, StyleSheet,
   ScrollView,
   NativeModules,
@@ -10,10 +10,9 @@ import { supabaseClient } from '../../../lib/supabase';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { APP_NAME, APP_TAGLINE } from '../../../constants/appConfig';
 import { Colors, Radius, Typography } from '../../../theme';
-import auth, { FirebaseAuthTypes, GoogleAuthProvider } from '@react-native-firebase/auth';
+import auth, { GoogleAuthProvider } from '@react-native-firebase/auth';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 
-const normalizePhone = (phone: string) => `+91${phone.replace(/\D/g, '').slice(-10)}`;
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
 const getNativeGoogleAuth = () => NativeModules.InduGoogleAuth as undefined | {
@@ -48,8 +47,6 @@ type TeamUserRow = {
 };
 
 const normalizeEmail = (value: unknown) => String(value || '').trim().toLowerCase();
-const normalizePhoneLast10 = (value: unknown) => String(value || '').replace(/\D/g, '').slice(-10);
-const normalizePhoneDigits = (value: unknown) => String(value || '').replace(/\D/g, '');
 const REQUEST_TIMEOUT_MS = 12000;
 
 async function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
@@ -95,13 +92,6 @@ const loadTeamUsers = async () => {
   return (data || []).map((row: TeamUserRow) => mapTeamUser(row));
 };
 
-const matchesPhone = (rowPhone: string, phone: string) => {
-  const rowDigits = normalizePhoneDigits(rowPhone).slice(-10);
-  const targetDigits = normalizePhoneDigits(phone).slice(-10);
-  if (!rowDigits || !targetDigits) return false;
-  return rowDigits === targetDigits;
-};
-
 const toLoginUser = (teamUser: ReturnType<typeof mapTeamUser>) => ({
   id: teamUser.id,
   name: teamUser.name,
@@ -110,15 +100,6 @@ const toLoginUser = (teamUser: ReturnType<typeof mapTeamUser>) => ({
   email: teamUser.email,
   employeeId: teamUser.employeeId,
 });
-
-const loadTeamUserByPhone = async (phone: string) => {
-  const clean = normalizePhoneLast10(phone);
-  if (!clean) return null;
-
-  const users = await loadTeamUsers();
-  if (!users) return null;
-  return users.find((user: ReturnType<typeof mapTeamUser>) => matchesPhone(user.phone, clean)) || null;
-};
 
 const loadTeamUserByEmail = async (email: string) => {
   const clean = normalizeEmail(email);
@@ -130,143 +111,12 @@ const loadTeamUserByEmail = async (email: string) => {
 };
 
 export const LoginScreen = () => {
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [otp, setOtp] = useState('');
-  const [confirmation, setConfirmation] = useState<FirebaseAuthTypes.ConfirmationResult | null>(null);
-  const [step, setStep] = useState<'choice' | 'phone' | 'otp'>('choice');
   const [loading, setLoading] = useState(false);
   const [loadingMessage, setLoadingMessage] = useState('');
-  const otpInputRef = useRef<TextInput>(null);
 
   const { login } = useAuthStore();
 
-  const otpDigits = useMemo(() => {
-    const digits = otp.slice(0, 6).split('');
-    while (digits.length < 6) digits.push('');
-    return digits;
-  }, [otp]);
-
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-    try {
-      auth().settings.appVerificationDisabledForTesting = false;
-      auth().settings.forceRecaptchaFlowForTesting = false;
-    } catch (e) {
-      console.log('Firebase auth settings could not be applied.');
-    }
-  }, []);
-
-  const focusOtpInput = () => {
-    otpInputRef.current?.focus();
-  };
-
-  const resetOtpFlow = () => {
-    setPhoneNumber('');
-    setOtp('');
-    setConfirmation(null);
-  };
-
-  const startOtpFlow = () => {
-    resetOtpFlow();
-    setStep('phone');
-  };
-
-  const returnToChoice = () => {
-    resetOtpFlow();
-    setStep('choice');
-  };
-
-  const returnToPhone = () => {
-    setOtp('');
-    setConfirmation(null);
-    setStep('phone');
-  };
-
-  const handleRequestOtp = async () => {
-    if (phoneNumber.length !== 10) {
-      Alert.alert('Invalid Number', 'Please enter a valid 10-digit Indian phone number.');
-      return;
-    }
-
-    setLoading(true);
-    setLoadingMessage('Validating phone number...');
-    try {
-      const normalizedPhone = normalizePhone(phoneNumber);
-      if (!supabaseClient) {
-        throw new Error('Backend connection is unavailable.');
-      }
-      const teamUser = await loadTeamUserByPhone(normalizedPhone);
-      if (!teamUser) {
-        throw new Error('Phone number is not registered in the production team list.');
-      }
-      if (!APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
-        throw new Error('This account is not allowed in the mobile app.');
-      }
-
-      setLoadingMessage('Sending verification code...');
-      const nextConfirmation = await withTimeout(
-        auth().signInWithPhoneNumber(normalizePhone(phoneNumber)),
-        'Firebase OTP request',
-      );
-      setConfirmation(nextConfirmation);
-      Alert.alert('OTP sent', 'Firebase OTP has been sent.');
-      setOtp('');
-      setStep('otp');
-      focusOtpInput();
-    } catch (error: any) {
-      const code = String(error?.code || '');
-      const backendMessage = String(error?.response?.data?.message || '').trim();
-      const message = backendMessage || String(error?.message || 'Unable to send OTP.');
-      if (code.includes('missing-activity-for-recaptcha') || message.toLowerCase().includes('recaptcha')) {
-        Alert.alert('Verification required', 'Firebase needs to verify this device before sending the code.');
-      } else {
-        Alert.alert('OTP request failed', message);
-      }
-    } finally {
-      setLoading(false);
-      setLoadingMessage('');
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    if (otp.length !== 6) {
-      Alert.alert('Invalid OTP', 'Please enter the 6-digit code.');
-      return;
-    }
-
-    setLoading(true);
-    setLoadingMessage('Verifying code...');
-    try {
-      if (confirmation) {
-        await withTimeout(
-          (confirmation as FirebaseAuthTypes.ConfirmationResult).confirm(otp),
-          'OTP verification',
-        );
-        const teamUser = await loadTeamUserByPhone(normalizePhone(phoneNumber));
-        if (!teamUser) {
-          throw new Error('Phone number is not registered in the production team list.');
-        }
-        if (!teamUser.isActive || !APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
-          throw new Error('This account is not allowed in the mobile app.');
-        }
-        const firebaseUser = auth().currentUser;
-        const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
-        setLoadingMessage('Refreshing team list...');
-        await refreshActiveDatabase().catch(() => undefined);
-        login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
-      } else {
-        throw new Error('OTP session expired. Please request a new code.');
-      }
-    } catch (e: any) {
-      Alert.alert('Sign In Failed', readableSignInError(e, 'Invalid code'));
-    } finally {
-      setLoading(false);
-      setLoadingMessage('');
-    }
-  };
-
   const handleGoogleSignIn = async () => {
-
     if (!googleSignInEnabled) {
       Alert.alert('Google sign-in unavailable', 'Google client ID is missing from the build.');
       return;
@@ -334,110 +184,18 @@ export const LoginScreen = () => {
             </View>
 
             <View style={s.card}>
-              {step === 'choice' ? (
-                <>
-                  <Text style={s.cardTitle}>Choose sign in method</Text>
-                  <Text style={s.cardSubtitle}>Use Google for faster access or OTP with your registered phone number.</Text>
+              <Text style={s.cardTitle}>Sign In</Text>
+              <Text style={s.cardSubtitle}>Use your registered Google account to access the app.</Text>
 
-                  <TouchableOpacity
-                    style={[s.googlePrimaryBtn, loading && s.btnLoading]}
-                    onPress={handleGoogleSignIn}
-                    disabled={loading}
-                    activeOpacity={0.9}
-                  >
-                    <GoogleMark />
-                    <Text style={s.googlePrimaryText}>Sign in with Google</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[s.otpPrimaryBtn, loading && s.btnLoading]}
-                    onPress={startOtpFlow}
-                    disabled={loading}
-                    activeOpacity={0.9}
-                  >
-                    <Text style={s.otpPrimaryText}>Sign in with OTP</Text>
-                  </TouchableOpacity>
-                </>
-              ) : (
-                <>
-                  <Text style={s.cardTitle}>{step === 'phone' ? 'Enter phone number' : 'Verify OTP'}</Text>
-                  <Text style={s.cardSubtitle}>
-                    {step === 'phone'
-                      ? 'Enter your registered employee number to receive a Firebase OTP.'
-                      : 'Enter the 6-digit code sent to your phone.'}
-                  </Text>
-
-                  {step === 'phone' ? (
-                    <View style={s.inputWrapper}>
-                      <View style={s.prefix}><Text style={s.prefixText}>+91</Text></View>
-                      <TextInput
-                        style={s.input}
-                        placeholder="9999999999"
-                        placeholderTextColor={Colors.textSecondary}
-                        keyboardType="phone-pad"
-                        maxLength={10}
-                        value={phoneNumber}
-                        onChangeText={setPhoneNumber}
-                        autoFocus
-                      />
-                    </View>
-                  ) : (
-                    <View style={s.otpWrap}>
-                      <TextInput
-                        ref={otpInputRef}
-                        style={s.otpHiddenInput}
-                        placeholder="Enter OTP"
-                        placeholderTextColor={Colors.textDisabled}
-                        keyboardType="number-pad"
-                        returnKeyType="done"
-                        blurOnSubmit={false}
-                        maxLength={6}
-                        value={otp}
-                        onChangeText={(text) => setOtp(text.replace(/\D/g, '').slice(0, 6))}
-                        onSubmitEditing={focusOtpInput}
-                        secureTextEntry={false}
-                        textContentType="oneTimeCode"
-                        autoComplete="sms-otp"
-                        editable={!loading}
-                        autoFocus
-                      />
-                      <View style={s.otpBoxesRow}>
-                        {otpDigits.map((digit, index) => {
-                          const isActive = index === Math.min(otp.length, 5);
-                          return (
-                            <TouchableOpacity
-                              key={index}
-                              activeOpacity={0.9}
-                              onPress={focusOtpInput}
-                              style={[s.otpBox, isActive && s.otpBoxActive]}
-                            >
-                              <Text style={[s.otpBoxText, !digit && s.otpBoxPlaceholderText]}>{digit || '•'}</Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  )}
-
-                  <TouchableOpacity
-                    style={[s.btn, loading && s.btnLoading]}
-                    onPress={step === 'phone' ? handleRequestOtp : handleVerifyOtp}
-                    disabled={loading}
-                  >
-                    {loading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.btnText}>{step === 'phone' ? 'Send OTP' : 'Sign In'}</Text>}
-                  </TouchableOpacity>
-
-                  {step === 'phone' ? (
-                    <TouchableOpacity onPress={returnToChoice} disabled={loading} style={s.backBtn}>
-                      <Text style={s.backText}>Back to sign-in options</Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <TouchableOpacity onPress={returnToPhone} disabled={loading} style={s.backBtn}>
-                      <Text style={s.backText}>Change phone number</Text>
-                    </TouchableOpacity>
-                  )}
-                </>
-              )}
+              <TouchableOpacity
+                style={[s.googlePrimaryBtn, loading && s.btnLoading]}
+                onPress={handleGoogleSignIn}
+                disabled={loading}
+                activeOpacity={0.9}
+              >
+                <GoogleMark />
+                <Text style={s.googlePrimaryText}>Sign in with Google</Text>
+              </TouchableOpacity>
             </View>
 
             <View style={s.footer}>
@@ -477,35 +235,14 @@ const s = StyleSheet.create({
   brandTag:  { ...Typography.xs, color: Colors.textMuted, marginTop: 10, letterSpacing: 1, textTransform: 'uppercase' },
 
   card:      { backgroundColor: Colors.bg1, padding: 24, borderRadius: Radius.xl, borderWidth: 1, borderColor: Colors.border },
-  modeRow:   { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, paddingHorizontal: 16, paddingVertical: 14, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border },
-  modeLabel: { ...Typography.sm, color: Colors.textPrimary, fontWeight: '800' },
-  modeHint:  { ...Typography.xs, color: Colors.textMuted, marginTop: 4 },
   cardTitle: { ...Typography.xl, color: Colors.textPrimary, fontWeight: '800' },
   cardSubtitle: { ...Typography.sm, color: Colors.textMuted, marginTop: 8, marginBottom: 18, lineHeight: 22 },
-  inputWrapper: { flexDirection: 'row', alignItems: 'center', backgroundColor: Colors.bg0, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border },
-  prefix:    { paddingHorizontal: 15, borderRightWidth: 1, borderRightColor: Colors.border },
-  prefixText:{ ...Typography.base, color: Colors.textSecondary, fontWeight: '700' },
-  input:     { flex: 1, padding: 15, ...Typography.base, color: Colors.textPrimary },
-  otpWrap:   { marginBottom: 0, width: '100%' },
-  otpHiddenInput: { position: 'absolute', opacity: 0.01, width: 1, height: 1, left: 0, top: 0 },
-  otpBoxesRow: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: Colors.bg0, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, paddingHorizontal: 8, paddingVertical: 10, minHeight: 76, alignItems: 'center', gap: 6 },
-  otpBox:    { flex: 1, maxWidth: 52, height: 52, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, backgroundColor: Colors.white, alignItems: 'center', justifyContent: 'center' },
-  otpBoxActive: { borderColor: Colors.brand, backgroundColor: Colors.brandDim },
-  otpBoxText: { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
-  otpBoxPlaceholderText: { color: Colors.textDisabled },
 
-  btn:       { backgroundColor: Colors.brand, marginTop: 14, paddingVertical: 16, borderRadius: Radius.md, alignItems: 'center' },
   btnLoading:{ opacity: 0.7 },
-  btnText:   { color: Colors.white, ...Typography.base, fontWeight: '800' },
   googlePrimaryBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 12, backgroundColor: Colors.white, paddingVertical: 16, borderRadius: Radius.md, borderWidth: 1, borderColor: Colors.border, marginTop: 8 },
   googleMark: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
   googleLogo: { width: 24, height: 24 },
   googlePrimaryText: { color: Colors.textPrimary, ...Typography.base, fontWeight: '800' },
-  otpPrimaryBtn: { backgroundColor: Colors.bg0, paddingVertical: 16, borderRadius: Radius.md, alignItems: 'center', borderWidth: 1, borderColor: Colors.border, marginTop: 14 },
-  otpPrimaryText: { color: Colors.textPrimary, ...Typography.base, fontWeight: '800' },
-
-  backBtn:   { marginTop: 20, alignItems: 'center' },
-  backText:  { color: Colors.textMuted, ...Typography.sm },
 
   footer:    { marginTop: 28, alignItems: 'center' },
   footerText:{ ...Typography.xs, color: Colors.textDisabled, fontWeight: '600' },

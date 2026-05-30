@@ -4,7 +4,6 @@ import { View, StyleSheet, Animated, Easing, Platform, Image } from 'react-nativ
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Device from 'expo-device';
-import * as Notifications from 'expo-notifications';
 import { RootNavigator } from './src/navigation/RootNavigator';
 import { useAuthStore } from './src/store/useAuthStore';
 import { useShopifyAutoSync } from './src/hooks/useShopifyAutoSync';
@@ -12,32 +11,6 @@ import { Colors } from './src/theme';
 
 const queryClient = new QueryClient();
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
-});
-
-const requestNotificationPermission = async () => {
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'default',
-      importance: Notifications.AndroidImportance.DEFAULT,
-      lightColor: Colors.brand,
-      vibrationPattern: [0, 250, 160, 250],
-    });
-  }
-
-  if (!Device.isDevice) return;
-  const current = await Notifications.getPermissionsAsync();
-  if (!current.granted) {
-    await Notifications.requestPermissionsAsync();
-  }
-};
 
 type LoadingScreenProps = {
   done: boolean;
@@ -97,9 +70,6 @@ export default function App() {
   const handleLoadingEnd = useCallback(() => setShowLoading(false), []);
   useShopifyAutoSync(hasHydrated);
 
-  useEffect(() => {
-    requestNotificationPermission().catch(() => undefined);
-  }, []);
 
   useEffect(() => {
     if (!hasHydrated) {
