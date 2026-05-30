@@ -3,6 +3,7 @@ import type { FactoryNotification, FactoryStats, FabricInventory, InventoryMatch
 import { seedFabricInventory, seedInventory, seedItems, seedOrders, seedUsers } from './seedData';
 import { getDataMode, type DataMode } from '../store/useDataModeStore';
 import { supabaseClient, supabaseWriteClient } from '../lib/supabase';
+import { stripPieceSuffix } from '../utils/itemIdentity';
 
 export type MockDatabase = {
   users: User[];
@@ -580,7 +581,7 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
 
   const normalizeLookupToken = (value: unknown) => {
     const rawStr = String(value || '').trim();
-    const stripped = rawStr.replace(/(?:::|-)(?:KK|KP)$/i, '');
+    const stripped = stripPieceSuffix(rawStr);
     return normalizeUpperToken(stripped);
   };
 
@@ -850,7 +851,7 @@ const isDualSetSku = (value: unknown) => DUAL_SET_PATTERN.test(String(value || '
 
 const buildDualQrAlias = (barcode: string, piece: 'KK' | 'KP') => `${String(barcode || '').trim()}::${piece}`;
 
-const stripDualQrAlias = (value: string) => String(value || '').trim().replace(/(?:::|-)(?:KK|KP)$/i, '');
+const stripDualQrAlias = (value: string) => stripPieceSuffix(value);
 
 const extractBundleOrdinalFromItemId = (itemId: string) => {
   const match = String(itemId || '').match(/-(\d+)$/);

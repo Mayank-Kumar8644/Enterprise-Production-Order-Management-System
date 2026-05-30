@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { normalizeScannedItemToken } from '../utils/itemIdentity';
 
 interface ScanState {
   scannedBarcode: string | null;
@@ -17,8 +18,10 @@ export const useScanStore = create<ScanState>((set, get) => ({
   clearScan: () => set({ scannedBarcode: null, scannedAt: null, scannedBy: null }),
   hasValidScanFor: (barcode, maxAgeMs = 5 * 60 * 1000) => {
     const { scannedBarcode, scannedAt } = get();
-    const expected = String(barcode || '').trim().toLowerCase();
-    const actual = String(scannedBarcode || '').trim().toLowerCase();
+    const expectedIdentity = normalizeScannedItemToken(barcode);
+    const actualIdentity = normalizeScannedItemToken(scannedBarcode);
+    const expected = expectedIdentity.canonical.toLowerCase();
+    const actual = actualIdentity.canonical.toLowerCase();
     if (!expected || !actual || actual !== expected || !scannedAt) return false;
     return Date.now() - scannedAt <= maxAgeMs;
   },

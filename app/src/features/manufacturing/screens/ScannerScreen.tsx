@@ -8,6 +8,7 @@ import { useScanStore } from '../../../store/useScanStore';
 import { apiClient } from '../../../api/client';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
+import { stripPieceSuffix } from '../../../utils/itemIdentity';
 
 export const ScannerScreen = () => {
   const [permission, requestPermission] = useCameraPermissions();
@@ -39,8 +40,6 @@ export const ScannerScreen = () => {
     }
   };
 
-  const stripDualQrSuffix = (value: string) => String(value || '').trim().replace(/(?:::|-)(?:KK|KP)$/i, '');
-
   const extractScanTokens = (value: string) => {
     const tokens = new Set<string>();
 
@@ -51,9 +50,9 @@ export const ScannerScreen = () => {
       const compact = token.replace(/\s+/g, '');
       const decoded = decodeSafe(token);
       const decodedCompact = decoded.replace(/\s+/g, '');
-      const stripped = stripDualQrSuffix(token);
+      const stripped = stripPieceSuffix(token);
       const strippedCompact = stripped.replace(/\s+/g, '');
-      const decodedStripped = stripDualQrSuffix(decoded);
+      const decodedStripped = stripPieceSuffix(decoded);
       const decodedStrippedCompact = decodedStripped.replace(/\s+/g, '');
 
       [
