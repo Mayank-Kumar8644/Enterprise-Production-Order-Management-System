@@ -101,17 +101,26 @@ export async function GET(request: Request, { params }: { params: { workerId: st
 
     if (assignedItemsErr) throw new Error(assignedItemsErr.message);
 
-    // 4. Query recent items completed by this worker in the last two months
-    // Combine updated_at index date range with JSONB containment to query 100% database-side.
-    // This executes extremely fast (under 750ms) and fetches only completed records.
-    const twoMonthsAgo = new Date();
-    twoMonthsAgo.setMonth(twoMonthsAgo.getMonth() - 2);
+    // 4. Query recent completed items via the indubindu_worker_wage_events ledger
+    // This is the absolute most efficient way: it retrieves only the item IDs completed
+    // by this worker within the 2-month window via indexes, then fetches item details
+    // using primary key lookups, bypassing any expensive table scans or JSONB filters.
+    const { data: wageEvents, error: wageEventsErr } = await supabase
+      .from('indubindu_worker_wage_events')
+      .select('item_id')
+      .eq('worker_id', workerId)
+      .gte('work_date', startOfRollingStr);
 
-    const { data: completedItems, error: completedItemsErr } = await supabase
-      .from('indubindu_order_items')
-      .select('*')
-      .gte('updated_at', twoMonthsAgo.toISOString())
-      .contains('raw', { stageTimeline: [{ workerId: workerId }] });
+    if (wageEventsErr) throw new Error(wageEventsErr.message);
+
+    const completedItemIds = [...new Set((wageEvents || []).map((e: any) => e.item_id))].filter(Boolean);
+
+    const { data: completedItems, error: completedItemsErr } = completedItemIds.length > 0
+      ? await supabase
+          .from('indubindu_order_items')
+          .select('*')
+          .in('id', completedItemIds)
+      : { data: [], error: null };
 
     if (completedItemsErr) throw new Error(completedItemsErr.message);
 
