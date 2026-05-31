@@ -426,6 +426,47 @@ const getRawLineItems = (order: any) => {
   return [];
 };
 
+const inferProductType = (sku: string, pType: string, pName: string): string => {
+  const upperSku = String(sku || '').trim().toUpperCase();
+  const upperType = String(pType || '').trim().toUpperCase();
+  const lowerName = String(pName || '').trim().toLowerCase();
+
+  if (
+    upperSku.startsWith('KS') ||
+    upperType === 'KURTASET' ||
+    lowerName.includes('set of') ||
+    lowerName.includes('kurta set') ||
+    lowerName.includes('kurta pants') ||
+    lowerName.includes('kurta & pants') ||
+    lowerName.includes('kurta & palazzo') ||
+    lowerName.includes('kurta palazzo') ||
+    lowerName.includes('kurta & salwar') ||
+    lowerName.includes('kurta salwar') ||
+    lowerName.includes('kurta plazo') ||
+    lowerName.includes('kurta & plazo')
+  ) {
+    return 'kurta_set';
+  }
+
+  if (
+    upperSku.startsWith('SD') ||
+    upperType === 'SAREES' ||
+    lowerName.includes('saree dress') ||
+    lowerName.includes('saree') ||
+    lowerName.includes('sari')
+  ) {
+    return 'saree_dress';
+  }
+
+  if (lowerName.includes('dress') || upperType === 'DRESS') return 'dress';
+  if (lowerName.includes('top') || upperType === 'TOP') return 'top';
+  if (lowerName.includes('pants') || lowerName.includes('plazo') || lowerName.includes('palazzo') || upperType === 'PANTS') return 'pants';
+  if (lowerName.includes('jacket') || upperType === 'JACKET') return lowerName.includes('full') ? 'jackets_full' : 'jackets_half';
+  if (lowerName.includes('kurta') || upperType === 'KURTA') return 'kurta';
+  
+  return upperType || '__misc__';
+};
+
 const buildOrderItemRowsFromRawOrder = (order: any) => {
   const orderId = normalizeText(order?.id);
   if (!orderId) return [];
@@ -461,11 +502,15 @@ const buildOrderItemRowsFromRawOrder = (order: any) => {
         const allocatedLinePrice = sourceLinePrice * orderPriceRatio;
         const unitPrice = Number((allocatedLinePrice / quantity).toFixed(2)) || previewLineItemUnitPrice(lineItem);
         const linePrice = quantity > 1 ? unitPrice : Number(allocatedLinePrice.toFixed(2));
+        const productName = normalizeText(lineItem?.title) || 'Shopify Item';
+        const inferredProductType = inferProductType(pieceCode || lineItem?.sku, undefined, productName);
+
         rows.push({
           id: stableItemId,
           order_id: orderId,
           order_number: orderNumber,
-          product_name: normalizeText(lineItem?.title) || 'Shopify Item',
+          product_name: productName,
+          product_type: inferredProductType,
           product_code: productCode || null,
           production_codes: productionCodes,
           sku: pieceCode || normalizeText(lineItem?.sku) || null,
