@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -767,13 +767,18 @@ function DashboardPageContent() {
   const [savingInventoryBulk, setSavingInventoryBulk] = useState(false);
   const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
+  const ordersRequestRef = useRef<{ controller: AbortController | null; sequence: number }>({ controller: null, sequence: 0 });
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearch(searchDraft);
-    }, 400);
-    return () => clearTimeout(timer);
+  const commitSearch = useCallback(() => {
+    const nextSearch = searchDraft.trim();
+    setSearch((current) => current === nextSearch ? current : nextSearch);
   }, [searchDraft]);
+
+  const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    commitSearch();
+  }, [commitSearch]);
 
   // Debounce inventory search so the useMemo filter runs once after typing stops, not on every keystroke
   useEffect(() => {
@@ -3467,6 +3472,10 @@ function DashboardPageContent() {
   }, [filteredOrderPageCount, orderPageDraft]);
 
   const loadOrdersPage = useCallback(async () => {
+    ordersRequestRef.current.controller?.abort();
+    const controller = new AbortController();
+    const sequence = ordersRequestRef.current.sequence + 1;
+    ordersRequestRef.current = { controller, sequence };
     setOrdersLoading(true);
     try {
       const paymentType = ordersTab === 'all' ? '' : ordersTab;
@@ -3483,8 +3492,10 @@ function DashboardPageContent() {
         pageSize: String(WORKBENCH_ORDER_PAGE_SIZE),
         refresh: String(ordersRefreshTick),
       });
-      const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId);
+      const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId, { signal: controller.signal });
+      if (ordersRequestRef.current.sequence !== sequence) return;
       setOrdersList(next);
+      setError(null);
       if (Number(next.page || orderPage) !== orderPage) {
         setOrderPage(Number(next.page || 1));
         setOrderPageDraft(String(Number(next.page || 1)));
@@ -3497,11 +3508,18 @@ function DashboardPageContent() {
         return rows;
       });
     } catch (err) {
+      if ((err as Error).name === 'AbortError' || ordersRequestRef.current.sequence !== sequence) return;
       const message = (err as Error).message || 'Unable to load orders.';
-      setError(message);
-      showNotice('error', message, { durationMs: 5000 });
+      if (!search) {
+        setError(message);
+        showNotice('error', message, { durationMs: 5000 });
+      } else {
+        showNotice('error', 'Search failed. Previous results are still visible.', { durationMs: 3500 });
+      }
     } finally {
-      setOrdersLoading(false);
+      if (ordersRequestRef.current.sequence === sequence) {
+        setOrdersLoading(false);
+      }
     }
   }, [orderDateRange.dateFrom, orderDateRange.dateTo, orderPage, orderStatusFilter, ordersRefreshTick, ordersTab, search, showNotice, stateId]);
 
@@ -4312,7 +4330,11 @@ function DashboardPageContent() {
                     placeholder="Search order, customer, SKU"
                     value={searchDraft}
                     onChange={(event) => setSearchDraft(event.target.value)}
+                    onKeyDown={handleSearchKeyDown}
                   />
+                  <button className="solid-btn" type="button" onClick={commitSearch} disabled={ordersLoading}>
+                    Search
+                  </button>
                   <select value={orderStatusFilter} onChange={(event) => setOrderStatusFilter(event.target.value as OrderStatusFilter)}>
                     <option value="all">All statuses</option>
                     <option value="pendingConfirmation">Pending confirmation</option>
@@ -5401,7 +5423,11 @@ function DashboardPageContent() {
               placeholder="Search order/customer/phone/SKU"
               value={searchDraft}
               onChange={(event) => setSearchDraft(event.target.value)}
+              onKeyDown={handleSearchKeyDown}
             />
+            <button className="solid-btn" type="button" onClick={commitSearch}>
+              Search
+            </button>
             <div className="filter-grid">
               <select value={filterPayment} onChange={(e) => setFilterPayment(e.target.value as 'all' | 'cod' | 'prepaid')}>
                 <option value="all">All Payments</option>

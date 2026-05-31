@@ -27,10 +27,11 @@ async function parseApiPayload(response: Response): Promise<any> {
   };
 }
 
-export async function apiGet<T>(url: string, stateId?: WebStateId): Promise<T> {
+export async function apiGet<T>(url: string, stateId?: WebStateId, options?: { signal?: AbortSignal }): Promise<T> {
   const response = await fetch(url, {
     cache: 'no-store',
     headers: buildHeaders(stateId),
+    signal: options?.signal,
   });
   const payload = await parseApiPayload(response);
   if (!response.ok || !payload?.ok) {

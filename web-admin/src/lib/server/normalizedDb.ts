@@ -1332,6 +1332,7 @@ export async function listOrdersPageFromDb(options?: {
   let matchingOrderIds: string[] | null = null;
   const orderNumberToken = search.replace(/^#/, '').trim();
   const isNumeric = /^\d+$/.test(orderNumberToken);
+  const shouldUseEstimatedSearchPaging = !!search;
   if (search && !isNumeric) {
     const { data: matchedItems, error: matchedItemsError } = await supabase
       .from('indubindu_order_items')
@@ -1351,7 +1352,16 @@ export async function listOrdersPageFromDb(options?: {
     if (dateTo) query = query.lte('created_at', dateTo);
     if (search) {
       if (isNumeric) {
-        query = query.or(`order_number.eq.${orderNumberToken},customer_phone.ilike.%${orderNumberToken}%`);
+        const numericFilters = [
+          `order_number.eq.${orderNumberToken}`,
+        ];
+        if (orderNumberToken.length >= 12) {
+          numericFilters.push(`shopify_order_id.eq.${orderNumberToken}`);
+        }
+        if (orderNumberToken.length >= 10) {
+          numericFilters.push(`customer_phone_digits.eq.${orderNumberToken}`);
+        }
+        query = query.or(numericFilters.join(','));
       } else {
         const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_email.ilike.%${search}%`;
         query = matchingOrderIds?.length
@@ -1362,20 +1372,25 @@ export async function listOrdersPageFromDb(options?: {
     return query;
   };
 
-  const countQuery = applyFilters(
-    supabase
-      .from('indubindu_orders')
-      .select('id', { count: 'exact', head: true })
-  );
-  const { error: countError, count } = await countQuery;
-  if (countError) {
-    if (okTableMissing(countError)) return null;
-    throw new Error(countError.message);
-  }
+  let total = 0;
+  let pageCount = 1;
+  let safePage = page;
+  if (!shouldUseEstimatedSearchPaging) {
+    const countQuery = applyFilters(
+      supabase
+        .from('indubindu_orders')
+        .select('id', { count: 'exact', head: true })
+    );
+    const { error: countError, count } = await countQuery;
+    if (countError) {
+      if (okTableMissing(countError)) return null;
+      throw new Error(countError.message);
+    }
 
-  const total = Number(count || 0);
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  const safePage = Math.min(page, pageCount);
+    total = Number(count || 0);
+    pageCount = Math.max(1, Math.ceil(total / pageSize));
+    safePage = Math.min(page, pageCount);
+  }
   const from = (safePage - 1) * pageSize;
   const to = from + pageSize - 1;
 
@@ -1386,14 +1401,22 @@ export async function listOrdersPageFromDb(options?: {
       .order('created_at', { ascending: false })
   );
 
-  const { data, error } = await query.range(from, to);
+  const { data, error } = await query.range(from, shouldUseEstimatedSearchPaging ? to + 1 : to);
   if (error) {
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
   }
 
+  const rawRows = data || [];
+  const hasMoreSearchRows = shouldUseEstimatedSearchPaging && rawRows.length > pageSize;
+  const visibleRows = hasMoreSearchRows ? rawRows.slice(0, pageSize) : rawRows;
+  if (shouldUseEstimatedSearchPaging) {
+    total = from + visibleRows.length + (hasMoreSearchRows ? 1 : 0);
+    pageCount = hasMoreSearchRows ? safePage + 1 : Math.max(1, safePage);
+  }
+
   return {
-    orders: (data || []).map((order: any) => ({
+    orders: visibleRows.map((order: any) => ({
       id: String(order.id || ''),
       shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
       orderNumber: normalizeText(order.order_number),
