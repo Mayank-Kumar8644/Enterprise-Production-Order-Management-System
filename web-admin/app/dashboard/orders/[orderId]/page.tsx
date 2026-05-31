@@ -270,7 +270,19 @@ const writeCachedJson = (key: string, value: unknown) => {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Ignore storage errors.
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && (k.startsWith('indubindu:web-admin:order-cache:') || k.startsWith('indubindu:web-admin:worker-cache:'))) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach(k => window.localStorage.removeItem(k));
+      window.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      // Ignore final storage failures
+    }
   }
 };
 

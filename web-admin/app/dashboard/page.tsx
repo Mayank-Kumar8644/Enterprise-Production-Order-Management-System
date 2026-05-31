@@ -3306,26 +3306,32 @@ function DashboardPageContent() {
 
   const openWorkerDetails = useCallback((worker: any) => {
     if (typeof window !== 'undefined') {
+      const cacheKey = `indubindu:web-admin:worker-cache:${worker.id}`;
+      const partialWorker = {
+        id: Number(worker.id),
+        name: String(worker.name || '').trim(),
+        role: worker.role,
+        phone: worker.phone || undefined,
+        email: worker.email || undefined,
+        employeeId: worker.employeeId || undefined,
+        bankId: worker.bankId || undefined,
+        isActive: worker.isActive !== false,
+        completedToday: worker.completedToday ?? 0,
+        earningsToday: worker.earningsToday ?? 0,
+        earningsWeek: worker.earningsWeek ?? 0,
+        earningsMonth: worker.earningsMonth ?? 0,
+        dailySeries: worker.dailySeries || []
+      };
+      
+      let parsed: any = null;
       try {
-        const cacheKey = `indubindu:web-admin:worker-cache:${worker.id}`;
-        const partialWorker = {
-          id: Number(worker.id),
-          name: String(worker.name || '').trim(),
-          role: worker.role,
-          phone: worker.phone || undefined,
-          email: worker.email || undefined,
-          employeeId: worker.employeeId || undefined,
-          bankId: worker.bankId || undefined,
-          isActive: worker.isActive !== false,
-          completedToday: worker.completedToday ?? 0,
-          earningsToday: worker.earningsToday ?? 0,
-          earningsWeek: worker.earningsWeek ?? 0,
-          earningsMonth: worker.earningsMonth ?? 0,
-          dailySeries: worker.dailySeries || []
-        };
         const existingCache = window.localStorage.getItem(cacheKey);
-        const parsed = existingCache ? JSON.parse(existingCache) : null;
-        
+        parsed = existingCache ? JSON.parse(existingCache) : null;
+      } catch {
+        // Ignore read errors
+      }
+      
+      try {
         window.localStorage.setItem(cacheKey, JSON.stringify({
           worker: {
             ...partialWorker,
@@ -3336,8 +3342,26 @@ function DashboardPageContent() {
           workerEvents: parsed?.workerEvents || [],
           savedAt: new Date().toISOString(),
         }));
-      } catch (err) {
-        console.warn('[cache] Failed to pre-populate worker cache:', err);
+      } catch (writeErr) {
+        try {
+          const keysToRemove: string[] = [];
+          for (let i = 0; i < window.localStorage.length; i++) {
+            const k = window.localStorage.key(i);
+            if (k && (k.startsWith('indubindu:web-admin:order-cache:') || k.startsWith('indubindu:web-admin:worker-cache:'))) {
+              keysToRemove.push(k);
+            }
+          }
+          keysToRemove.forEach(k => window.localStorage.removeItem(k));
+          window.localStorage.setItem(cacheKey, JSON.stringify({
+            worker: partialWorker,
+            workers: [partialWorker],
+            allOrders: [],
+            workerEvents: [],
+            savedAt: new Date().toISOString(),
+          }));
+        } catch (retryErr) {
+          console.warn('[cache] Failed to pre-populate worker cache even after clearing old records:', retryErr);
+        }
       }
     }
     void router.prefetch(`/dashboard/workers/${encodeURIComponent(String(worker.id))}`);
