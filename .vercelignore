@@ -1,5 +1,4 @@
 /app/
-.git/
 .venv/
 .idea/
 .vscode/
