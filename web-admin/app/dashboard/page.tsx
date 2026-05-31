@@ -800,7 +800,12 @@ function DashboardPageContent() {
 
   const commitSearch = useCallback(() => {
     const nextSearch = searchDraft.trim();
-    setSearch((current) => current === nextSearch ? current : nextSearch);
+    // Only commit if there are alphanumeric characters, otherwise keep search empty
+    const hasAlphanumeric = /[a-zA-Z0-9]/.test(nextSearch);
+    setSearch((current) => {
+      const target = hasAlphanumeric ? nextSearch : '';
+      return current === target ? current : target;
+    });
   }, [searchDraft]);
 
   const handleSearchKeyDown = useCallback((event: KeyboardEvent<HTMLInputElement>) => {
@@ -809,8 +814,19 @@ function DashboardPageContent() {
     commitSearch();
   }, [commitSearch]);
 
+  // Reset Orders search instantly if searchDraft contains no alphanumeric characters (empty/only spaces/punctuation)
+  useEffect(() => {
+    if (!/[a-zA-Z0-9]/.test(searchDraft)) {
+      setSearch('');
+    }
+  }, [searchDraft]);
+
   // Debounce inventory search so the useMemo filter runs once after typing stops, not on every keystroke
   useEffect(() => {
+    if (!/[a-zA-Z0-9]/.test(inventorySearchDraft)) {
+      setInventorySearch('');
+      return;
+    }
     const timer = setTimeout(() => setInventorySearch(inventorySearchDraft), 300);
     return () => clearTimeout(timer);
   }, [inventorySearchDraft]);
@@ -820,6 +836,10 @@ function DashboardPageContent() {
 
   // Debounce manufacturing search — prevents re-filtering on every keystroke
   useEffect(() => {
+    if (!/[a-zA-Z0-9]/.test(manufacturingSearchDraft)) {
+      setManufacturingSearch('');
+      return;
+    }
     const timer = setTimeout(() => setManufacturingSearch(manufacturingSearchDraft), 300);
     return () => clearTimeout(timer);
   }, [manufacturingSearchDraft]);
@@ -894,6 +914,10 @@ function DashboardPageContent() {
 
   // Debounce manage/shipment search — prevents re-filtering on every keystroke
   useEffect(() => {
+    if (!/[a-zA-Z0-9]/.test(manageSearchDraft)) {
+      setManageSearch('');
+      return;
+    }
     const timer = setTimeout(() => setManageSearch(manageSearchDraft), 300);
     return () => clearTimeout(timer);
   }, [manageSearchDraft]);
