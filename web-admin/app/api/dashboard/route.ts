@@ -1,7 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { getDashboardPayload } from '@/lib/server/operations';
 import { fail, ok } from '@/lib/server/http';
-import { getDashboardPayloadFromDb, getDashboardStatsFromDb, syncShopifyPreviewPayloadToNormalized } from '@/lib/server/normalizedDb';
+import { getDashboardPayloadFromDb, getDashboardStatsFromDb, syncShopifyPreviewPayloadToNormalized, broadcastRefreshSignal } from '@/lib/server/normalizedDb';
 import { fetchShopifyPreviewPayload, getStateIdFromRequest, loadState } from '@/lib/server/state';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from '@/lib/server/env';
 
@@ -30,6 +30,10 @@ export async function GET(request: Request) {
         });
         if (previewPayload) {
           await syncShopifyPreviewPayloadToNormalized(previewPayload);
+          // Broadcast to other open dashboards that sync is complete
+          await broadcastRefreshSignal().catch((err) => {
+            console.warn('[dashboard] broadcast signal failed:', err.message);
+          });
         }
       } catch (syncError) {
         console.warn('[dashboard] fast Shopify sync skipped:', (syncError as Error).message);

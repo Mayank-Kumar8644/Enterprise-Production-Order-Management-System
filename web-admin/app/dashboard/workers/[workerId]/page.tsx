@@ -109,6 +109,32 @@ const formatStage = (value?: string) => {
     .replace(/^./, (match) => match.toUpperCase());
 };
 
+const formatDateShort = (value?: string) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+  }).format(date);
+};
+
+const formatExcelTime = (value?: string) => {
+  if (!value) return 'N/A';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const day = date.getDate();
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const month = months[date.getMonth()];
+  let hours = date.getHours();
+  const minutes = date.getMinutes();
+  const ampm = hours >= 12 ? 'pm' : 'am';
+  hours = hours % 12;
+  hours = hours ? hours : 12;
+  const minStr = minutes < 10 ? `0${minutes}` : minutes;
+  return `${day} ${month}, ${hours}:${minStr} ${ampm}`;
+};
+
 const getDateRange = (preset: DatePreset, fromDraft: string, toDraft: string) => {
   const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
   const endOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate(), 23, 59, 59, 999);
@@ -144,14 +170,37 @@ const getDateRange = (preset: DatePreset, fromDraft: string, toDraft: string) =>
   };
 };
 
+const WORKER_CACHE_PREFIX = 'indubindu:web-admin:worker-cache:';
+
+const readCachedJson = <T,>(key: string): T | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+};
+
+const writeCachedJson = (key: string, value: unknown) => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
 export default function WorkerDetailsPage() {
   const params = useParams<{ workerId: string }>();
   const router = useRouter();
   const workerId = Number(params?.workerId || 0);
   const stateId = getWebStateId();
-  const [payload, setPayload] = useState<DashboardPayload | null>(null);
-  const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [cachedData] = useState(() => readCachedJson<DashboardPayload & { savedAt?: string }>(`${WORKER_CACHE_PREFIX}${workerId}`));
+  const [payload, setPayload] = useState<DashboardPayload | null>(cachedData || null);
+  const [teamUsers, setTeamUsers] = useState<TeamUser[]>(cachedData?.workers || []);
+  const [loading, setLoading] = useState(!cachedData?.workers?.length);
   const [error, setError] = useState<string | null>(null);
   const [preset, setPreset] = useState<DatePreset>('rollingTwoMonths');
   const [fromDraft, setFromDraft] = useState('');
@@ -159,23 +208,32 @@ export default function WorkerDetailsPage() {
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    if (!cachedData?.workers?.length) {
+      setLoading(true);
+    }
     setError(null);
     apiGet<DashboardPayload>(`/api/workers/${workerId}`, stateId)
       .then((dashboard) => {
         if (!alive) return;
         setPayload(dashboard);
+        setTeamUsers(dashboard.workers || []);
+        writeCachedJson(`${WORKER_CACHE_PREFIX}${workerId}`, {
+          ...dashboard,
+          savedAt: new Date().toISOString(),
+        });
         setLoading(false);
       })
       .catch((err) => {
         if (!alive) return;
-        setError((err as Error).message || 'Unable to load worker details.');
+        if (!cachedData?.workers?.length) {
+          setError((err as Error).message || 'Unable to load worker details.');
+        }
         setLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [stateId, workerId]);
+  }, [stateId, workerId, cachedData]);
 
   const getItemEarning = useCallback((role: string, item: any, rates?: any) => {
     if (role === 'handwork') return 0;
@@ -250,6 +308,15 @@ export default function WorkerDetailsPage() {
       .sort((a, b) => String(b.date).localeCompare(String(a.date)));
   }, [range.fromMs, range.toMs, worker?.dailySeries]);
 
+  const maxEarnings = useMemo(() => {
+    if (!dailyRows.length) return 0;
+    return Math.max(...dailyRows.map((row) => Number(row.earnings || 0)), 1);
+  }, [dailyRows]);
+
+  const chartRows = useMemo(() => {
+    return [...dailyRows].reverse();
+  }, [dailyRows]);
+
   const totals = useMemo(() => {
     const completedFromSeries = dailyRows.reduce((sum, row) => sum + Number(row.completedItems || 0), 0);
     const earnings = dailyRows.reduce((sum, row) => sum + Number(row.earnings || 0), 0);
@@ -268,32 +335,18 @@ export default function WorkerDetailsPage() {
     if (!worker) return;
     const XLSX = await import('xlsx');
     const safeName = String(worker.name || `Worker-${worker.id}`).replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || `Worker-${worker.id}`;
-    const summaryRows = [
-      { Metric: 'Worker', Value: worker.name || 'Unnamed worker' },
-      { Metric: 'Role', Value: worker.role || 'worker' },
-      { Metric: 'Employee ID', Value: worker.employeeId || 'N/A' },
-      { Metric: 'Bank ID', Value: worker.bankId || 'N/A' },
-      { Metric: 'Completed In Range', Value: totals.completed },
-      { Metric: 'Earnings In Range', Value: totals.earnings },
-      { Metric: 'Currently Assigned', Value: totals.active },
-    ];
+
     const detailRows = workerEvents.map((row) => ({
-      'Order Number': row.order.orderNumber,
-      'Item Details': `${row.item.productName} • ${row.item.sku} • ${row.item.size}`,
-      'Earnings': formatMoney(Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null))),
-      'Completed At': formatDateTime(row.entry.completedAt || row.entry.startedAt),
+      ORDER: row.order.orderNumber || '',
+      ITEM: `${row.item.productName || ''} • ${row.item.sku || ''} • ${row.item.size || ''}`,
+      EARNINGS: formatMoney(Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null)) || 0),
+      TIME: formatExcelTime(row.entry.completedAt || row.entry.startedAt),
     }));
-    const dailySheet = dailyRows.map((row) => ({
-      Date: formatDate(row.date),
-      Completed: row.completedItems,
-      Earnings: row.earnings,
-    }));
+
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), 'Summary');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(dailySheet), 'Daily');
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), 'Details');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), 'Wages');
     XLSX.writeFile(workbook, `${safeName}_Wages_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  }, [dailyRows, totals.active, totals.completed, totals.earnings, worker, workerEvents, getItemEarning]);
+  }, [worker, workerEvents, getItemEarning]);
 
   return (
     <main className="page-shell">
@@ -385,26 +438,51 @@ export default function WorkerDetailsPage() {
                 <div className="reports-layout worker-reports-layout">
                   <article className="panel reports-panel">
                     <h3>Daily Earnings</h3>
-                    <div className="shopify-table-wrap">
-                      <table className="shopify-table">
-                        <thead>
-                          <tr>
-                            <th>Date</th>
-                            <th>Completed</th>
-                            <th>Earnings</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {dailyRows.length ? dailyRows.map((row) => (
-                            <tr key={row.date}>
-                              <td>{formatDate(row.date)}</td>
-                              <td>{row.completedItems}</td>
-                              <td>{formatMoney(row.earnings)}</td>
-                            </tr>
-                          )) : <tr><td colSpan={3}><p className="empty-text">No earnings recorded in this range.</p></td></tr>}
-                        </tbody>
-                      </table>
-                    </div>
+                    {chartRows.length ? (
+                      <div className="bar-chart-container">
+                        <div className="bar-chart-y-axis">
+                          <span>{formatMoney(maxEarnings)}</span>
+                          <span>{formatMoney(maxEarnings * 0.75)}</span>
+                          <span>{formatMoney(maxEarnings * 0.5)}</span>
+                          <span>{formatMoney(maxEarnings * 0.25)}</span>
+                          <span>Rs 0</span>
+                        </div>
+                        <div className="bar-chart-area-wrap">
+                          <div className="bar-chart-grid-lines">
+                            <div className="grid-line" />
+                            <div className="grid-line" />
+                            <div className="grid-line" />
+                            <div className="grid-line" />
+                            <div className="grid-line" />
+                          </div>
+                          <div className="bar-chart-bars">
+                            {chartRows.map((row) => {
+                              const heightPct = maxEarnings > 0 ? (row.earnings / maxEarnings) * 100 : 0;
+                              return (
+                                <div key={row.date} className="bar-wrapper">
+                                  <div className="bar-tooltip">
+                                    <span className="tooltip-date">{formatDate(row.date)}</span>
+                                    <span className="tooltip-value">{formatMoney(row.earnings)}</span>
+                                    <span className="tooltip-sub">{row.completedItems} items completed</span>
+                                  </div>
+                                  <div
+                                    className="bar-fill"
+                                    style={{
+                                      height: `${heightPct}%`,
+                                    }}
+                                  />
+                                  <span className="bar-label">{formatDateShort(row.date)}</span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bar-chart-empty">
+                        <p className="empty-text">No earnings recorded in this range.</p>
+                      </div>
+                    )}
                   </article>
 
                   <article className="panel reports-panel">

@@ -1201,14 +1201,22 @@ export async function getOrderDetailsFromDb(orderId: string) {
   const id = normalizeText(orderId);
   if (!id) return null;
 
-  let orderQuery = supabase
+  const cleanNumber = id.replace(/^#/, '').trim();
+  const cleanShopifyId = id.replace(/^(O-shopify-|O-|gid:\/\/shopify\/Order\/)/, '').trim();
+  const dbId = `O-${cleanShopifyId}`;
+
+  const orParts = [];
+  if (id) orParts.push(`id.eq.${id}`);
+  if (dbId) orParts.push(`id.eq.${dbId}`);
+  if (cleanShopifyId) orParts.push(`shopify_order_id.eq.${cleanShopifyId}`);
+  if (cleanNumber) orParts.push(`order_number.eq.${cleanNumber}`);
+
+  const { data: orderRows, error: orderError } = await supabase
     .from('indubindu_orders')
     .select('*')
+    .or(orParts.join(','))
     .limit(1);
-  orderQuery = /^\d+$/.test(id)
-    ? orderQuery.or(`id.eq.${id},order_number.eq.${id}`)
-    : orderQuery.eq('id', id);
-  const { data: orderRows, error: orderError } = await orderQuery;
+
   if (orderError) {
     if (okTableMissing(orderError)) return null;
     throw new Error(orderError.message);
@@ -1324,7 +1332,7 @@ export async function listOrdersPageFromDb(options?: {
       .or(`product_name.ilike.%${search}%,sku.ilike.%${search}%,barcode.ilike.%${search}%`)
       .limit(1000);
     if (matchedItemsError && !okTableMissing(matchedItemsError)) throw new Error(matchedItemsError.message);
-    matchingOrderIds = Array.from(new Set((matchedItems || []).map((item: any) => normalizeText(item.order_id)).filter(Boolean)));
+    matchingOrderIds = Array.from(new Set((matchedItems || []).map((item: any) => normalizeText(item.order_id)).filter(Boolean))).slice(0, 100);
   }
 
   const applyFilters = (baseQuery: any) => {
@@ -2034,17 +2042,23 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   const action = normalizeText(payload.action);
   const now = new Date().toISOString();
   let existingOrder: any = null;
-  const orderLookup = /^\d+$/.test(id)
-    ? await supabase
-        .from('indubindu_orders')
-        .select('*')
-        .or(`id.eq.${id},order_number.eq.${id}`)
-        .limit(1)
-    : await supabase
-        .from('indubindu_orders')
-        .select('*')
-        .eq('id', id)
-        .limit(1);
+
+  const cleanNumber = id.replace(/^#/, '').trim();
+  const cleanShopifyId = id.replace(/^(O-shopify-|O-|gid:\/\/shopify\/Order\/)/, '').trim();
+  const dbId = `O-${cleanShopifyId}`;
+
+  const orParts = [];
+  if (id) orParts.push(`id.eq.${id}`);
+  if (dbId) orParts.push(`id.eq.${dbId}`);
+  if (cleanShopifyId) orParts.push(`shopify_order_id.eq.${cleanShopifyId}`);
+  if (cleanNumber) orParts.push(`order_number.eq.${cleanNumber}`);
+
+  const orderLookup = await supabase
+    .from('indubindu_orders')
+    .select('*')
+    .or(orParts.join(','))
+    .limit(1);
+
   if (orderLookup.error) {
     if (okTableMissing(orderLookup.error)) return null;
     throw new Error(orderLookup.error.message);

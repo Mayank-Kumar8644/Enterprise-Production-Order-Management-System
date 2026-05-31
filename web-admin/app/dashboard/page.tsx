@@ -13,6 +13,8 @@ import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
 import { createClient } from '@supabase/supabase-js';
 
+let globalSupabaseClient: any = null;
+
 type InventoryRow = {
   id: string;
   sku: string;
@@ -762,7 +764,15 @@ function DashboardPageContent() {
   const [inventorySizeDraft, setInventorySizeDraft] = useState<Record<string, string>>({});
   const [savingInventoryRowIds, setSavingInventoryRowIds] = useState<Record<string, boolean>>({});
   const [savingInventoryBulk, setSavingInventoryBulk] = useState(false);
+  const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setSearch(searchDraft);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [searchDraft]);
   const [manufacturingSearch, setManufacturingSearch] = useState('');
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
@@ -1166,7 +1176,8 @@ function DashboardPageContent() {
 
   useEffect(() => {
     void (async () => {
-      await loadDashboard();
+      // Auto-trigger dashboard sync on initial load/F5 page refresh (minimal resource consumption)
+      await loadDashboard(stateId, true, false);
       try {
         const signal = await apiGet<{ version?: number }>('/api/dashboard/refresh', stateId);
         dashboardSignalVersionRef.current = Number(signal.version || 0);
@@ -1234,7 +1245,10 @@ function DashboardPageContent() {
   useEffect(() => {
     if (!supabaseUrl || !supabaseAnonKey) return;
 
-    const client = createClient(supabaseUrl, supabaseAnonKey);
+    if (!globalSupabaseClient) {
+      globalSupabaseClient = createClient(supabaseUrl, supabaseAnonKey);
+    }
+    const client = globalSupabaseClient;
     const channel = client.channel('dashboard-refresh');
     
     channel
@@ -1244,11 +1258,11 @@ function DashboardPageContent() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'indubindu_dashboard_refresh_signals', filter: 'id=eq.global' },
-        (event) => {
+        (event: any) => {
           refreshFromDashboardSignal(Number((event.new as any)?.version || 0));
         }
       )
-      .subscribe((status) => {
+      .subscribe((status: any) => {
         if (status === 'SUBSCRIBED') {
           console.log('[dashboard] Subscribed to shared refresh signal');
         }
@@ -2327,12 +2341,10 @@ function DashboardPageContent() {
       const summary = getShipmentSummary(order);
       const status = ['readyForShipping', 'shipped'].includes(summary.shipmentStatus) ? 'Complete' : 'Partial';
       return {
-        'Order Number': order.orderNumber,
         Status: status,
-        'Ready Items': summary.readyCount,
-        'Total Items': summary.totalCount,
+        'Order Number': order.orderNumber,
       };
-    }).filter(Boolean) as Array<{ 'Order Number': string; Status: string; 'Ready Items': number; 'Total Items': number }>;
+    }).filter(Boolean) as Array<{ Status: string; 'Order Number': string }>;
 
     if (!rows.length) {
       showNotice('error', 'No valid order numbers found to export.');
@@ -3293,6 +3305,46 @@ function DashboardPageContent() {
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
   }, [router, payload, ordersList, stateId]);
 
+  const openWorkerDetails = useCallback((worker: any) => {
+    if (typeof window !== 'undefined') {
+      try {
+        const cacheKey = `indubindu:web-admin:worker-cache:${worker.id}`;
+        const partialWorker = {
+          id: Number(worker.id),
+          name: String(worker.name || '').trim(),
+          role: worker.role,
+          phone: worker.phone || undefined,
+          email: worker.email || undefined,
+          employeeId: worker.employeeId || undefined,
+          bankId: worker.bankId || undefined,
+          isActive: worker.isActive !== false,
+          completedToday: worker.completedToday ?? 0,
+          earningsToday: worker.earningsToday ?? 0,
+          earningsWeek: worker.earningsWeek ?? 0,
+          earningsMonth: worker.earningsMonth ?? 0,
+          dailySeries: worker.dailySeries || []
+        };
+        const existingCache = window.localStorage.getItem(cacheKey);
+        const parsed = existingCache ? JSON.parse(existingCache) : null;
+        
+        window.localStorage.setItem(cacheKey, JSON.stringify({
+          worker: {
+            ...partialWorker,
+            dailySeries: parsed?.worker?.dailySeries || partialWorker.dailySeries
+          },
+          workers: [partialWorker],
+          allOrders: parsed?.allOrders || [],
+          workerEvents: parsed?.workerEvents || [],
+          savedAt: new Date().toISOString(),
+        }));
+      } catch (err) {
+        console.warn('[cache] Failed to pre-populate worker cache:', err);
+      }
+    }
+    void router.prefetch(`/dashboard/workers/${encodeURIComponent(String(worker.id))}`);
+    router.push(`/dashboard/workers/${encodeURIComponent(String(worker.id))}`);
+  }, [router]);
+
   const pagedOrders = useMemo(() => ordersList?.orders || [], [ordersList]);
   const filteredOrderPageCount = useMemo(() => Math.max(1, Number(ordersList?.pageCount || 1)), [ordersList]);
   const orderDateRange = useMemo(() => {
@@ -4175,8 +4227,8 @@ function DashboardPageContent() {
                   <input
                     className="search-input"
                     placeholder="Search order, customer, SKU"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
+                    value={searchDraft}
+                    onChange={(event) => setSearchDraft(event.target.value)}
                   />
                   <select value={orderStatusFilter} onChange={(event) => setOrderStatusFilter(event.target.value as OrderStatusFilter)}>
                     <option value="all">All statuses</option>
@@ -5033,7 +5085,7 @@ function DashboardPageContent() {
                         ? pagedWagesRows.filter((worker) => worker.role !== 'handwork').map((worker) => (
                         <tr key={worker.id}>
                           <td>
-                            <Link className="link-btn" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`}>
+                            <Link className="link-btn" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`} onClick={(e) => { e.preventDefault(); openWorkerDetails(worker); }}>
                               {worker.name || 'Unnamed worker'}
                             </Link>
                           </td>
@@ -5265,8 +5317,8 @@ function DashboardPageContent() {
             <input
               className="search-input"
               placeholder="Search order/customer/phone/SKU"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              value={searchDraft}
+              onChange={(event) => setSearchDraft(event.target.value)}
             />
             <div className="filter-grid">
               <select value={filterPayment} onChange={(e) => setFilterPayment(e.target.value as 'all' | 'cod' | 'prepaid')}>
@@ -6049,7 +6101,7 @@ function DashboardPageContent() {
                     <article key={worker.id} className="wages-card">
                       <div className="wages-card-head">
                         <div>
-                          <Link className="link-btn wages-worker-link" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`}>
+                          <Link className="link-btn wages-worker-link" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`} onClick={(e) => { e.preventDefault(); openWorkerDetails(worker); }}>
                             {worker.name || 'Unnamed worker'}
                           </Link>
                           <p>{worker.role || 'worker'} • {worker.phone || 'No phone'} • {worker.email || 'No email'}</p>

@@ -2159,3 +2159,151 @@ textarea {
     align-items: flex-start;
   }
 }
+
+/* Custom Bar Chart Styles for Worker Wage Profile */
+.bar-chart-container {
+  display: flex;
+  height: 280px;
+  position: relative;
+  margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.4);
+  padding: 16px;
+  gap: 12px;
+}
+
+.bar-chart-y-axis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  width: 65px;
+  font-size: 11px;
+  color: var(--fg-soft);
+  font-weight: 700;
+  padding-bottom: 24px;
+  border-right: 1px solid var(--line);
+  padding-right: 8px;
+}
+
+.bar-chart-area-wrap {
+  flex: 1;
+  position: relative;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.bar-chart-grid-lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(100% - 24px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.grid-line {
+  width: 100%;
+  height: 1px;
+  background: rgba(140, 33, 49, 0.08);
+}
+
+.bar-chart-bars {
+  position: relative;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding-bottom: 24px;
+  z-index: 2;
+  min-width: max-content;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.bar-wrapper {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  height: 100%;
+  width: 28px;
+  position: relative;
+  cursor: pointer;
+}
+
+.bar-fill {
+  width: 14px;
+  background: linear-gradient(to top, var(--fg), var(--fg-soft));
+  border-radius: 4px 4px 0 0;
+  transition: height 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.2s, box-shadow 0.2s;
+}
+
+.bar-wrapper:hover .bar-fill {
+  background: linear-gradient(to top, var(--fg-deep), #c06070);
+  box-shadow: 0 0 12px rgba(140, 33, 49, 0.4);
+}
+
+.bar-label {
+  position: absolute;
+  bottom: 4px;
+  font-size: 9px;
+  color: var(--fg-soft);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.bar-tooltip {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translate(-50%, -8px) scale(0.9);
+  background: var(--fg-deep);
+  color: #fff;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s ease, transform 0.15s cubic-bezier(0.175, 0.885, 0.32, 1.275), visibility 0.15s;
+  box-shadow: var(--shadow);
+  z-index: 10;
+}
+
+.bar-tooltip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: var(--fg-deep);
+}
+
+.bar-wrapper:hover .bar-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, -8px) scale(1);
+}
+
+.bar-chart-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 200px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.4);
+  margin-top: 16px;
+}
