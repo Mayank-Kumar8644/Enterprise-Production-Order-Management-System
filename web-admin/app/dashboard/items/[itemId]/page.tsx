@@ -207,17 +207,46 @@ export default function GenericItemDetailsPage() {
   const timelineRows = useMemo(() => {
     if (!item) return [] as Array<{ label: string; at?: string; worker?: string }>;
 
+    const normalized = (Array.isArray(item.stageTimeline) ? item.stageTimeline : [])
+      .filter((entry) => String(entry.stage || '').trim())
+      .map((entry) => {
+        const rawStage = String(entry.stage || '').trim();
+        const stage = (rawStage === 'readyForPackaging' || rawStage === 'inPackaging') ? 'readyForShipping' : rawStage;
+        return { ...entry, stage };
+      });
+
+    // Deduplicate by stage name, keeping the latest timestamp
+    const bestByStage = new Map<string, any>();
+    normalized.forEach((entry) => {
+      const existing = bestByStage.get(entry.stage);
+      if (!existing) {
+        bestByStage.set(entry.stage, entry);
+      } else {
+        const stamp = Date.parse(entry.completedAt || entry.startedAt || '') || 0;
+        const existStamp = Date.parse(existing.completedAt || existing.startedAt || '') || 0;
+        if (stamp > existStamp) {
+          bestByStage.set(entry.stage, entry);
+        }
+      }
+    });
+
     const rows: Array<{ label: string; at?: string; worker?: string }> = [
       { label: 'Created At', at: item.createdAt },
     ];
 
-    (Array.isArray(item.stageTimeline) ? item.stageTimeline : []).forEach((entry) => {
-      rows.push({
-        label: String(entry.stage || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (ch) => ch.toUpperCase()),
-        at: String(entry.completedAt || entry.startedAt || ''),
-        worker: String(entry.workerName || ''),
+    Array.from(bestByStage.values())
+      .sort((a, b) => {
+        const aTime = Date.parse(a.completedAt || a.startedAt || '');
+        const bTime = Date.parse(b.completedAt || b.startedAt || '');
+        return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
+      })
+      .forEach((entry) => {
+        rows.push({
+          label: String(entry.stage || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (ch) => ch.toUpperCase()),
+          at: String(entry.completedAt || entry.startedAt || ''),
+          worker: String(entry.workerName || ''),
+        });
       });
-    });
 
     return rows;
   }, [item]);

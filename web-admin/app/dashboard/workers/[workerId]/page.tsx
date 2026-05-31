@@ -154,7 +154,7 @@ export default function WorkerDetailsPage() {
     let alive = true;
     setLoading(true);
     setError(null);
-    apiGet<DashboardPayload>('/api/dashboard', stateId)
+    apiGet<DashboardPayload>(`/api/workers/${workerId}`, stateId)
       .then((dashboard) => {
         if (!alive) return;
         setPayload(dashboard);
@@ -216,20 +216,34 @@ export default function WorkerDetailsPage() {
 
   const workerEvents = useMemo(() => {
     if (!payload) return [];
-    return payload.allOrders.flatMap((order) => order.items.flatMap((item) => {
+    const events = payload.allOrders.flatMap((order) => order.items.flatMap((item) => {
       const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
       return timeline
         .filter((entry) => Number(entry.workerId || 0) === workerId && !!entry.completedAt)
         .map((entry) => {
+          const rawStage = String(entry.stage || '').trim();
+          const stage = (rawStage === 'readyForPackaging' || rawStage === 'inPackaging') ? 'readyForShipping' : rawStage;
           const stamp = Date.parse(String(entry.completedAt || '')) || 0;
           return {
             order,
             item,
-            entry,
+            entry: { ...entry, stage },
             stamp,
           };
         });
-    }))
+    }));
+
+    // Deduplicate by item.id and stage name, keeping the latest completed timestamp
+    const bestEvents = new Map<string, any>();
+    events.forEach((evt) => {
+      const key = `${evt.item.id}::${evt.entry.stage}`;
+      const existing = bestEvents.get(key);
+      if (!existing || evt.stamp > existing.stamp) {
+        bestEvents.set(key, evt);
+      }
+    });
+
+    return Array.from(bestEvents.values())
       .filter((row) => row.stamp >= range.fromMs && row.stamp <= range.toMs)
       .sort((a, b) => b.stamp - a.stamp);
   }, [payload, range.fromMs, range.toMs, workerId]);

@@ -186,8 +186,30 @@ const formatTimelineStamp = (entry: StageTimelineEntry) => {
 };
 
 const mapTimelineRows = (item: ItemRow) => {
-  return [...(item.stageTimeline || [])]
+  const normalized = [...(item.stageTimeline || [])]
     .filter((entry) => String(entry.stage || '').trim())
+    .map((entry) => {
+      const rawStage = String(entry.stage || '').trim();
+      const stage = (rawStage === 'readyForPackaging' || rawStage === 'inPackaging') ? 'readyForShipping' : rawStage;
+      return { ...entry, stage };
+    });
+
+  // Deduplicate by stage name, keeping the latest timestamp
+  const bestByStage = new Map<string, any>();
+  normalized.forEach((entry) => {
+    const existing = bestByStage.get(entry.stage);
+    if (!existing) {
+      bestByStage.set(entry.stage, entry);
+    } else {
+      const stamp = Date.parse(timelineStamp(entry)) || 0;
+      const existStamp = Date.parse(timelineStamp(existing)) || 0;
+      if (stamp > existStamp) {
+        bestByStage.set(entry.stage, entry);
+      }
+    }
+  });
+
+  return Array.from(bestByStage.values())
     .sort((a, b) => {
       const aTime = Date.parse(timelineStamp(a));
       const bTime = Date.parse(timelineStamp(b));
