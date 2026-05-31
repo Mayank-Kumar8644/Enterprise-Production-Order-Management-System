@@ -2502,7 +2502,7 @@ export async function broadcastRefreshSignal(client: SupabaseClient) {
           }
         }
       });
-      setTimeout(() => resolve(), 2500);
+      setTimeout(() => resolve(), 500);
     });
     client.removeChannel(channel);
   } catch (err) {

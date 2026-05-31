@@ -19,9 +19,11 @@ export async function GET(
     }
 
     const stateId = getStateIdFromRequest(request);
-    const normalizedDetails = await getOrderDetailsFromDb(orderId);
+    const [normalizedDetails, readyInventory] = await Promise.all([
+      getOrderDetailsFromDb(orderId),
+      getReadyInventoryFromDb().catch(() => null),
+    ]);
     if (normalizedDetails) {
-      const readyInventory = await getReadyInventoryFromDb().catch(() => null);
       return ok({
         order: normalizedDetails.order,
         readyInventory: readyInventory || [],
@@ -35,8 +37,8 @@ export async function GET(
       const rawOrderId = orderId.replace(/^O-/, '');
       const preview = await fetchShopifyPreviewPayload({
         search: rawOrderId,
-        timeoutMs: 12_000,
-        allowSlowFallback: true,
+        timeoutMs: 3_000,
+        allowSlowFallback: false,
       });
       if (!preview) {
         return fail('Order not found.', 404);

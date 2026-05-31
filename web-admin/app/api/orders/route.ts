@@ -24,12 +24,13 @@ export async function GET(request: Request) {
     const stateId = getStateIdFromRequest(request);
     if (syncRequested && page === 1) {
       try {
-        const updatedSince = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+        const updatedSince = new Date();
+        updatedSince.setHours(0, 0, 0, 0);
         const previewPayload = await fetchShopifyPreviewPayload({
-          orderQuery: `updated_at:>=${updatedSince} status:any`,
-          timeoutMs: 12_000,
-          allowSlowFallback: true,
-          ordersFirst: 200,
+          orderQuery: `updated_at:>=${updatedSince.toISOString()} status:any`,
+          timeoutMs: 8_000,
+          allowSlowFallback: false,
+          ordersFirst: 250,
           ordersPageSize: 100,
           lineItemsFirst: 80,
           includeProducts: false,

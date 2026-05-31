@@ -1,7 +1,7 @@
 import { fail, ok } from '@/lib/server/http';
 import { WEB_ADMIN_API_KEY, SHOPIFY_CACHE_STATE_ID } from '@/lib/server/env';
-import { loadState } from '@/lib/server/state';
-import { broadcastRefreshSignal } from '@/lib/server/normalizedDb';
+import { fetchShopifyPreviewPayload } from '@/lib/server/state';
+import { broadcastRefreshSignal, syncShopifyPreviewPayloadToNormalized } from '@/lib/server/normalizedDb';
 
 const hasValidSyncKey = (request: Request) => {
   if (!WEB_ADMIN_API_KEY) return true;
@@ -15,12 +15,29 @@ export async function GET(request: Request) {
   }
 
   try {
-    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, forceSync: true });
-    await broadcastRefreshSignal();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const previewPayload = await fetchShopifyPreviewPayload({
+      orderQuery: `updated_at:>=${today.toISOString()} status:any`,
+      timeoutMs: 8_000,
+      allowSlowFallback: false,
+      ordersFirst: 250,
+      ordersPageSize: 100,
+      lineItemsFirst: 80,
+      includeProducts: false,
+      includeCustomerDetails: true,
+      excludeTerminal: false,
+    });
+    if (previewPayload) {
+      await syncShopifyPreviewPayloadToNormalized(previewPayload);
+    }
+    void broadcastRefreshSignal();
     return ok({
       stateId: SHOPIFY_CACHE_STATE_ID,
-      orders: state.orders.length,
-      items: state.items.length,
+      orders: Array.isArray(previewPayload?.orders) ? previewPayload.orders.length : 0,
+      items: Array.isArray(previewPayload?.orders)
+        ? previewPayload.orders.reduce((sum: number, order: any) => sum + (Array.isArray(order?.lineItems) ? order.lineItems.length : 0), 0)
+        : 0,
       syncedAt: new Date().toISOString(),
     });
   } catch (error) {

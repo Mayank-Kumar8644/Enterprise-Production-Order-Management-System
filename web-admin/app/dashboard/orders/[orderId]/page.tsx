@@ -82,6 +82,8 @@ type OrderRow = {
   createdAt?: string;
   shippingMethod?: string;
   awbNumber?: string;
+  cancelReason?: string;
+  cancelledAt?: string;
   items: ItemRow[];
 };
 
@@ -228,11 +230,12 @@ const getStagePriority = (stage: string) => {
 
 const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
+const DASHBOARD_VERSION_KEY = 'indubindu:web-admin:dashboard-version';
 
 const readCachedJson = <T,>(key: string): T | null => {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.sessionStorage.getItem(key);
+    const raw = window.localStorage.getItem(key) || window.sessionStorage.getItem(key);
     if (!raw) return null;
     return JSON.parse(raw) as T;
   } catch {
@@ -243,7 +246,16 @@ const readCachedJson = <T,>(key: string): T | null => {
 const writeCachedJson = (key: string, value: unknown) => {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(key, JSON.stringify(value));
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
+const bumpDashboardVersion = () => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DASHBOARD_VERSION_KEY, String(Date.now()));
   } catch {
     // Ignore storage errors.
   }
@@ -256,7 +268,7 @@ export default function OrderDetailsPage() {
   const stateId = getWebStateId();
   const [cachedOrder] = useState(() => readCachedJson<{ order: OrderRow; readyInventory: ReadyInventoryRow[] }>(`${ORDER_CACHE_PREFIX}${orderId}`));
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedOrder?.order);
   const [saving, setSaving] = useState(false);
   const [savingItemIds, setSavingItemIds] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
@@ -307,8 +319,10 @@ export default function OrderDetailsPage() {
       readyInventory: payload.readyInventory || [],
       savedAt: new Date().toISOString(),
     });
-    setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
-    setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
+    if (found) {
+      setItemSizeDraft(Object.fromEntries(found.items.map((item) => [item.id, item.size || ''])));
+      setItemNoteDraft(Object.fromEntries(found.items.map((item) => [item.id, item.itemNotes || item.adminNote || ''])));
+    }
   }, [orderId]);
 
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
@@ -344,8 +358,8 @@ export default function OrderDetailsPage() {
   }, [orderId, stateId, applyOrderPayload]);
 
   useEffect(() => {
-    void loadOrder({ background: false });
-  }, [loadOrder, cachedOrder]);
+    void loadOrder({ background: !!cachedOrder?.order });
+  }, [loadOrder, cachedOrder?.order]);
 
   const customerHistoryKey = useMemo(() => {
     if (!order) return '';
@@ -375,7 +389,7 @@ export default function OrderDetailsPage() {
     if (customerHistoryKey) void loadCustomerHistory();
   }, [customerHistoryKey, loadCustomerHistory]);
 
-  const canConfirm = useMemo(() => order?.status === 'pendingConfirmation', [order?.status]);
+  const canConfirm = useMemo(() => order?.status === 'pendingConfirmation' || !!actionStates['confirm'], [actionStates, order?.status]);
   const timelineComments = useMemo(() => {
     const rows = [...(order?.timelineComments || [])];
     return rows.sort((a, b) => Date.parse(String(b.createdAt || '')) - Date.parse(String(a.createdAt || '')));
@@ -450,12 +464,16 @@ export default function OrderDetailsPage() {
   );
 
   const goBack = useCallback(() => {
-    router.replace('/dashboard?tab=orders');
+    if (typeof window !== 'undefined' && window.history.length > 1) {
+      window.history.back();
+      return;
+    }
+    router.push('/dashboard?tab=orders');
   }, [router]);
 
   const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'manage' | 'inventory' | 'team' | 'wages') => {
     const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
-    router.replace(path);
+    router.push(path);
   }, [router]);
 
   useEffect(() => {
@@ -485,8 +503,16 @@ export default function OrderDetailsPage() {
     setError(null);
 
     // Optimistic
-    const prevStatus = order.status;
-    setOrder((prev) => prev ? { ...prev, status: 'inManufacturing' } : prev);
+    const previousOrder = order;
+    setOrder((prev) => prev ? {
+      ...prev,
+      status: 'confirmed',
+      items: prev.items.map((item) => (
+        ['cancelled', 'shipped', 'delivered'].includes(String(item.currentStage || item.workflowStatus || ''))
+          ? item
+          : { ...item, currentStage: 'confirmed', workflowStatus: 'confirmed', inventoryStatus: 'pending' }
+      )),
+    } : prev);
     const toastId = showNotice('info', 'Confirming order...', { persist: true });
 
     try {
@@ -498,11 +524,56 @@ export default function OrderDetailsPage() {
       }, 1000);
 
       applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      bumpDashboardVersion();
       showNotice('success', 'Order confirmed.', { id: toastId });
     } catch (err) {
-      setOrder((prev) => prev ? { ...prev, status: prevStatus } : prev);
+      setOrder(previousOrder);
       setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
       const msg = (err as Error).message || 'Unable to confirm order.';
+      setError(msg);
+      showNotice('error', msg, { persist: true, id: toastId });
+    }
+  }, [order, stateId, applyOrderPayload, readyInventory, showNotice]);
+
+  const cancelOrder = useCallback(async () => {
+    if (!order || order.status === 'cancelled') return;
+    const cancelReason = String(window.prompt('Cancellation reason') || '').trim();
+    if (!cancelReason) {
+      showNotice('info', 'Cancellation was not submitted. A reason is required.');
+      return;
+    }
+
+    const actionKey = 'cancel';
+    const previousOrder = order;
+    const now = new Date().toISOString();
+    setActionStates((prev) => ({ ...prev, [actionKey]: 'processing' }));
+    setError(null);
+    setOrder((prev) => prev ? {
+      ...prev,
+      status: 'cancelled',
+      fulfillmentStatus: 'cancelled',
+      cancelReason,
+      cancelledAt: now,
+      items: prev.items.map((item) => ({ ...item, currentStage: 'cancelled', workflowStatus: 'cancelled' })),
+    } : prev);
+    const toastId = showNotice('info', 'Cancelling order...', { persist: true });
+
+    try {
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, {
+        action: 'cancel',
+        cancelReason,
+      }, stateId);
+      setActionStates((prev) => ({ ...prev, [actionKey]: 'success' }));
+      setTimeout(() => {
+        setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      }, 1000);
+      applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      bumpDashboardVersion();
+      showNotice('success', 'Order cancelled.', { id: toastId });
+    } catch (err) {
+      setOrder(previousOrder);
+      setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      const msg = (err as Error).message || 'Unable to cancel order.';
       setError(msg);
       showNotice('error', msg, { persist: true, id: toastId });
     }
@@ -629,6 +700,11 @@ export default function OrderDetailsPage() {
                     {canConfirm ? (
                       <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving || !!actionStates['confirm']}>
                         {actionStates['confirm'] === 'processing' ? 'Confirming...' : actionStates['confirm'] === 'success' ? '✓ Success' : 'Confirm Order'}
+                      </button>
+                    ) : null}
+                    {(!!actionStates['cancel'] || (order.status !== 'cancelled' && order.status !== 'delivered')) ? (
+                      <button className="ghost-btn danger-btn" onClick={() => void cancelOrder()} disabled={saving || !!actionStates['cancel']}>
+                        {actionStates['cancel'] === 'processing' ? 'Cancelling...' : actionStates['cancel'] === 'success' ? 'Cancelled' : 'Cancel Order'}
                       </button>
                     ) : null}
                   </div>

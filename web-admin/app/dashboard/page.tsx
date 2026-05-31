@@ -155,7 +155,7 @@ type OrderDetailsPayload = {
   readyInventory?: InventoryRow[];
 };
 
-type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
+type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
 type ShipmentDatePreset = OrderDatePreset;
 type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
 type ShipmentTab = 'all' | 'partiallyReady' | 'readyForShipping';
@@ -331,6 +331,7 @@ const formatFulfillmentLabel = (value?: string) => {
 
 const DASHBOARD_CACHE_KEY = 'indubindu:web-admin:dashboard-cache';
 const DASHBOARD_CACHE_VERSION = 2;
+const DASHBOARD_VERSION_KEY = 'indubindu:web-admin:dashboard-version';
 
 type DashboardCacheSnapshot = {
   version: number;
@@ -385,6 +386,15 @@ const writeDashboardCache = (snapshot: DashboardCacheSnapshot) => {
       ...snapshot,
       version: DASHBOARD_CACHE_VERSION,
     }));
+  } catch {
+    // Ignore storage failures.
+  }
+};
+
+const bumpDashboardVersion = () => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DASHBOARD_VERSION_KEY, String(Date.now()));
   } catch {
     // Ignore storage failures.
   }
@@ -820,7 +830,7 @@ function DashboardPageContent() {
   const [manageFrom, setManageFrom] = useState('');
   const [manageTo, setManageTo] = useState('');
   const [wagesSearch, setWagesSearch] = useState('');
-  const [wagesDatePreset, setWagesDatePreset] = useState<OrderDatePreset>('all');
+  const [wagesDatePreset, setWagesDatePreset] = useState<OrderDatePreset>('rollingTwoMonths');
   const [wagesFrom, setWagesFrom] = useState('');
   const [wagesTo, setWagesTo] = useState('');
   const [wagesPage, setWagesPage] = useState(1);
@@ -1162,6 +1172,37 @@ function DashboardPageContent() {
       void loadDashboard(stateId, false, true);
     }, 60000); // Poll every 60s as a fallback
     return () => clearInterval(timer);
+  }, [loadDashboard, stateId]);
+
+  useEffect(() => {
+    let lastSeenVersion = typeof window !== 'undefined'
+      ? window.localStorage.getItem(DASHBOARD_VERSION_KEY) || ''
+      : '';
+
+    const refreshIfVersionChanged = () => {
+      if (typeof window === 'undefined') return;
+      const currentVersion = window.localStorage.getItem(DASHBOARD_VERSION_KEY) || '';
+      if (!currentVersion || currentVersion === lastSeenVersion) return;
+      lastSeenVersion = currentVersion;
+      if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
+      dashboardSignalTimerRef.current = setTimeout(() => {
+        void loadDashboard(stateId, false, true);
+        setOrdersRefreshTick((value) => value + 1);
+      }, 250);
+    };
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === DASHBOARD_VERSION_KEY) refreshIfVersionChanged();
+    };
+    const onFocus = () => refreshIfVersionChanged();
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('pageshow', onFocus);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('pageshow', onFocus);
+    };
   }, [loadDashboard, stateId]);
 
   const supabaseUrl = (payload as any)?._supabase?.url;
@@ -1745,7 +1786,7 @@ function DashboardPageContent() {
       const optimisticOrder = { ...currentOrder };
       if (action === 'ship') optimisticOrder.status = 'shipped';
       else if (action === 'deliver') optimisticOrder.status = 'delivered';
-      else if (action === 'confirm') optimisticOrder.status = 'inManufacturing';
+      else if (action === 'confirm') optimisticOrder.status = 'confirmed';
       else if (action === 'cancel') {
         optimisticOrder.status = 'cancelled';
         optimisticOrder.cancelReason = cancelReason.trim();
@@ -1790,6 +1831,7 @@ function DashboardPageContent() {
       } else {
         await loadOrdersPage();
       }
+      bumpDashboardVersion();
       
       showNotice('success', 'Order status updated.', { id: toastId });
     } catch (err) {
@@ -1834,6 +1876,7 @@ function DashboardPageContent() {
         (updated.order.items || []).forEach((item) => applyItemPatch(item));
       }
       setActiveOrderId(activeOrder.id);
+      bumpDashboardVersion();
       showNotice('success', 'Order details updated.');
     } catch (err) {
       const message = (err as Error).message || 'Could not save order details.';
@@ -2045,9 +2088,11 @@ function DashboardPageContent() {
       from.setDate(now.getDate() - 7);
       to = now;
     } else if (wagesDatePreset === 'month') {
-      from = new Date(now);
-      from.setMonth(now.getMonth() - 1);
-      to = now;
+      from = startOfDay(new Date(now.getFullYear(), now.getMonth(), 1));
+      to = endOfDay(now);
+    } else if (wagesDatePreset === 'rollingTwoMonths') {
+      from = startOfDay(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+      to = endOfDay(now);
     } else if (wagesDatePreset === 'year') {
       from = new Date(now);
       from.setFullYear(now.getFullYear() - 1);
@@ -2240,22 +2285,29 @@ function DashboardPageContent() {
       return;
     }
 
-    const orderNumbers = orderIds.map((orderId) => {
+    const rows = orderIds.map((orderId) => {
       const order = manageOrderById[orderId] || payload?.allOrders.find((entry) => entry.id === orderId);
-      return order ? order.orderNumber : '';
-    }).filter(Boolean);
+      if (!order) return null;
+      const summary = getShipmentSummary(order);
+      const status = ['readyForShipping', 'shipped'].includes(summary.shipmentStatus) ? 'Complete' : 'Partial';
+      return {
+        'Order Number': order.orderNumber,
+        Status: status,
+        'Ready Items': summary.readyCount,
+        'Total Items': summary.totalCount,
+      };
+    }).filter(Boolean) as Array<{ 'Order Number': string; Status: string; 'Ready Items': number; 'Total Items': number }>;
 
-    if (!orderNumbers.length) {
+    if (!rows.length) {
       showNotice('error', 'No valid order numbers found to export.');
       return;
     }
 
-    const worksheetData = orderNumbers.map((num) => ({ 'Order Number': num }));
-    const worksheet = XLSX.utils.json_to_sheet(worksheetData);
+    const worksheet = XLSX.utils.json_to_sheet(rows);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Orders');
     XLSX.writeFile(workbook, `Selected_Orders_${new Date().toISOString().slice(0, 10)}.xlsx`);
-    showNotice('success', `Exported ${orderNumbers.length} order(s) to XLSX.`);
+    showNotice('success', `Exported ${rows.length} order(s) to XLSX.`);
   }, [selectedManageOrders, manageOrderById, payload?.allOrders, showNotice]);
 
   const bulkMarkShipped = useCallback(async () => {
@@ -3174,7 +3226,7 @@ function DashboardPageContent() {
     const selectedOrder = ordersList?.orders.find((entry) => entry.id === orderId) || payload?.allOrders.find((entry) => entry.id === orderId);
     if (selectedOrder && typeof window !== 'undefined') {
       try {
-        window.sessionStorage.setItem(
+        window.localStorage.setItem(
           `indubindu:web-admin:order-cache:${orderId}`,
           JSON.stringify({
             order: selectedOrder,
@@ -3189,7 +3241,7 @@ function DashboardPageContent() {
     void apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId)
       .then((details) => {
         if (typeof window === 'undefined') return;
-        window.sessionStorage.setItem(
+        window.localStorage.setItem(
           `indubindu:web-admin:order-cache:${orderId}`,
           JSON.stringify({
             order: details.order,
@@ -3338,6 +3390,7 @@ function DashboardPageContent() {
         applyOrderPatch(update?.order);
         (update?.order?.items || []).forEach((item) => applyItemPatch(item));
       });
+      bumpDashboardVersion();
       setSelectedOrderRows({});
       showNotice('success', `${selectedPendingOrderIds.length} order(s) confirmed.`);
     } catch (err) {
@@ -4784,11 +4837,11 @@ function DashboardPageContent() {
                       value={wagesDatePreset}
                       onChange={(event) => setWagesDatePreset(event.target.value as OrderDatePreset)}
                     >
-                      <option value="all">All dates</option>
                       <option value="today">Today</option>
                       <option value="yesterday">Yesterday</option>
                       <option value="week">Last week</option>
                       <option value="month">This month</option>
+                      <option value="rollingTwoMonths">Previous + current month</option>
                       <option value="year">This year</option>
                       <option value="custom">Custom range</option>
                     </select>
@@ -5929,11 +5982,11 @@ function DashboardPageContent() {
                 onChange={(event) => setWagesSearch(event.target.value)}
               />
               <select value={wagesDatePreset} onChange={(event) => setWagesDatePreset(event.target.value as OrderDatePreset)}>
-                <option value="all">All dates</option>
                 <option value="today">Today</option>
                 <option value="yesterday">Yesterday</option>
                 <option value="week">Last week</option>
-                <option value="month">Last month</option>
+                <option value="month">This month</option>
+                <option value="rollingTwoMonths">Previous + current month</option>
                 <option value="year">Last year</option>
                 <option value="custom">Custom range</option>
               </select>

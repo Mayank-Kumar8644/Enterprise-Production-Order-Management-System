@@ -44,13 +44,19 @@ export async function broadcastRefreshSignal() {
           }
         }
       });
-      setTimeout(() => resolve(), 2500);
+      setTimeout(() => resolve(), 500);
     });
     supabase.removeChannel(channel);
   } catch (err) {
     console.warn('[broadcast] Failed to broadcast refresh signal:', err);
   }
 }
+
+const queueDashboardRefresh = () => {
+  void broadcastRefreshSignal().catch((err) => {
+    console.warn('[broadcast] Background refresh signal failed:', (err as Error).message);
+  });
+};
 
 const chunk = <T,>(rows: T[], size = 500) => {
   const chunks: T[][] = [];
@@ -66,10 +72,53 @@ const normalizeText = (value: unknown) => String(value || '').trim();
 
 const normalizeEmail = (value: unknown) => normalizeText(value).toLowerCase();
 
+const escapePostgrestFilter = (value: string) => value.replace(/["'(),]/g, ' ').replace(/\s+/g, ' ').trim();
+
 const mergeRaw = (raw: unknown, patch: Record<string, any>) => ({
   ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, any> : {}),
   ...patch,
 });
+
+type WorkerWageDailyRow = {
+  worker_id: number | string;
+  work_date: string;
+  completed_items: number | string | null;
+  earnings: number | string | null;
+};
+
+const dateKey = (date: Date) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const rollingTwoMonthKeys = () => {
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const keys: string[] = [];
+  for (const cursor = new Date(start); cursor <= today; cursor.setDate(cursor.getDate() + 1)) {
+    keys.push(dateKey(cursor));
+  }
+  return keys;
+};
+
+async function getWorkerWageDailyRowsFromDb(fromDate: string, toDate: string): Promise<WorkerWageDailyRow[]> {
+  getSupabase();
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('indubindu_worker_daily_wages')
+    .select('worker_id, work_date, completed_items, earnings')
+    .gte('work_date', fromDate)
+    .lte('work_date', toDate)
+    .order('work_date', { ascending: true })
+    .limit(10000);
+  if (error) {
+    if (okTableMissing(error)) return [];
+    throw new Error(error.message);
+  }
+  return data || [];
+}
 
 export const extractCatalogCode = (value: unknown) => {
   const token = normalizeText(value);
@@ -1098,6 +1147,7 @@ export async function getOrderDetailsFromDb(orderId: string) {
       dueDate: normalizeText(order.due_date) || normalizeText(order.created_at).slice(0, 10),
       shippingMethod: normalizeText(order.shipping_method) || undefined,
       awbNumber: finalAwbNumber,
+      cancelReason: normalizeText(rawObj.cancelReason) || undefined,
       cancelledAt: normalizeText(order.cancelled_at) || undefined,
       items: mappedItems,
     },
@@ -1116,7 +1166,7 @@ export async function listOrdersPageFromDb(options?: {
 }) {
   if (!supabase) return null;
 
-  const search = normalizeText(options?.search);
+  const search = escapePostgrestFilter(normalizeText(options?.search));
   const paymentType = normalizeText(options?.paymentType).toLowerCase();
   const status = normalizeText(options?.status);
   const fulfillmentStatus = normalizeText(options?.fulfillmentStatus);
@@ -1128,7 +1178,8 @@ export async function listOrdersPageFromDb(options?: {
   const to = from + pageSize - 1;
 
   let matchingOrderIds: string[] | null = null;
-  const isNumeric = /^\d+$/.test(search);
+  const orderNumberToken = search.replace(/^#/, '').trim();
+  const isNumeric = /^\d+$/.test(orderNumberToken);
   if (search && !isNumeric) {
     const { data: matchedItems, error: matchedItemsError } = await supabase
       .from('indubindu_order_items')
@@ -1151,7 +1202,7 @@ export async function listOrdersPageFromDb(options?: {
   if (dateTo) query = query.lte('created_at', dateTo);
   if (search) {
     if (isNumeric) {
-      query = query.or(`order_number.eq.${search},customer_phone.ilike.%${search}%`);
+      query = query.or(`order_number.eq.${orderNumberToken},customer_phone.ilike.%${orderNumberToken}%`);
     } else {
       const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_email.ilike.%${search}%`;
       query = matchingOrderIds?.length
@@ -1262,6 +1313,7 @@ export const mapDbOrderRow = (order: any, items: any[] = []) => ({
   updatedAt: normalizeText(order.updated_at) || new Date().toISOString(),
   shippingMethod: normalizeText(order.shipping_method) || undefined,
   awbNumber: normalizeText(order.awb_number) || undefined,
+  cancelReason: normalizeText((order.raw && typeof order.raw === 'object' && !Array.isArray(order.raw) ? (order.raw as Record<string, any>).cancelReason : '')) || undefined,
   cancelledAt: normalizeText(order.cancelled_at) || undefined,
   items: (() => {
     const fallbackUnitPrice = Math.max(0, Number(order.order_value || 0)) / Math.max(1, Number(order.total_items || items.length || 0));
@@ -1735,6 +1787,51 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     }
   });
 
+  const baseWorkers = listWorkers(workerSourceState);
+  const wageKeys = rollingTwoMonthKeys();
+  const wageRows = wageKeys.length
+    ? await getWorkerWageDailyRowsFromDb(wageKeys[0], wageKeys[wageKeys.length - 1]).catch((err) => {
+      console.warn('[wages] Falling back to timeline-derived worker metrics:', (err as Error).message);
+      return [] as WorkerWageDailyRow[];
+    })
+    : [];
+  const wageRowsByWorker = new Map<number, Map<string, { completedItems: number; earnings: number }>>();
+  wageRows.forEach((row) => {
+    const workerId = Number(row.worker_id || 0);
+    const workDate = normalizeText(row.work_date).slice(0, 10);
+    if (!workerId || !workDate) return;
+    const workerRows = wageRowsByWorker.get(workerId) || new Map<string, { completedItems: number; earnings: number }>();
+    workerRows.set(workDate, {
+      completedItems: Math.max(0, Number(row.completed_items || 0)),
+      earnings: Math.max(0, Number(row.earnings || 0)),
+    });
+    wageRowsByWorker.set(workerId, workerRows);
+  });
+  const todayKey = wageKeys[wageKeys.length - 1] || dateKey(new Date());
+  const weekKeys = new Set(wageKeys.slice(-7));
+  const currentMonthPrefix = todayKey.slice(0, 7);
+  const workers = baseWorkers.map((worker: any) => {
+    const workerRows = wageRowsByWorker.get(Number(worker.id));
+    if (!workerRows) return worker;
+    const dailySeries = wageKeys.map((key) => ({
+      date: key,
+      completedItems: workerRows.get(key)?.completedItems || 0,
+      earnings: workerRows.get(key)?.earnings || 0,
+    }));
+    const earningsToday = workerRows.get(todayKey)?.earnings || 0;
+    const completedToday = workerRows.get(todayKey)?.completedItems || 0;
+    const earningsWeek = dailySeries.reduce((sum, row) => weekKeys.has(row.date) ? sum + row.earnings : sum, 0);
+    const earningsMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.earnings : sum, 0);
+    return {
+      ...worker,
+      completedToday,
+      earningsToday,
+      earningsWeek,
+      earningsMonth,
+      dailySeries,
+    };
+  });
+
   return {
     stats: {
       totalOrders: stats?.totalOrders || orders.length,
@@ -1751,7 +1848,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     codPendingOrders: orders.filter((order) => order.paymentType === 'cod' && order.status === 'pendingConfirmation'),
     prepaidPendingOrders: orders.filter((order) => order.paymentType === 'prepaid' && order.status === 'pendingConfirmation'),
     allOrders: orders,
-    workers: listWorkers(workerSourceState),
+    workers,
     fabricInventory: fallbackState.fabricInventory || [],
     productFabricRules: fallbackState.productFabricRules || [],
     readyInventory: Array.from(mergedReadyInventory.values()).length
@@ -1790,6 +1887,12 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     if (!cancelReason) throw new Error('Cancel reason is required.');
     orderPatch.status = 'cancelled';
     orderPatch.cancelled_at = now;
+    const { data: existingOrder } = await supabase
+      .from('indubindu_orders')
+      .select('raw')
+      .eq('id', id)
+      .maybeSingle();
+    orderPatch.raw = mergeRaw(existingOrder?.raw, { cancelReason });
     itemPatch = {
       workflow_status: 'cancelled',
     };
@@ -1839,9 +1942,10 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       .eq('id', id);
     if (error) {
       const message = String(error.message || '');
-      if (orderPatch.cancelled_at !== undefined && /cancelled_at|schema cache/i.test(message)) {
+      if ((orderPatch.cancelled_at !== undefined || orderPatch.raw !== undefined) && /cancelled_at|raw|schema cache/i.test(message)) {
         const retryPatch = { ...orderPatch };
         delete retryPatch.cancelled_at;
+        delete retryPatch.raw;
         const retry = await supabase
           .from('indubindu_orders')
           .update(retryPatch, { count: 'exact' })
@@ -1887,7 +1991,10 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   }
 
   const updatedDetails = await getOrderDetailsFromDb(id);
-  if (updatedDetails) return updatedDetails;
+  if (updatedDetails) {
+    queueDashboardRefresh();
+    return updatedDetails;
+  }
 
   const { data: order, error: orderError } = await supabase
     .from('indubindu_orders')
@@ -1904,7 +2011,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
-  await broadcastRefreshSignal();
+  queueDashboardRefresh();
   return {
     order,
     items: items || [],
@@ -2373,7 +2480,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       }
     }
   }
-  await broadcastRefreshSignal();
+  queueDashboardRefresh();
   return data ? mapDbItem(data) : null;
 }
 
@@ -2403,7 +2510,7 @@ export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {
     throw new Error(error.message);
   }
 
-  await broadcastRefreshSignal();
+  queueDashboardRefresh();
   return Array.isArray(data) ? data.map((row) => mapDbItem(row)) : [];
 }
 

@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
+import * as XLSX from 'xlsx';
 
-type DatePreset = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
+type DatePreset = 'today' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
 
 type WorkerRow = {
   id: number;
@@ -115,8 +116,10 @@ const getDateRange = (preset: DatePreset, fromDraft: string, toDraft: string) =>
     from.setDate(from.getDate() - 7);
     to = endOfDay(now);
   } else if (preset === 'month') {
-    from = startOfDay(new Date(now));
-    from.setMonth(from.getMonth() - 1);
+    from = startOfDay(new Date(now.getFullYear(), now.getMonth(), 1));
+    to = endOfDay(now);
+  } else if (preset === 'rollingTwoMonths') {
+    from = startOfDay(new Date(now.getFullYear(), now.getMonth() - 1, 1));
     to = endOfDay(now);
   } else if (preset === 'year') {
     from = startOfDay(new Date(now));
@@ -142,7 +145,7 @@ export default function WorkerDetailsPage() {
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [preset, setPreset] = useState<DatePreset>('month');
+  const [preset, setPreset] = useState<DatePreset>('rollingTwoMonths');
   const [fromDraft, setFromDraft] = useState('');
   const [toDraft, setToDraft] = useState('');
 
@@ -232,12 +235,51 @@ export default function WorkerDetailsPage() {
     };
   }, [dailyRows, payload?.allOrders, workerEvents.length, workerId]);
 
+  const exportWorkerReport = useCallback(() => {
+    if (!worker) return;
+    const safeName = String(worker.name || `Worker-${worker.id}`).replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || `Worker-${worker.id}`;
+    const summaryRows = [
+      { Metric: 'Worker', Value: worker.name || 'Unnamed worker' },
+      { Metric: 'Role', Value: worker.role || 'worker' },
+      { Metric: 'Employee ID', Value: worker.employeeId || 'N/A' },
+      { Metric: 'Bank ID', Value: worker.bankId || 'N/A' },
+      { Metric: 'Completed In Range', Value: totals.completed },
+      { Metric: 'Earnings In Range', Value: totals.earnings },
+      { Metric: 'Currently Assigned', Value: totals.active },
+    ];
+    const detailRows = workerEvents.map((row) => ({
+      Date: formatDateTime(row.entry.completedAt || row.entry.startedAt),
+      'Order ID': row.order.id,
+      'Order Number': row.order.orderNumber,
+      Item: row.item.productName,
+      SKU: row.item.sku,
+      Size: row.item.size,
+      Stage: formatStage(row.entry.stage),
+    }));
+    const dailySheet = dailyRows.map((row) => ({
+      Date: formatDate(row.date),
+      Completed: row.completedItems,
+      Earnings: row.earnings,
+    }));
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summaryRows), 'Summary');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(dailySheet), 'Daily');
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), 'Details');
+    XLSX.writeFile(workbook, `${safeName}_Wages_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  }, [dailyRows, totals.active, totals.completed, totals.earnings, worker, workerEvents]);
+
   return (
     <main className="page-shell">
       <header className="page-header">
         <BrandMotion />
         <div className="header-actions">
-          <button className="ghost-btn" onClick={() => router.replace('/dashboard?tab=wages')}>Back to Wages</button>
+          <button className="ghost-btn" onClick={() => {
+            if (typeof window !== 'undefined' && window.history.length > 1) {
+              window.history.back();
+              return;
+            }
+            router.push('/dashboard?tab=wages');
+          }}>Back to Wages</button>
         </div>
       </header>
 
@@ -245,13 +287,13 @@ export default function WorkerDetailsPage() {
 
       <section className="shopify-shell">
         <aside className="shopify-sidebar">
-          <button className="shopify-nav-btn" onClick={() => router.replace('/dashboard')}>Home</button>
-          <button className="shopify-nav-btn" onClick={() => router.replace('/dashboard?tab=orders')}>Orders</button>
-          <button className="shopify-nav-btn" onClick={() => router.replace('/dashboard?tab=manufacturing')}>Manufacturing</button>
-          <button className="shopify-nav-btn" onClick={() => router.replace('/dashboard?tab=manage')}>Shipment</button>
-          <button className="shopify-nav-btn" onClick={() => router.replace('/dashboard?tab=inventory')}>Inventory</button>
-          <button className="shopify-nav-btn" onClick={() => router.replace('/dashboard?tab=team')}>Team</button>
-          <button className="shopify-nav-btn active" onClick={() => router.replace('/dashboard?tab=wages')}>Wages</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard')}>Home</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=orders')}>Orders</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=manufacturing')}>Manufacturing</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=manage')}>Shipment</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=inventory')}>Inventory</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=team')}>Team</button>
+          <button className="shopify-nav-btn active" onClick={() => router.push('/dashboard?tab=wages')}>Wages</button>
           <button className="shopify-nav-btn disabled">Fabric (Later)</button>
         </aside>
 
@@ -271,11 +313,14 @@ export default function WorkerDetailsPage() {
                     <select value={preset} onChange={(event) => setPreset(event.target.value as DatePreset)}>
                       <option value="today">Today</option>
                       <option value="week">Last week</option>
-                      <option value="month">Last month</option>
+                      <option value="month">This month</option>
+                      <option value="rollingTwoMonths">Previous + current month</option>
                       <option value="year">Last year</option>
-                      <option value="all">All dates</option>
                       <option value="custom">Custom range</option>
                     </select>
+                    <button className="solid-btn" type="button" onClick={exportWorkerReport}>
+                      Export Wages
+                    </button>
                     {preset === 'custom' ? (
                       <>
                         <label className="date-field">

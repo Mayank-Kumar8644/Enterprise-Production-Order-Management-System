@@ -32,17 +32,30 @@ export async function GET(request: Request) {
   if (!supabase) return fail('Supabase client not configured.', 500);
 
   try {
-    // Fetch all distinct product types from live order items
+    const { data: productRows, error: productError } = await supabase
+      .from('indubindu_inventory_products')
+      .select('product_type')
+      .not('product_type', 'is', null)
+      .limit(1000);
+
+    if (productError && !/does not exist|schema cache/i.test(String(productError.message || ''))) {
+      throw productError;
+    }
+
+    // Keep the fallback bounded. This endpoint only needs category names for rate setup.
     const { data: itemRows, error: itemError } = await supabase
       .from('indubindu_order_items')
-      .select('product_type');
+      .select('product_type')
+      .not('product_type', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(1000);
 
     if (itemError) throw itemError;
 
     // Build ordered, de-duped product type list; blank → '__misc__'
     const seenTypes = new Set<string>();
     const productTypes: string[] = [];
-    for (const row of (itemRows || [])) {
+    for (const row of [...(productRows || []), ...(itemRows || [])]) {
       const pt = String(row.product_type || '').trim() || '__misc__';
       if (!seenTypes.has(pt)) {
         seenTypes.add(pt);
