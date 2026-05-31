@@ -25,6 +25,7 @@ const FREE_SIZE_TOKENS = ['NA', 'N/A', 'FREE', 'FREE SIZE', 'FREESIZE', 'ONE SIZ
 export const hasNormalizedDb = () => !!getSupabase();
 
 const DASHBOARD_REFRESH_SIGNAL_ID = 'global';
+const RECENT_ORDER_SEARCH_WINDOW_DAYS = 60;
 
 export async function getDashboardRefreshSignal() {
   getSupabase();
@@ -104,6 +105,28 @@ const queueDashboardRefresh = (publish = true) => {
 const notifyDashboardRefresh = async (reason = 'data-change') => {
   await publishDashboardRefreshSignal(reason);
   queueDashboardRefresh(false);
+};
+
+const refreshRecentOrderSearchIndex = async (orderIds?: string[]) => {
+  getSupabase();
+  if (!supabase) return;
+  try {
+    const uniqueOrderIds = Array.from(new Set((orderIds || []).map((id) => normalizeText(id)).filter(Boolean)));
+    if (uniqueOrderIds.length) {
+      const { error } = await supabase.rpc('indubindu_upsert_order_search_recent', {
+        p_order_ids: uniqueOrderIds,
+        p_window_days: RECENT_ORDER_SEARCH_WINDOW_DAYS,
+      });
+      if (error && !okTableMissing(error)) throw new Error(error.message);
+      return;
+    }
+    const { error } = await supabase.rpc('indubindu_refresh_order_search_recent', {
+      p_window_days: RECENT_ORDER_SEARCH_WINDOW_DAYS,
+    });
+    if (error && !okTableMissing(error)) throw new Error(error.message);
+  } catch (err) {
+    console.warn('[order-search] Failed to refresh recent search index:', (err as Error).message);
+  }
 };
 
 const chunk = <T,>(rows: T[], size = 500) => {
@@ -1000,6 +1023,7 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
   const mergedItems = await mergeItemRowsForShopifySync(items);
   await safeUpsert('indubindu_orders', mergedOrders, 'id');
   await safeUpsert('indubindu_order_items', mergedItems, 'id');
+  await refreshRecentOrderSearchIndex(mergedOrders.map((order) => normalizeText(order.id)));
   await notifyDashboardRefresh('shopify-sync');
   return true;
 }
@@ -1310,6 +1334,7 @@ export async function getOrderDetailsFromDb(orderId: string) {
 
 export async function listOrdersPageFromDb(options?: {
   search?: string;
+  searchLane?: 'recent' | 'older' | 'all';
   paymentType?: string;
   status?: string;
   fulfillmentStatus?: string;
@@ -1321,6 +1346,9 @@ export async function listOrdersPageFromDb(options?: {
   if (!supabase) return null;
 
   const search = escapePostgrestFilter(normalizeText(options?.search));
+  const searchLane = ['recent', 'older', 'all'].includes(normalizeText(options?.searchLane))
+    ? normalizeText(options?.searchLane) as 'recent' | 'older' | 'all'
+    : 'all';
   const paymentType = normalizeText(options?.paymentType).toLowerCase();
   const status = normalizeText(options?.status);
   const fulfillmentStatus = normalizeText(options?.fulfillmentStatus);
@@ -1328,11 +1356,65 @@ export async function listOrdersPageFromDb(options?: {
   const dateTo = normalizeText(options?.dateTo);
   const page = Math.max(1, Number(options?.page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(options?.pageSize || 50)));
+  const recentSearchCutoffIso = new Date(Date.now() - RECENT_ORDER_SEARCH_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
   let matchingOrderIds: string[] | null = null;
   const orderNumberToken = search.replace(/^#/, '').trim();
   const isNumeric = /^\d+$/.test(orderNumberToken);
   const shouldUseEstimatedSearchPaging = !!search;
+  if (search && searchLane === 'recent') {
+    let recentQuery = supabase
+      .from('indubindu_order_search_recent')
+      .select('order_id, shopify_order_id, order_number, customer_name, customer_email, customer_phone_digits, payment_type, status, fulfillment_status, created_at')
+      .order('created_at', { ascending: false });
+
+    if (paymentType) recentQuery = recentQuery.eq('payment_type', paymentType);
+    if (status) recentQuery = recentQuery.eq('status', status);
+    if (fulfillmentStatus) recentQuery = recentQuery.eq('fulfillment_status', fulfillmentStatus);
+    if (dateFrom) recentQuery = recentQuery.gte('created_at', dateFrom);
+    if (dateTo) recentQuery = recentQuery.lte('created_at', dateTo);
+    if (isNumeric) {
+      const numericFilters = [`order_number.eq.${orderNumberToken}`];
+      if (orderNumberToken.length >= 12) numericFilters.push(`shopify_order_id.eq.${orderNumberToken}`);
+      if (orderNumberToken.length >= 10) numericFilters.push(`customer_phone_digits.eq.${orderNumberToken}`);
+      recentQuery = recentQuery.or(numericFilters.join(','));
+    } else {
+      recentQuery = recentQuery.or(`search_text.ilike.%${search}%,item_search_text.ilike.%${search}%`);
+    }
+
+    const from = (page - 1) * pageSize;
+    const { data, error } = await recentQuery.range(from, from + pageSize);
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+    const rawRows = data || [];
+    const visibleRows = rawRows.slice(0, pageSize);
+    const hasMore = rawRows.length > pageSize;
+    return {
+      orders: visibleRows.map((order: any) => ({
+        id: String(order.order_id || ''),
+        shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
+        orderNumber: normalizeText(order.order_number),
+        customer: normalizeText(order.customer_name),
+        phone: normalizeText(order.customer_phone_digits) || undefined,
+        customerEmail: normalizeEmail(order.customer_email) || undefined,
+        paymentType: normalizeText(order.payment_type),
+        financialStatus: undefined,
+        fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
+        orderValue: 0,
+        status: normalizeText(order.status),
+        totalItems: 0,
+        createdAt: normalizeText(order.created_at) || undefined,
+        items: [],
+      })),
+      total: from + visibleRows.length + (hasMore ? 1 : 0),
+      page,
+      pageSize,
+      pageCount: hasMore ? page + 1 : Math.max(1, page),
+    };
+  }
+
   if (search && !isNumeric) {
     const { data: matchedItems, error: matchedItemsError } = await supabase
       .from('indubindu_order_items')
@@ -1350,6 +1432,7 @@ export async function listOrdersPageFromDb(options?: {
     if (fulfillmentStatus) query = query.eq('fulfillment_status', fulfillmentStatus);
     if (dateFrom) query = query.gte('created_at', dateFrom);
     if (dateTo) query = query.lte('created_at', dateTo);
+    if (search && searchLane === 'older') query = query.lt('created_at', recentSearchCutoffIso);
     if (search) {
       if (isNumeric) {
         const numericFilters = [
@@ -2396,6 +2479,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   const updatedDetails = await getOrderDetailsFromDb(resolvedOrderId);
   if (updatedDetails) {
+    await refreshRecentOrderSearchIndex([updatedDetails.order.id]);
     await notifyDashboardRefresh('order-update');
     return updatedDetails;
   }
@@ -2415,6 +2499,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
+  await refreshRecentOrderSearchIndex([order.id]);
   await notifyDashboardRefresh('order-update');
   return {
     order,
@@ -2886,6 +2971,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       }
     }
   }
+  await refreshRecentOrderSearchIndex([normalizeText(data?.order_id || existing.order_id)]);
   queueDashboardRefresh();
   return data ? mapDbItem(data) : null;
 }

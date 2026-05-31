@@ -152,6 +152,26 @@ type OrdersListPayload = {
   pageCount: number;
 };
 
+const mergeOrdersListPayloads = (base: OrdersListPayload | null, next: OrdersListPayload): OrdersListPayload => {
+  if (!base) return next;
+  const rows = new Map<string, OrderRow>();
+  [...base.orders, ...next.orders].forEach((order) => rows.set(order.id, order));
+  const orders = Array.from(rows.values()).sort((a, b) => {
+    const createdDiff = (Date.parse(String(b.createdAt || '')) || 0) - (Date.parse(String(a.createdAt || '')) || 0);
+    if (createdDiff !== 0) return createdDiff;
+    return String(b.orderNumber || '').localeCompare(String(a.orderNumber || ''));
+  });
+  const pageSize = Math.max(base.pageSize || 0, next.pageSize || 0, orders.length || WORKBENCH_ORDER_PAGE_SIZE);
+  const total = Math.max(orders.length, Number(base.total || 0) + Number(next.total || 0));
+  return {
+    orders,
+    total,
+    page: 1,
+    pageSize,
+    pageCount: Math.max(1, Math.ceil(total / Math.max(1, pageSize))),
+  };
+};
+
 type OrderDetailsPayload = {
   order?: OrderRow;
   readyInventory?: InventoryRow[];
@@ -824,6 +844,7 @@ function DashboardPageContent() {
   const [teamPage, setTeamPage] = useState(1);
   const [ordersList, setOrdersList] = useState<OrdersListPayload | null>(null);
   const [ordersLoading, setOrdersLoading] = useState(false);
+  const [olderOrdersLoading, setOlderOrdersLoading] = useState(false);
   const [ordersRefreshTick, setOrdersRefreshTick] = useState(0);
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
   const [orderDatePreset, setOrderDatePreset] = useState<OrderDatePreset>('all');
@@ -3492,6 +3513,37 @@ function DashboardPageContent() {
         pageSize: String(WORKBENCH_ORDER_PAGE_SIZE),
         refresh: String(ordersRefreshTick),
       });
+      if (search) {
+        const buildLaneUrl = (searchLane: 'recent' | 'older') => {
+          const laneParams = new URLSearchParams(params);
+          laneParams.set('searchLane', searchLane);
+          return `/api/orders?${laneParams.toString()}`;
+        };
+        let hasResults = false;
+        let isFirstSearchLane = true;
+        setOlderOrdersLoading(true);
+        const applyLanePayload = (next: OrdersListPayload) => {
+          if (ordersRequestRef.current.sequence !== sequence) return;
+          hasResults = true;
+          setOrdersList((current) => {
+            const merged = isFirstSearchLane ? next : mergeOrdersListPayloads(current, next);
+            isFirstSearchLane = false;
+            return merged;
+          });
+          setError(null);
+        };
+        const recentPromise = apiGet<OrdersListPayload>(buildLaneUrl('recent'), stateId, { signal: controller.signal })
+          .then(applyLanePayload);
+        const olderPromise = apiGet<OrdersListPayload>(buildLaneUrl('older'), stateId, { signal: controller.signal })
+          .then(applyLanePayload);
+        const results = await Promise.allSettled([recentPromise, olderPromise]);
+        if (ordersRequestRef.current.sequence !== sequence) return;
+        const failed = results.some((result) => result.status === 'rejected');
+        if (failed && !hasResults) {
+          showNotice('error', 'Search failed. Previous results are still visible.', { durationMs: 3500 });
+        }
+        return;
+      }
       const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId, { signal: controller.signal });
       if (ordersRequestRef.current.sequence !== sequence) return;
       setOrdersList(next);
@@ -3519,6 +3571,7 @@ function DashboardPageContent() {
     } finally {
       if (ordersRequestRef.current.sequence === sequence) {
         setOrdersLoading(false);
+        setOlderOrdersLoading(false);
       }
     }
   }, [orderDateRange.dateFrom, orderDateRange.dateTo, orderPage, orderStatusFilter, ordersRefreshTick, ordersTab, search, showNotice, stateId]);
@@ -4332,7 +4385,7 @@ function DashboardPageContent() {
                     onChange={(event) => setSearchDraft(event.target.value)}
                     onKeyDown={handleSearchKeyDown}
                   />
-                  <button className="solid-btn" type="button" onClick={commitSearch} disabled={ordersLoading}>
+                  <button className="solid-btn" type="button" onClick={commitSearch} disabled={ordersLoading || olderOrdersLoading}>
                     Search
                   </button>
                   <select value={orderStatusFilter} onChange={(event) => setOrderStatusFilter(event.target.value as OrderStatusFilter)}>
@@ -4366,6 +4419,7 @@ function DashboardPageContent() {
                       </label>
                     </>
                   ) : null}
+                  {olderOrdersLoading ? <span className="field-hint">Searching older orders...</span> : null}
                   {ordersTab !== 'all' ? (
                     <button className="ghost-btn" onClick={toggleAllOrderRows}>
                       Toggle Pending Selection
@@ -5425,7 +5479,7 @@ function DashboardPageContent() {
               onChange={(event) => setSearchDraft(event.target.value)}
               onKeyDown={handleSearchKeyDown}
             />
-            <button className="solid-btn" type="button" onClick={commitSearch}>
+            <button className="solid-btn" type="button" onClick={commitSearch} disabled={ordersLoading || olderOrdersLoading}>
               Search
             </button>
             <div className="filter-grid">

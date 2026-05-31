@@ -12,6 +12,7 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const search = String(url.searchParams.get('search') || '').trim();
+    const searchLane = String(url.searchParams.get('searchLane') || '').trim();
     const paymentType = String(url.searchParams.get('paymentType') || '').trim();
     const status = String(url.searchParams.get('status') || '').trim();
     const fulfillmentStatus = String(url.searchParams.get('fulfillmentStatus') || '').trim();
@@ -47,6 +48,7 @@ export async function GET(request: Request) {
 
     const pagedOrders = await listOrdersPageFromDb({
       search,
+      searchLane: searchLane === 'recent' || searchLane === 'older' ? searchLane : 'all',
       paymentType: paymentType || undefined,
       status: status || undefined,
       fulfillmentStatus: fulfillmentStatus || undefined,
