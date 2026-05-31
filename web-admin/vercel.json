@@ -1,6 +1,15 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "nextjs",
-  "ignoreCommand": "[ -d ../.git ] && git diff --quiet HEAD^ HEAD -- . || exit 1"
+  "ignoreCommand": "[ -d ../.git ] && git diff --quiet HEAD^ HEAD -- . || exit 1",
+  "crons": [
+    {
+      "path": "/api/orders/search-maintenance",
+      "schedule": "15 0 * * *"
+    },
+    {
+      "path": "/api/orders/search-maintenance",
+      "schedule": "25 0 1 * *"
+    }
+  ]
 }
-

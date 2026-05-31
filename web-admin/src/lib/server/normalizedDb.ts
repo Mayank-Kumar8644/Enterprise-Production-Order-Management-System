@@ -25,7 +25,19 @@ const FREE_SIZE_TOKENS = ['NA', 'N/A', 'FREE', 'FREE SIZE', 'FREESIZE', 'ONE SIZ
 export const hasNormalizedDb = () => !!getSupabase();
 
 const DASHBOARD_REFRESH_SIGNAL_ID = 'global';
-const RECENT_ORDER_SEARCH_WINDOW_DAYS = 60;
+const RECENT_ORDER_SEARCH_WINDOW_MONTHS = 2;
+
+const recentOrderSearchCutoffIso = () => {
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const now = new Date();
+  const istNow = new Date(now.getTime() + istOffsetMs);
+  const cutoffUtcMs = Date.UTC(
+    istNow.getUTCFullYear(),
+    istNow.getUTCMonth() - (RECENT_ORDER_SEARCH_WINDOW_MONTHS - 1),
+    1,
+  ) - istOffsetMs;
+  return new Date(cutoffUtcMs).toISOString();
+};
 
 export async function getDashboardRefreshSignal() {
   getSupabase();
@@ -115,18 +127,22 @@ const refreshRecentOrderSearchIndex = async (orderIds?: string[]) => {
     if (uniqueOrderIds.length) {
       const { error } = await supabase.rpc('indubindu_upsert_order_search_recent', {
         p_order_ids: uniqueOrderIds,
-        p_window_days: RECENT_ORDER_SEARCH_WINDOW_DAYS,
+        p_window_months: RECENT_ORDER_SEARCH_WINDOW_MONTHS,
       });
       if (error && !okTableMissing(error)) throw new Error(error.message);
       return;
     }
     const { error } = await supabase.rpc('indubindu_refresh_order_search_recent', {
-      p_window_days: RECENT_ORDER_SEARCH_WINDOW_DAYS,
+      p_window_months: RECENT_ORDER_SEARCH_WINDOW_MONTHS,
     });
     if (error && !okTableMissing(error)) throw new Error(error.message);
   } catch (err) {
     console.warn('[order-search] Failed to refresh recent search index:', (err as Error).message);
   }
+};
+
+export const refreshRecentOrderSearchMaintenance = async () => {
+  await refreshRecentOrderSearchIndex();
 };
 
 const chunk = <T,>(rows: T[], size = 500) => {
@@ -1356,7 +1372,7 @@ export async function listOrdersPageFromDb(options?: {
   const dateTo = normalizeText(options?.dateTo);
   const page = Math.max(1, Number(options?.page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(options?.pageSize || 50)));
-  const recentSearchCutoffIso = new Date(Date.now() - RECENT_ORDER_SEARCH_WINDOW_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  const recentSearchCutoffIso = recentOrderSearchCutoffIso();
 
   let matchingOrderIds: string[] | null = null;
   const orderNumberToken = search.replace(/^#/, '').trim();
@@ -1365,7 +1381,7 @@ export async function listOrdersPageFromDb(options?: {
   if (search && searchLane === 'recent') {
     let recentQuery = supabase
       .from('indubindu_order_search_recent')
-      .select('order_id, shopify_order_id, order_number, customer_name, customer_email, customer_phone_digits, payment_type, status, fulfillment_status, created_at')
+      .select('order_id, shopify_order_id, order_number, customer_name, customer_email, customer_phone, customer_phone_digits, payment_type, status, fulfillment_status, order_value, total_items, created_at')
       .order('created_at', { ascending: false });
 
     if (paymentType) recentQuery = recentQuery.eq('payment_type', paymentType);
@@ -1374,9 +1390,9 @@ export async function listOrdersPageFromDb(options?: {
     if (dateFrom) recentQuery = recentQuery.gte('created_at', dateFrom);
     if (dateTo) recentQuery = recentQuery.lte('created_at', dateTo);
     if (isNumeric) {
-      const numericFilters = [`order_number.eq.${orderNumberToken}`];
-      if (orderNumberToken.length >= 12) numericFilters.push(`shopify_order_id.eq.${orderNumberToken}`);
-      if (orderNumberToken.length >= 10) numericFilters.push(`customer_phone_digits.eq.${orderNumberToken}`);
+      const numericFilters = [`order_number.ilike.${orderNumberToken}%`];
+      if (orderNumberToken.length >= 8) numericFilters.push(`shopify_order_id.ilike.${orderNumberToken}%`);
+      if (orderNumberToken.length >= 4) numericFilters.push(`customer_phone_digits.ilike.%${orderNumberToken}%`);
       recentQuery = recentQuery.or(numericFilters.join(','));
     } else {
       recentQuery = recentQuery.or(`search_text.ilike.%${search}%,item_search_text.ilike.%${search}%`);
@@ -1397,14 +1413,14 @@ export async function listOrdersPageFromDb(options?: {
         shopifyOrderId: normalizeText(order.shopify_order_id) || undefined,
         orderNumber: normalizeText(order.order_number),
         customer: normalizeText(order.customer_name),
-        phone: normalizeText(order.customer_phone_digits) || undefined,
+        phone: normalizeText(order.customer_phone) || normalizeText(order.customer_phone_digits) || undefined,
         customerEmail: normalizeEmail(order.customer_email) || undefined,
         paymentType: normalizeText(order.payment_type),
         financialStatus: undefined,
         fulfillmentStatus: normalizeText(order.fulfillment_status) || undefined,
-        orderValue: 0,
+        orderValue: Number(order.order_value || 0),
         status: normalizeText(order.status),
-        totalItems: 0,
+        totalItems: Math.max(0, Number(order.total_items || 0)),
         createdAt: normalizeText(order.created_at) || undefined,
         items: [],
       })),
@@ -1436,13 +1452,13 @@ export async function listOrdersPageFromDb(options?: {
     if (search) {
       if (isNumeric) {
         const numericFilters = [
-          `order_number.eq.${orderNumberToken}`,
+          `order_number.ilike.${orderNumberToken}%`,
         ];
-        if (orderNumberToken.length >= 12) {
-          numericFilters.push(`shopify_order_id.eq.${orderNumberToken}`);
+        if (orderNumberToken.length >= 8) {
+          numericFilters.push(`shopify_order_id.ilike.${orderNumberToken}%`);
         }
-        if (orderNumberToken.length >= 10) {
-          numericFilters.push(`customer_phone_digits.eq.${orderNumberToken}`);
+        if (orderNumberToken.length >= 4) {
+          numericFilters.push(`customer_phone_digits.ilike.%${orderNumberToken}%`);
         }
         query = query.or(numericFilters.join(','));
       } else {

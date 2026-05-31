@@ -172,6 +172,14 @@ const mergeOrdersListPayloads = (base: OrdersListPayload | null, next: OrdersLis
   };
 };
 
+const emptyOrdersListPayload = (pageSize = WORKBENCH_ORDER_PAGE_SIZE): OrdersListPayload => ({
+  orders: [],
+  total: 0,
+  page: 1,
+  pageSize,
+  pageCount: 1,
+});
+
 type OrderDetailsPayload = {
   order?: OrderRow;
   readyInventory?: InventoryRow[];
@@ -787,7 +795,8 @@ function DashboardPageContent() {
   const [savingInventoryBulk, setSavingInventoryBulk] = useState(false);
   const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
-  const ordersRequestRef = useRef<{ controller: AbortController | null; sequence: number }>({ controller: null, sequence: 0 });
+  const activeOrdersRequestKeyRef = useRef('');
+  const ordersSearchCacheRef = useRef(new Map<string, OrdersListPayload>());
 
   const commitSearch = useCallback(() => {
     const nextSearch = searchDraft.trim();
@@ -981,9 +990,14 @@ function DashboardPageContent() {
   const navigateTab = useCallback((tab: ViewTab) => {
     if (tab === 'fabric') return;
     setViewTab(tab);
-    const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
+    const params = new URLSearchParams();
+    if (tab !== 'home') params.set('tab', tab);
+    const activeQuery = search || searchDraft.trim();
+    if (activeQuery) params.set('q', activeQuery);
+    const query = params.toString();
+    const path = query ? `/dashboard?${query}` : '/dashboard';
     router.push(path);
-  }, [router]);
+  }, [router, search, searchDraft]);
 
   useEffect(() => {
     const cachedDashboard = readDashboardCache();
@@ -998,6 +1012,7 @@ function DashboardPageContent() {
   }, []);
 
   const currentTab = searchParams.get('tab');
+  const currentOrderQuery = searchParams.get('q');
   useEffect(() => {
     const token = String(currentTab || '').trim();
     const path = typeof window !== 'undefined' ? window.location.pathname : '/dashboard';
@@ -1010,7 +1025,10 @@ function DashboardPageContent() {
     if (allowedTabs.includes(nextTab as ViewTab)) {
       setViewTab(nextTab as ViewTab);
     }
-  }, [currentTab]);
+    const nextSearch = String(currentOrderQuery || '').trim();
+    setSearch(nextSearch);
+    setSearchDraft(nextSearch);
+  }, [currentOrderQuery, currentTab]);
 
   const openWorkerProfile = useCallback((worker: TeamUser | Worker) => {
     const teamMatch = teamUsers.find((member) => member.id === worker.id);
@@ -3493,59 +3511,69 @@ function DashboardPageContent() {
   }, [filteredOrderPageCount, orderPageDraft]);
 
   const loadOrdersPage = useCallback(async () => {
-    ordersRequestRef.current.controller?.abort();
-    const controller = new AbortController();
-    const sequence = ordersRequestRef.current.sequence + 1;
-    ordersRequestRef.current = { controller, sequence };
-    setOrdersLoading(true);
+    const paymentType = ordersTab === 'all' ? '' : ordersTab;
+    const status = orderStatusFilter === 'all'
+      ? (ordersTab === 'all' ? '' : 'pendingConfirmation')
+      : orderStatusFilter;
+    const params = new URLSearchParams({
+      search,
+      paymentType,
+      status,
+      dateFrom: orderDateRange.dateFrom,
+      dateTo: orderDateRange.dateTo,
+      page: String(orderPage),
+      pageSize: String(WORKBENCH_ORDER_PAGE_SIZE),
+      refresh: String(ordersRefreshTick),
+    });
+    const requestKey = params.toString();
+    activeOrdersRequestKeyRef.current = requestKey;
+    const cached = ordersSearchCacheRef.current.get(requestKey);
+    if (cached) {
+      setOrdersList(cached);
+      setError(null);
+    }
+    setOrdersLoading(!cached);
+    setOlderOrdersLoading(!!search);
     try {
-      const paymentType = ordersTab === 'all' ? '' : ordersTab;
-      const status = orderStatusFilter === 'all'
-        ? (ordersTab === 'all' ? '' : 'pendingConfirmation')
-        : orderStatusFilter;
-      const params = new URLSearchParams({
-        search,
-        paymentType,
-        status,
-        dateFrom: orderDateRange.dateFrom,
-        dateTo: orderDateRange.dateTo,
-        page: String(orderPage),
-        pageSize: String(WORKBENCH_ORDER_PAGE_SIZE),
-        refresh: String(ordersRefreshTick),
-      });
       if (search) {
         const buildLaneUrl = (searchLane: 'recent' | 'older') => {
           const laneParams = new URLSearchParams(params);
           laneParams.set('searchLane', searchLane);
           return `/api/orders?${laneParams.toString()}`;
         };
-        let hasResults = false;
+        let mergedPayload: OrdersListPayload | null = null;
         let isFirstSearchLane = true;
-        setOlderOrdersLoading(true);
         const applyLanePayload = (next: OrdersListPayload) => {
-          if (ordersRequestRef.current.sequence !== sequence) return;
-          hasResults = true;
-          setOrdersList((current) => {
-            const merged = isFirstSearchLane ? next : mergeOrdersListPayloads(current, next);
-            isFirstSearchLane = false;
-            return merged;
-          });
-          setError(null);
+          mergedPayload = isFirstSearchLane ? next : mergeOrdersListPayloads(mergedPayload, next);
+          isFirstSearchLane = false;
+          ordersSearchCacheRef.current.set(requestKey, mergedPayload);
+          if (activeOrdersRequestKeyRef.current === requestKey) {
+            setOrdersList(mergedPayload);
+            setError(null);
+          }
         };
-        const recentPromise = apiGet<OrdersListPayload>(buildLaneUrl('recent'), stateId, { signal: controller.signal })
+        const recentPromise = apiGet<OrdersListPayload>(buildLaneUrl('recent'), stateId)
           .then(applyLanePayload);
-        const olderPromise = apiGet<OrdersListPayload>(buildLaneUrl('older'), stateId, { signal: controller.signal })
+        const olderPromise = apiGet<OrdersListPayload>(buildLaneUrl('older'), stateId)
           .then(applyLanePayload);
         const results = await Promise.allSettled([recentPromise, olderPromise]);
-        if (ordersRequestRef.current.sequence !== sequence) return;
         const failed = results.some((result) => result.status === 'rejected');
-        if (failed && !hasResults) {
-          showNotice('error', 'Search failed. Previous results are still visible.', { durationMs: 3500 });
+        if (!mergedPayload) {
+          mergedPayload = emptyOrdersListPayload(WORKBENCH_ORDER_PAGE_SIZE);
+          ordersSearchCacheRef.current.set(requestKey, mergedPayload);
+          if (activeOrdersRequestKeyRef.current === requestKey) {
+            setOrdersList(mergedPayload);
+            setError(null);
+          }
+        }
+        if (failed && activeOrdersRequestKeyRef.current === requestKey && mergedPayload.orders.length > 0) {
+          showNotice('error', 'Some older search results could not be loaded yet.', { durationMs: 3500 });
         }
         return;
       }
-      const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId, { signal: controller.signal });
-      if (ordersRequestRef.current.sequence !== sequence) return;
+      const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId);
+      ordersSearchCacheRef.current.set(requestKey, next);
+      if (activeOrdersRequestKeyRef.current !== requestKey) return;
       setOrdersList(next);
       setError(null);
       if (Number(next.page || orderPage) !== orderPage) {
@@ -3560,16 +3588,17 @@ function DashboardPageContent() {
         return rows;
       });
     } catch (err) {
-      if ((err as Error).name === 'AbortError' || ordersRequestRef.current.sequence !== sequence) return;
+      if (activeOrdersRequestKeyRef.current !== requestKey) return;
       const message = (err as Error).message || 'Unable to load orders.';
       if (!search) {
         setError(message);
         showNotice('error', message, { durationMs: 5000 });
       } else {
-        showNotice('error', 'Search failed. Previous results are still visible.', { durationMs: 3500 });
+        setOrdersList(emptyOrdersListPayload(WORKBENCH_ORDER_PAGE_SIZE));
+        setError(null);
       }
     } finally {
-      if (ordersRequestRef.current.sequence === sequence) {
+      if (activeOrdersRequestKeyRef.current === requestKey) {
         setOrdersLoading(false);
         setOlderOrdersLoading(false);
       }
@@ -4419,7 +4448,7 @@ function DashboardPageContent() {
                       </label>
                     </>
                   ) : null}
-                  {olderOrdersLoading ? <span className="field-hint">Searching older orders...</span> : null}
+                  {olderOrdersLoading ? <span className="field-hint">Searching orders older than 2 months...</span> : null}
                   {ordersTab !== 'all' ? (
                     <button className="ghost-btn" onClick={toggleAllOrderRows}>
                       Toggle Pending Selection
@@ -4488,7 +4517,9 @@ function DashboardPageContent() {
                     </tbody>
                   </table>
                   {ordersLoading ? <p className="empty-text">Loading orders...</p> : null}
-                  {!pagedOrders.length ? <p className="empty-text">No orders found in this tab.</p> : null}
+                  {!pagedOrders.length && !ordersLoading && !olderOrdersLoading ? (
+                    <p className="empty-text">{search ? 'No orders found.' : 'No orders found in this tab.'}</p>
+                  ) : null}
                 </div>
 
                 {Number(ordersList?.total || 0) > WORKBENCH_ORDER_PAGE_SIZE ? (

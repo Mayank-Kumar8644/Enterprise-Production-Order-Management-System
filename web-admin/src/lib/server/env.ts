@@ -76,6 +76,8 @@ export const WEB_ADMIN_DEV_ROLE_HEADER = String(
 
 export const WEB_ADMIN_API_KEY = String(process.env.WEB_ADMIN_API_KEY || '').trim();
 
+export const CRON_SECRET = String(process.env.CRON_SECRET || '').trim();
+
 export const WEB_ADMIN_SESSION_SECRET = String(
   process.env.WEB_ADMIN_SESSION_SECRET
   || WEB_ADMIN_API_KEY
