@@ -53,7 +53,7 @@ function PriorityBar({ priority }: { priority: string }) {
 
 
 export const WorkerDashboard = () => {
-  const { user, logout } = useAuthStore();
+  const { user, logout, updateUser } = useAuthStore();
   const { scannedBarcode } = useScanStore();
   const navigation = useNavigation<any>();
   const [allItems, setAllItems] = useState<ManufacturingItem[]>([]);
@@ -72,7 +72,8 @@ export const WorkerDashboard = () => {
   const [cancellationNotices, setCancellationNotices] = useState<WorkerCancellationNotice[]>([]);
   const [cancellationHistory, setCancellationHistory] = useState<WorkerCancellationNotice[]>([]);
 
-  const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
+  const effectiveWorkerId = myProfile?.id || user?.id;
+  const stagesForRole = useMemo(() => ROLE_STAGES[user?.role || ''] || [], [user?.role]);
 
   const fetchQueue = useCallback(async () => {
     try {
@@ -86,8 +87,8 @@ export const WorkerDashboard = () => {
       const priorityOrder = ['urgent', 'high', 'medium', 'low'];
       unique.sort((a, b) => {
         // Rule 1: Mine first
-        const aMe = a.assignedWorkerId === user?.id ? -1 : 1;
-        const bMe = b.assignedWorkerId === user?.id ? -1 : 1;
+        const aMe = a.assignedWorkerId === effectiveWorkerId ? -1 : 1;
+        const bMe = b.assignedWorkerId === effectiveWorkerId ? -1 : 1;
         if (aMe !== bMe) return aMe - bMe;
 
         // Rule 2: Priority
@@ -109,19 +110,44 @@ export const WorkerDashboard = () => {
       InteractionManager.runAfterInteractions(() => {
         void prefetchItemsMedia(unique.slice(0, 8));
       });
-      const workerRow = (workerRes.data || []).find((entry) => entry.id === user?.id) || null;
+      const normalizePhone = (value?: string) => String(value || '').replace(/\D/g, '').slice(-10);
+      const normalizeEmail = (value?: string) => String(value || '').trim().toLowerCase();
+      const workerRows = workerRes.data || [];
+      const workerRow = workerRows.find((entry) => entry.id === user?.id)
+        || workerRows.find((entry) => normalizePhone(entry.phone) && normalizePhone(entry.phone) === normalizePhone(user?.phone))
+        || workerRows.find((entry) => normalizeEmail(entry.email) && normalizeEmail(entry.email) === normalizeEmail(user?.email))
+        || null;
+      if (workerRow && user && (
+        workerRow.id !== user.id
+        || workerRow.name !== user.name
+        || workerRow.role !== user.role
+        || normalizePhone(workerRow.phone) !== normalizePhone(user.phone)
+        || normalizeEmail(workerRow.email) !== normalizeEmail(user.email)
+      )) {
+        updateUser({
+          ...user,
+          id: workerRow.id,
+          name: workerRow.name,
+          role: workerRow.role,
+          phone: workerRow.phone,
+          email: workerRow.email,
+        });
+      }
+      const activeWorkerId = workerRow?.id || user?.id;
       setMyEarnings(Number(workerRow?.earningsToday || 0));
       setMyProfile(workerRow);
 
       // Fetch completed items for worker
       setCompletedLoading(true);
-      const completedRes = await apiClient.get<ManufacturingItem[]>(`/items?completedBy=${user?.id}`).catch(() => ({ data: [] }));
+      const completedRes = activeWorkerId
+        ? await apiClient.get<ManufacturingItem[]>(`/items?completedBy=${activeWorkerId}`).catch(() => ({ data: [] }))
+        : { data: [] };
       setCompletedItems(completedRes.data || []);
       setCompletedLoading(false);
 
       // Fetch cancellation notices and show popup alerts for any new ones
-      if (user?.id) {
-        const notices = await fetchWorkerCancellationNotices(user.id, false).catch(() => [] as WorkerCancellationNotice[]);
+      if (activeWorkerId) {
+        const notices = await fetchWorkerCancellationNotices(activeWorkerId, false).catch(() => [] as WorkerCancellationNotice[]);
         if (notices.length > 0) {
           setCancellationNotices(notices);
           // Show alert for each notice sequentially
@@ -150,7 +176,7 @@ export const WorkerDashboard = () => {
         }
 
         // Fetch cancellation history (including dismissed ones) for display in insights tab
-        const history = await fetchWorkerCancellationNotices(user.id, true).catch(() => [] as WorkerCancellationNotice[]);
+        const history = await fetchWorkerCancellationNotices(activeWorkerId, true).catch(() => [] as WorkerCancellationNotice[]);
         setCancellationHistory(history);
       }
     } catch (e) {
@@ -160,7 +186,7 @@ export const WorkerDashboard = () => {
       setRefreshing(false);
       setCompletedLoading(false);
     }
-  }, [user, stagesForRole]);
+  }, [user, stagesForRole, effectiveWorkerId, updateUser]);
 
 
   useFocusEffect(
@@ -197,7 +223,7 @@ export const WorkerDashboard = () => {
       return effStage !== 'confirmed' && effStage !== 'readyForRework';
     });
     // Only show items assigned to the current worker
-    base = base.filter((i) => i.assignedWorkerId === user?.id);
+    base = base.filter((i) => i.assignedWorkerId === effectiveWorkerId);
     
     if (scannedBarcode) {
       const token = String(scannedBarcode || '').trim().toLowerCase();
@@ -208,7 +234,7 @@ export const WorkerDashboard = () => {
       });
     }
     return base;
-  }, [filtered, getEffectiveStage, user?.id, scannedBarcode]);
+  }, [filtered, getEffectiveStage, effectiveWorkerId, scannedBarcode]);
 
   // Kolkata timezone-aware helpers for completed items filtering
   const getKolkataLocalDateString = (dateInput: Date | string) => {
@@ -247,6 +273,9 @@ export const WorkerDashboard = () => {
   // Direct productType lookup via mockBackend — returns -1 for handwork (wages hidden)
   const isHandwork = user?.role === 'handwork';
   const getMobileItemEarning = (item: ManufacturingItem) => {
+    if (Number.isFinite(Number((item as any).ledgerEarnings))) {
+      return Math.max(0, Number((item as any).ledgerEarnings || 0));
+    }
     const rate = getWorkerItemEarningRate(user?.role as any, item);
     return rate < 0 ? 0 : rate; // -1 sentinel for handwork → 0 for sum purposes
   };
@@ -255,26 +284,26 @@ export const WorkerDashboard = () => {
   const completedTodayItems = useMemo(() => {
     const todayStr = todayStamp();
     return completedItems.filter(item => {
-      const compDate = getItemWorkerCompletionDate(item, user?.id || 0);
+      const compDate = getItemWorkerCompletionDate(item, effectiveWorkerId || 0);
       return compDate === todayStr;
     });
-  }, [completedItems, user?.id]);
+  }, [completedItems, effectiveWorkerId]);
 
   const completedWeekItems = useMemo(() => {
     const startOfWeek = getStartOfWeekKolkata();
     return completedItems.filter(item => {
-      const compDate = getItemWorkerCompletionDate(item, user?.id || 0);
+      const compDate = getItemWorkerCompletionDate(item, effectiveWorkerId || 0);
       return compDate && compDate >= startOfWeek;
     });
-  }, [completedItems, user?.id]);
+  }, [completedItems, effectiveWorkerId]);
 
   const completedMonthItems = useMemo(() => {
     const startOfMonth = getStartOfMonthKolkata();
     return completedItems.filter(item => {
-      const compDate = getItemWorkerCompletionDate(item, user?.id || 0);
+      const compDate = getItemWorkerCompletionDate(item, effectiveWorkerId || 0);
       return compDate && compDate >= startOfMonth;
     });
-  }, [completedItems, user?.id]);
+  }, [completedItems, effectiveWorkerId]);
 
   const todayStampStr = todayStamp();
   const startOfWeekStr = getStartOfWeekKolkata();
@@ -288,7 +317,9 @@ export const WorkerDashboard = () => {
 
   const todayEarnings = useMemo(() => {
     const normal = completedTodayItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+    const completedItemIds = new Set(completedTodayItems.map((item) => item.id));
     const cancelled = cancellationHistory
+      .filter(n => !completedItemIds.has(n.itemId))
       .filter(n => getKolkataDateFromIso(n.cancelledAt) === todayStampStr)
       .reduce((sum, n) => sum + n.compensationEarnings, 0);
     return normal + cancelled;
@@ -296,7 +327,9 @@ export const WorkerDashboard = () => {
 
   const weekEarnings = useMemo(() => {
     const normal = completedWeekItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+    const completedItemIds = new Set(completedWeekItems.map((item) => item.id));
     const cancelled = cancellationHistory
+      .filter(n => !completedItemIds.has(n.itemId))
       .filter(n => {
         const d = getKolkataDateFromIso(n.cancelledAt);
         return d && d >= startOfWeekStr;
@@ -307,7 +340,9 @@ export const WorkerDashboard = () => {
 
   const monthEarnings = useMemo(() => {
     const normal = completedMonthItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+    const completedItemIds = new Set(completedMonthItems.map((item) => item.id));
     const cancelled = cancellationHistory
+      .filter(n => !completedItemIds.has(n.itemId))
       .filter(n => {
         const d = getKolkataDateFromIso(n.cancelledAt);
         return d && d >= startOfMonthStr;
@@ -335,14 +370,16 @@ export const WorkerDashboard = () => {
   }, [activeCompletedPeriodItems, completedSearch]);
 
   const cancellationNoticesForPeriod = useMemo(() => {
+    const completedItemIds = new Set(activeCompletedPeriodItems.map((item) => item.id));
     return cancellationHistory.filter(notice => {
+      if (completedItemIds.has(notice.itemId)) return false;
       const noticeDate = getKolkataDateFromIso(notice.cancelledAt);
       if (!noticeDate) return false;
       if (periodFilter === 'today') return noticeDate === todayStampStr;
       if (periodFilter === 'week') return noticeDate >= startOfWeekStr;
       return noticeDate >= startOfMonthStr;
     });
-  }, [cancellationHistory, periodFilter]);
+  }, [activeCompletedPeriodItems, cancellationHistory, periodFilter]);
 
   const pagedCompleted = useMemo(() => {
     const startIndex = (completedPage - 1) * 10;
@@ -354,7 +391,8 @@ export const WorkerDashboard = () => {
   const renderCompletedItem = ({ item }: { item: ManufacturingItem }) => {
     const primaryImage = getPrimaryItemImage(item);
     const earningAmount = getMobileItemEarning(item);
-    const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === user?.id && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
+    const isCancelledCompletion = getEffectiveStage(item) === 'cancelled' || item.orderStatus === 'cancelled';
+    const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
     const completionTimeStr = timelineEntry?.completedAt
       ? new Date(timelineEntry.completedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
       : '';
@@ -379,8 +417,8 @@ export const WorkerDashboard = () => {
                 <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
                 <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.displaySku || item.sku)} · {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
               </View>
-              <View style={[s.stageBadge, { backgroundColor: '#e6f4ea', borderColor: '#34a853' }]}>
-                <Text style={[s.stageBadgeText, { color: '#137333' }]}>DONE</Text>
+              <View style={[s.stageBadge, { backgroundColor: isCancelledCompletion ? '#fef2f2' : '#e6f4ea', borderColor: isCancelledCompletion ? '#fca5a5' : '#34a853' }]}>
+                <Text style={[s.stageBadgeText, { color: isCancelledCompletion ? '#dc2626' : '#137333' }]}>{isCancelledCompletion ? 'CANCELLED' : 'DONE'}</Text>
               </View>
             </View>
             <Text style={s.customer}>{item.customer}  ·  {completionDateStr} {completionTimeStr}</Text>
@@ -448,7 +486,7 @@ export const WorkerDashboard = () => {
   }, [search]);
 
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
-    const isAssigned = item.assignedWorkerId === user?.id;
+    const isAssigned = item.assignedWorkerId === effectiveWorkerId;
     const primaryImage = getPrimaryItemImage(item);
     const cutterName = getTimelineWorker(item, 'inCutting') || item.assignedWorkerName || '';
     const tailorName = getTimelineWorker(item, 'inStitching') || getTimelineWorker(item, 'readyForStitching') || '';

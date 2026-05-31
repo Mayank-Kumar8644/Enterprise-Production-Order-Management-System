@@ -460,6 +460,117 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
   });
 };
 
+const fetchCompletedItemsForWorkerFromLedger = async (workerId: number): Promise<ManufacturingItem[] | null> => {
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client || !workerId) return null;
+
+  const { data: events, error: eventsError } = await client
+    .from('indubindu_worker_wage_events')
+    .select('item_id, order_id, order_number, worker_id, worker_name, stage, earnings, completed_at, work_date')
+    .eq('worker_id', workerId)
+    .order('completed_at', { ascending: false })
+    .limit(1000);
+
+  if (eventsError) {
+    if (isMissingTableError(eventsError)) return null;
+    throw eventsError;
+  }
+
+  const wageEvents = events || [];
+  if (!wageEvents.length) return [];
+
+  const itemIds = wageEvents.map((event: any) => String(event.item_id || '').trim()).filter(Boolean);
+  const itemRows = await fetchSupabaseRowsByIds('indubindu_order_items', 'id', itemIds);
+  const itemRowsById = new Map(itemRows.map((item: any) => [String(item.id || '').trim(), item]));
+
+  const orderIds = Array.from(new Set([
+    ...itemRows.map((item: any) => String(item.order_id || '').trim()),
+    ...wageEvents.map((event: any) => String(event.order_id || '').trim()),
+  ].filter(Boolean)));
+  const orderRows = await fetchSupabaseRowsByIds('indubindu_orders', 'id', orderIds);
+  const orderRowsById = new Map(orderRows.map((order: any) => [String(order.id || '').trim(), order]));
+
+  const completedItemsById = new Map<string, ManufacturingItem>();
+  wageEvents.forEach((event: any) => {
+    const eventItemId = String(event.item_id || '').trim();
+    if (!eventItemId || completedItemsById.has(eventItemId)) return;
+
+    const item = itemRowsById.get(eventItemId) || {};
+    const orderId = String(item.order_id || event.order_id || '').trim();
+    const order = orderRowsById.get(orderId) || {};
+    const raw = item?.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+    const createdAt = String(item.created_at || order.created_at || event.completed_at || new Date().toISOString());
+    const resolvedStage = String(item.workflow_status || raw.currentStage || raw.workflowStatus || event.stage || 'confirmed').trim() || 'confirmed';
+    const stageTimeline = Array.isArray(raw.stageTimeline) ? [...raw.stageTimeline] : [];
+    const hasLedgerCompletion = stageTimeline.some((entry: any) => (
+      Number(entry?.workerId || 0) === workerId
+      && String(entry?.stage || '') === String(event.stage || '')
+      && !!entry?.completedAt
+    ));
+    if (!hasLedgerCompletion) {
+      stageTimeline.push({
+        stage: String(event.stage || resolvedStage),
+        workerId,
+        workerName: String(event.worker_name || raw.assignedWorkerName || '').trim() || undefined,
+        completedAt: String(event.completed_at || ''),
+      });
+    }
+
+    completedItemsById.set(eventItemId, {
+      id: eventItemId,
+      orderId,
+      orderNumber: String(item.order_number || event.order_number || order.order_number || '').trim(),
+      customerNote: String(raw.customerNote || raw.customer_note || '').trim() || undefined,
+      adminNote: String(item.item_notes || raw.adminNote || raw.sharedInstructions || '').trim() || undefined,
+      sharedInstructions: String(raw.sharedInstructions || raw.adminNote || item.item_notes || '').trim() || undefined,
+      productName: String(item.product_name || '').trim() || 'Item',
+      productType: String(raw.productType || item.product_type || '').trim() || undefined,
+      sku: String(raw.displaySku || item.sku || item.product_code || '').trim(),
+      displaySku: String(raw.displaySku || '').trim() || undefined,
+      parentSku: String(raw.parentSku || item.product_code || '').trim() || undefined,
+      childSku: String(raw.childSku || item.sku || '').trim() || undefined,
+      subItemLabel: String(raw.subItemLabel || '').trim() || subItemLabelForSku(raw.childSku || item.sku) || undefined,
+      size: String(item.size || 'NA').trim() || 'NA',
+      quantity: Math.max(1, Number(item.quantity || 1)),
+      productImage: String(item.image_url || raw.productImage || '').trim() || undefined,
+      barcode: String(item.barcode || raw.barcode || eventItemId).trim(),
+      currentStage: resolvedStage as ManufacturingItem['currentStage'],
+      workflowStatus: resolvedStage as ManufacturingItem['workflowStatus'],
+      handworkRequired: !!raw.handworkRequired,
+      inventoryAvailable: !!raw.inventoryAvailable,
+      inventoryReviewed: typeof item.inventory_status === 'string' ? item.inventory_status !== 'pending' : raw.inventoryReviewed,
+      inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used ?? raw.inventoryQuantityUsed ?? 0)),
+      inventorySource: String(raw.inventorySource || '').trim() || undefined,
+      inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : raw.inventoryUsed,
+      assignedWorkerId: raw.assignedWorkerId ? Number(raw.assignedWorkerId) : undefined,
+      assignedWorkerName: String(raw.assignedWorkerName || '').trim() || undefined,
+      priority: (String(raw.priority || item.priority || 'medium').trim() || 'medium') as ManufacturingItem['priority'],
+      customer: String(item.customer || raw.customer || order.customer_name || '').trim() || 'Customer',
+      customerPhone: String(item.customer_phone || raw.customerPhone || order.customer_phone || '').trim() || undefined,
+      customerEmail: String(item.customer_email || raw.customerEmail || order.customer_email || '').trim() || undefined,
+      dueDate: String(item.due_date || order.due_date || createdAt).slice(0, 10),
+      createdAt,
+      stageTimeline,
+      qrQueueRemovedAt: String(raw.qrQueueRemovedAt || '').trim() || undefined,
+      qcQueueRemovedAt: String(raw.qcQueueRemovedAt || '').trim() || undefined,
+      qcDecision: raw.qcDecision || undefined,
+      rejectionReason: String(raw.rejectionReason || '').trim() || undefined,
+      orderStatus: String(order.status || raw.orderStatus || '').trim() as any,
+      orderPaymentType: String(order.payment_type || raw.orderPaymentType || 'prepaid').trim() as any,
+      orderPriority: undefined,
+      ledgerEarnings: Math.max(0, Number(event.earnings || 0)),
+    } as ManufacturingItem);
+  });
+
+  return Array.from(completedItemsById.values()).sort((a, b) => {
+    const latestCompletion = (item: ManufacturingItem) => {
+      const entry = [...(item.stageTimeline || [])].reverse().find((row) => Number(row.workerId || 0) === workerId && !!row.completedAt);
+      return Date.parse(String(entry?.completedAt || '')) || 0;
+    };
+    return latestCompletion(b) - latestCompletion(a);
+  });
+};
+
 const getMemoryDbLoadedAt = (mode: DataMode) => (mode === 'shopify' ? shopifyMemoryDbLoadedAt : memoryDbLoadedAt);
 
 const setMemoryDbLoadedAt = (mode: DataMode, loadedAt: number) => {
@@ -2939,6 +3050,16 @@ const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: A
     const completedBy = url.searchParams.get('completedBy');
     const orderId = url.searchParams.get('orderId');
     const barcode = url.searchParams.get('barcode');
+    if (completedBy && !stage && !assignedTo && !orderId && !barcode) {
+      const workerIdNum = Number(completedBy);
+      const ledgerItems = Number.isFinite(workerIdNum) && workerIdNum > 0
+        ? await fetchCompletedItemsForWorkerFromLedger(workerIdNum).catch(() => null)
+        : null;
+      if (ledgerItems) {
+        const pagedLedgerItems = limit ? ledgerItems.slice(offset, offset + limit) : ledgerItems;
+        return createResponse(config, 200, pagedLedgerItems);
+      }
+    }
     let result = db.items;
     if (stage) result = result.filter(item => getEffectiveStage(item) === stage);
     if (assignedTo) result = result.filter(item => String(item.assignedWorkerId) === assignedTo);

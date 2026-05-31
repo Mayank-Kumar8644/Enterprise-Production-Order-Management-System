@@ -10,6 +10,7 @@ interface AuthState {
   token: string | null;
   hasHydrated: boolean;
   login: (user: User, token: string) => void;
+  updateUser: (user: User) => void;
   logout: () => void;
   setHasHydrated: (hydrated: boolean) => void;
 }
@@ -25,6 +26,12 @@ export const useAuthStore = create<AuthState>()(
           throw new Error('This account is web-only. Please use a worker role in the app.');
         }
         set({ user, token });
+      },
+      updateUser: (user) => {
+        if (!APP_ALLOWED_ROLES.has(String(user.role || '').toLowerCase())) {
+          throw new Error('This account is web-only. Please use a worker role in the app.');
+        }
+        set((state) => ({ user: { ...(state.user || ({} as User)), ...user } }));
       },
       logout: () => set({ user: null, token: null }),
       setHasHydrated: (hasHydrated) => set({ hasHydrated }),
