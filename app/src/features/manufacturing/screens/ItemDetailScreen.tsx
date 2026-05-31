@@ -14,6 +14,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, InventoryMatch, Order, StageTimestamp, Worker, UserRole } from '../../../types';
 import { getItemImages, getPrimaryItemImage } from '../../../utils/itemMedia';
 import { prefetchItemMedia } from '../../../utils/imageCache';
+import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCancellation';
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 
@@ -308,10 +309,11 @@ export const ItemDetailScreen = () => {
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
   const busyWithAnotherItem = !!activeAssignedItem && activeAssignedItem.id !== item?.id;
-  const canAct = !!item && !assignedToAnother && !busyWithAnotherItem;
+  const orderCancelled = isOrderCancelled(item);
+  const canAct = !!item && !orderCancelled && !assignedToAnother && !busyWithAnotherItem;
   const itemStage = resolveDisplayStage(item);
   
-  const orderConfirmed = item?.orderStatus !== 'pendingConfirmation';
+  const orderConfirmed = !orderCancelled && item?.orderStatus !== 'pendingConfirmation';
   const qcReady = itemStage === 'readyForQc' || itemStage === 'inQualityCheck';
 
   const actions = useMemo(() => {
@@ -391,6 +393,10 @@ export const ItemDetailScreen = () => {
   };
 
   const handleAction = async (nextStage: string, actionLabel?: string) => {
+    if (orderCancelled) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(item));
+      return;
+    }
     if (busyWithAnotherItem) {
       Alert.alert('Action locked', `Finish ${activeAssignedItem?.orderNumber || 'your assigned item'} before starting another item.`);
       return;
@@ -434,6 +440,10 @@ export const ItemDetailScreen = () => {
   };
 
   const handleQc = async (approved: boolean) => {
+    if (orderCancelled) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(item));
+      return;
+    }
     if (!item || !(orderConfirmed || qcReady) || !canAct) {
       Alert.alert('Action locked', 'QC actions are currently locked or unavailable.');
       return;
@@ -486,6 +496,10 @@ export const ItemDetailScreen = () => {
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
+    if (orderCancelled) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(item));
+      return;
+    }
     if (!item || !(orderConfirmed || qcReady) || !canAct) {
       Alert.alert('Action locked', 'Inventory decisions are currently locked or unavailable.');
       return;
@@ -525,6 +539,10 @@ export const ItemDetailScreen = () => {
   };
 
   const handleAssign = async (worker: Worker) => {
+    if (orderCancelled) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(item));
+      return;
+    }
     if (!item || !canManageAssignment) {
       Alert.alert('Not allowed', 'Assignments are only available after the order is confirmed.');
       return;
@@ -548,6 +566,10 @@ export const ItemDetailScreen = () => {
   };
 
   const handleUnassign = async () => {
+    if (orderCancelled) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(item));
+      return;
+    }
     if (!item || !canManageAssignment) {
       Alert.alert('Not allowed', 'Assignments are only available after the order is confirmed.');
       return;
@@ -614,6 +636,21 @@ export const ItemDetailScreen = () => {
           </View>
 
           <View style={s.divider} />
+
+          {orderCancelled && (
+            <View style={s.cancelledCard}>
+              <Text style={s.cancelledTitle}>Order cancelled</Text>
+              <Text style={s.cancelledText}>{cancelledOrderMessage(item)}</Text>
+              <View style={s.cancelledActions}>
+                <TouchableOpacity style={s.cancelledSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
+                  <Text style={s.cancelledSecondaryText}>Back to queue</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.cancelledPrimaryBtn} onPress={() => navigation.replace('ScannerScreen')}>
+                  <Text style={s.cancelledPrimaryText}>Scan another</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
 
           {busyWithAnotherItem && orderConfirmed && (
             <View style={s.scanWarning}>
@@ -989,6 +1026,14 @@ const s = StyleSheet.create({
   scanWarningText:  { ...Typography.sm, color: Colors.textSecondary, marginTop: 6, lineHeight: 20 },
   scanAgainBtn:  { marginTop: 12, alignSelf: 'flex-start', backgroundColor: Colors.warning, paddingHorizontal: 14, paddingVertical: 10, borderRadius: Radius.md },
   scanAgainText: { color: Colors.white, fontWeight: '800' },
+  cancelledCard: { backgroundColor: Colors.danger + '14', borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.danger + '55' },
+  cancelledTitle: { ...Typography.lg, color: Colors.danger, fontWeight: '900' },
+  cancelledText: { ...Typography.sm, color: Colors.textSecondary, marginTop: 8, lineHeight: 20 },
+  cancelledActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  cancelledPrimaryBtn: { flex: 1, backgroundColor: Colors.brand, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  cancelledPrimaryText: { color: Colors.white, fontWeight: '900' },
+  cancelledSecondaryBtn: { flex: 1, backgroundColor: Colors.bg2, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  cancelledSecondaryText: { color: Colors.textPrimary, fontWeight: '900' },
   scanHintBox:   { backgroundColor: Colors.infoDim, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.info + '30' },
   assignmentBanner: { backgroundColor: Colors.bg0, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border },
   assignmentBannerTitle: { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 6, fontWeight: '800' },

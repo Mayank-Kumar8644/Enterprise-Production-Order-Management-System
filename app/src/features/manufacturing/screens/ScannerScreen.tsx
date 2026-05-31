@@ -9,12 +9,18 @@ import { apiClient } from '../../../api/client';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { stripPieceSuffix } from '../../../utils/itemIdentity';
+import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCancellation';
 
 export const ScannerScreen = () => {
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
+  const [blockedNotice, setBlockedNotice] = useState<{ title: string; message: string } | null>(null);
   const navigation = useNavigation<any>();
   const markScan = useScanStore(state => state.markScan);
+  const resumeBlockedScan = () => {
+    setBlockedNotice(null);
+    setScanned(false);
+  };
 
   useEffect(() => {
     if (!permission) return;
@@ -121,9 +127,15 @@ export const ScannerScreen = () => {
     const upper = compact.toUpperCase();
     
     const { user } = useAuthStore.getState();
-    const resumeScan = () => setScanned(false);
+    const resumeScan = () => {
+      setBlockedNotice(null);
+      setScanned(false);
+    };
     const alertAndResume = (title: string, message: string) => {
       Alert.alert(title, message, [{ text: 'OK', onPress: resumeScan }]);
+    };
+    const showBlockedNotice = (title: string, message: string) => {
+      setBlockedNotice({ title, message });
     };
 
     const validateAndProcessItem = async (resolvedItem: any, resolvedBarcode: string) => {
@@ -134,6 +146,10 @@ export const ScannerScreen = () => {
         return true;
       }
       const role = user.role;
+      if (isOrderCancelled(resolvedItem)) {
+        showBlockedNotice('Order cancelled', cancelledOrderMessage(resolvedItem));
+        return true;
+      }
       // If user is a manager/admin, bypass production validation rules
       if (role === 'admin' || role === 'manager') {
         markScan(resolvedBarcode, 'scanner');
@@ -301,7 +317,12 @@ export const ScannerScreen = () => {
 
       for (const orderId of orderCandidates) {
         try {
-          await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
+          const orderResponse = await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
+          const resolvedOrder = orderResponse.data?.order || orderResponse.data;
+          if (isOrderCancelled(resolvedOrder)) {
+            showBlockedNotice('Order cancelled', cancelledOrderMessage(resolvedOrder));
+            return true;
+          }
           markScan(orderId, 'scanner');
           navigation.replace('OrderDetailScreen', { orderId });
           return true;
@@ -392,6 +413,21 @@ export const ScannerScreen = () => {
         </View>
 
         <Text style={s.hint}>Align barcode/QR code within the frame</Text>
+
+        {blockedNotice ? (
+          <View style={s.blockedCard}>
+            <Text style={s.blockedTitle}>{blockedNotice.title}</Text>
+            <Text style={s.blockedText}>{blockedNotice.message}</Text>
+            <View style={s.blockedActions}>
+              <TouchableOpacity style={s.blockedSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
+                <Text style={s.blockedSecondaryText}>Back to queue</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.blockedPrimaryBtn} onPress={resumeBlockedScan}>
+                <Text style={s.blockedPrimaryText}>Scan another</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -425,4 +461,12 @@ const s = StyleSheet.create({
   cornerBR: { position: 'absolute', bottom: 0, right: 0, width: 40, height: 40, borderBottomWidth: 5, borderRightWidth: 5, borderColor: Colors.brand, borderBottomRightRadius: Radius.md },
   
   hint: { color: Colors.textPrimary, textAlign: 'center', marginTop: 40, ...Typography.sm, backgroundColor: Colors.bg1, alignSelf: 'center', paddingHorizontal: 24, paddingVertical: 12, borderRadius: Radius.full, fontWeight: '700', overflow: 'hidden' },
+  blockedCard: { marginHorizontal: Spacing.xl, marginTop: 24, backgroundColor: Colors.bg1, borderRadius: Radius.lg, borderWidth: 1, borderColor: Colors.danger + '55', padding: Spacing.lg },
+  blockedTitle: { ...Typography.lg, color: Colors.danger, fontWeight: '900' },
+  blockedText: { ...Typography.sm, color: Colors.textSecondary, lineHeight: 20, marginTop: 8 },
+  blockedActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  blockedPrimaryBtn: { flex: 1, backgroundColor: Colors.brand, borderRadius: Radius.md, paddingVertical: 12, alignItems: 'center' },
+  blockedPrimaryText: { color: Colors.white, fontWeight: '900' },
+  blockedSecondaryBtn: { flex: 1, backgroundColor: Colors.bg2, borderRadius: Radius.md, paddingVertical: 12, alignItems: 'center' },
+  blockedSecondaryText: { color: Colors.textPrimary, fontWeight: '900' },
 });

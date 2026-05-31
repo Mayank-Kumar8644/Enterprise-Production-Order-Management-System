@@ -12,6 +12,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS } from '../../../them
 import type { Order, ManufacturingItem, InventoryMatch, StageTimestamp } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
+import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCancellation';
 
 const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
 
@@ -177,6 +178,10 @@ const formatOrderDate = (value?: string) => {
   };
 
   const handleRouteItem = async (item: ManufacturingItem) => {
+    if (isOrderCancelled(order)) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(order));
+      return;
+    }
     setActionLoading(item.id);
     try {
       const matches = inventoryMap[item.id] || [];
@@ -206,6 +211,10 @@ const formatOrderDate = (value?: string) => {
 
   // ---- Section 14 PDF: Shipping Actions ----
   const handleGenerateLabel = () => {
+    if (isOrderCancelled(order)) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(order));
+      return;
+    }
     Alert.alert('Generate Label', 'Create AWB and update all ready items to shipped?', [
       { text: 'Cancel', style: 'cancel' },
       {
@@ -236,6 +245,10 @@ const formatOrderDate = (value?: string) => {
 
   const handleMarkDelivered = async () => {
     if (!order) return;
+    if (isOrderCancelled(order)) {
+      Alert.alert('Order cancelled', cancelledOrderMessage(order));
+      return;
+    }
     setActionLoading('deliver');
     try {
       const response = await apiClient.post<any>(`/orders/${order.id}/deliver`, {
@@ -265,6 +278,7 @@ const formatOrderDate = (value?: string) => {
   const allItemsReady = order.items && order.items.length > 0 && order.items.every(i => 
     i.currentStage === 'readyForShipping' || i.currentStage === 'shipped'
   );
+  const orderCancelled = isOrderCancelled(order);
 
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
@@ -309,6 +323,21 @@ const formatOrderDate = (value?: string) => {
             </View>
           </View>
         </View>
+
+        {orderCancelled ? (
+          <View style={s.cancelledCard}>
+            <Text style={s.cancelledTitle}>Order cancelled</Text>
+            <Text style={s.cancelledText}>{cancelledOrderMessage(order)}</Text>
+            <View style={s.cancelledActions}>
+              <TouchableOpacity style={s.cancelledSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
+                <Text style={s.cancelledSecondaryText}>Back to queue</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={s.cancelledPrimaryBtn} onPress={() => navigation.replace('ScannerScreen')}>
+                <Text style={s.cancelledPrimaryText}>Scan another</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : null}
 
         {/* Section 3.1: Customer Info */}
         <View style={s.card}>
@@ -442,6 +471,14 @@ const s = StyleSheet.create({
   callNumber:    { ...Typography.xxl, color: Colors.textPrimary, fontWeight: '900', marginTop: 6 },
   callBtn:       { marginTop: 10, backgroundColor: Colors.brandDim, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
   callBtnText:   { ...Typography.sm, color: Colors.brand, fontWeight: '800' },
+  cancelledCard: { backgroundColor: Colors.danger + '14', borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.xl, borderWidth: 1, borderColor: Colors.danger + '55', ...shadow },
+  cancelledTitle: { ...Typography.lg, color: Colors.danger, fontWeight: '900' },
+  cancelledText: { ...Typography.sm, color: Colors.textSecondary, marginTop: 8, lineHeight: 20 },
+  cancelledActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  cancelledPrimaryBtn: { flex: 1, backgroundColor: Colors.brand, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  cancelledPrimaryText: { color: Colors.white, fontWeight: '900' },
+  cancelledSecondaryBtn: { flex: 1, backgroundColor: Colors.bg2, paddingVertical: 12, borderRadius: Radius.md, alignItems: 'center' },
+  cancelledSecondaryText: { color: Colors.textPrimary, fontWeight: '900' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: Spacing.xl },
   modalContent:  { backgroundColor: Colors.bg1, borderRadius: Radius.lg, padding: Spacing.xl, ...shadow },
   modalTitle:    { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900', marginBottom: 16 },
