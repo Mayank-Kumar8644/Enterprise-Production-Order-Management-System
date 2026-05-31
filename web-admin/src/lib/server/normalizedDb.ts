@@ -482,7 +482,7 @@ const mergeItemRowsForShopifySync = async (items: Record<string, any>[]) => {
     if (!existing || !shouldPreserveLocalWorkflow(existing.workflow_status, item.workflow_status)) return item;
     const next: Record<string, any> = {
       ...item,
-      raw: mergeRaw(item.raw, existing.raw || {}),
+      raw: mergeRaw(existing.raw || {}, item.raw),
     };
     LOCAL_WORKFLOW_FIELDS.forEach((field) => {
       next[field] = existing[field];
