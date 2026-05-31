@@ -1097,6 +1097,76 @@ export const syncMockWagesRates = async () => {
   }
 };
 
+// ── Cancellation Notice helpers ────────────────────────────────────────────────
+
+export type WorkerCancellationNotice = {
+  id: string;
+  itemId: string;
+  orderId: string;
+  orderNumber: string;
+  productName: string;
+  compensationEarnings: number;
+  stageAtCancel: string;
+  cancelledAt: string;
+};
+
+/**
+ * Fetches undismissed cancellation notices for the given worker from Supabase.
+ * Returns an empty array if the table doesn't exist or the worker has no notices.
+ * Lightweight: hits only the small notices table filtered by worker_id + dismissed_at IS NULL.
+ */
+export const fetchWorkerCancellationNotices = async (workerId: number, includeDismissed = false): Promise<WorkerCancellationNotice[]> => {
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client || !workerId) return [];
+  try {
+    let query = client
+      .from('indubindu_worker_cancellation_notices')
+      .select('id, item_id, order_id, order_number, product_name, compensation_earnings, stage_at_cancel, cancelled_at')
+      .eq('worker_id', workerId);
+    if (!includeDismissed) {
+      query = query.is('dismissed_at', null);
+    }
+    const { data, error } = await query
+      .order('cancelled_at', { ascending: false })
+      .limit(includeDismissed ? 100 : 20);
+    if (error) {
+      if (error.code === '42P01' || /does not exist|schema cache/i.test(String(error.message || ''))) return [];
+      throw error;
+    }
+    return (data || []).map((row: any): WorkerCancellationNotice => ({
+      id: String(row.id || ''),
+      itemId: String(row.item_id || ''),
+      orderId: String(row.order_id || ''),
+      orderNumber: String(row.order_number || ''),
+      productName: String(row.product_name || ''),
+      compensationEarnings: Math.max(0, Number(row.compensation_earnings || 0)),
+      stageAtCancel: String(row.stage_at_cancel || ''),
+      cancelledAt: String(row.cancelled_at || ''),
+    }));
+  } catch (err) {
+    console.warn('[cancel-notice] Failed to fetch cancellation notices:', err);
+    return [];
+  }
+};
+
+/**
+ * Marks a cancellation notice as dismissed (so the popup doesn't show again).
+ */
+export const dismissCancellationNotice = async (noticeId: string): Promise<void> => {
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client || !noticeId) return;
+  try {
+    await client
+      .from('indubindu_worker_cancellation_notices')
+      .update({ dismissed_at: new Date().toISOString() })
+      .eq('id', noticeId);
+  } catch (err) {
+    console.warn('[cancel-notice] Failed to dismiss notice:', err);
+  }
+};
+
+// ── End Cancellation Notice helpers ───────────────────────────────────────────
+
 /**
  * Returns the wage for one completed item for the given worker role.
  * Uses the item's productType directly — no SKU or name matching.
@@ -2326,6 +2396,9 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   const order = getOrderForItem(db, item);
+  if (order?.status === 'cancelled') {
+    throw createError(config, 409, 'Cannot perform actions on a cancelled order.');
+  }
   const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Terminal-stage item cannot be moved.');
   const currentStage = String(item.currentStage || '').trim();
@@ -2488,6 +2561,8 @@ const applyTransition = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
 const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
+  const order = getOrderForItem(db, item);
+  if (order?.status === 'cancelled') throw createError(config, 409, 'Cannot perform QC actions on a cancelled order.');
   if (isTerminalStage(item.currentStage)) throw createError(config, 409, 'Terminal-stage item cannot be QC processed.');
   if (item.currentStage !== 'readyForQc' && item.currentStage !== 'inQualityCheck') {
     throw createError(config, 409, 'QC can only be performed from the ready-for-QC or in-Quality-Check stage.');
@@ -2539,7 +2614,6 @@ const applyQc = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, b
     workerId: item.assignedWorkerId,
     workerName: item.assignedWorkerName,
   });
-  const order = getOrderForItem(db, item);
   if (order) syncOrderStatusFromItems(db, order.id);
   return item;
 };
@@ -2560,6 +2634,7 @@ const applyInventoryDecision = (db: MockDatabase, config: AxiosRequestConfig, it
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   const order = getOrderForItem(db, item);
+  if (order?.status === 'cancelled') throw createError(config, 409, 'Cannot make inventory decisions on a cancelled order.');
   const headers = config.headers as Record<string, string | undefined> | undefined;
   const actorRole = String(body.actorRole || headers?.['x-actor-role'] || '').trim();
   if (!['admin', 'manager'].includes(actorRole) && !hasValidScan(config, item)) {
@@ -2668,6 +2743,7 @@ const applyAssignment = (db: MockDatabase, config: AxiosRequestConfig, itemId: s
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   const order = getOrderForItem(db, item);
+  if (order?.status === 'cancelled') throw createError(config, 409, 'Cannot assign workers to items of a cancelled order.');
   const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Cannot assign workers to terminal-stage items.');
   const currentStage = String(item.currentStage || '').trim();
@@ -2733,6 +2809,7 @@ const applyUnassign = (db: MockDatabase, config: AxiosRequestConfig, itemId: str
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw new Error('Item not found');
   const order = getOrderForItem(db, item);
+  if (order?.status === 'cancelled') throw createError(config, 409, 'Cannot unassign workers from items of a cancelled order.');
   const orderTerminal = ['shipped', 'delivered', 'cancelled'].includes(String(order?.status || '').trim());
   if (isTerminalStage(item.currentStage) && orderTerminal) throw createError(config, 409, 'Terminal-stage item cannot be unassigned.');
   if (order && order.status === 'pendingConfirmation') throw createError(config, 409, 'Order must be confirmed before assignment changes.');
@@ -2745,6 +2822,8 @@ const applyUnassign = (db: MockDatabase, config: AxiosRequestConfig, itemId: str
 const applyItemUpdate = (db: MockDatabase, config: AxiosRequestConfig, itemId: string, body: Record<string, any>) => {
   const item = getItemByIdOrBarcode(db, itemId);
   if (!item) throw createError(config, 404, 'Item not found');
+  const order = getOrderForItem(db, item);
+  if (order?.status === 'cancelled') throw createError(config, 409, 'Cannot update items of a cancelled order.');
 
   if (body.size !== undefined) {
     const nextSize = String(body.size || '').trim();
@@ -3034,7 +3113,39 @@ const handlePost = async (db: MockDatabase, pathname: string, config: AxiosReque
     const order = db.orders.find(entry => entry.id === parts[1]);
     if (!order) throw createError(config, 404, 'Order not found');
     order.status = 'cancelled';
+    const now = new Date().toISOString();
+    const ACTIVE_WORK_STAGES_CANCEL = new Set(['inCutting', 'inStitching', 'inHandwork', 'inRework', 'inQualityCheck']);
+
     db.items.filter(entry => entry.orderId === order.id).forEach(entry => {
+      // If worker was actively working, write a cancellation notice to Supabase
+      if (ACTIVE_WORK_STAGES_CANCEL.has(entry.currentStage) && entry.assignedWorkerId != null) {
+        const client = supabaseWriteClient || supabaseClient;
+        if (client) {
+          const workerRecord = db.users.find(u => u.id === Number(entry.assignedWorkerId));
+          const compEarnings = workerRecord ? getWorkerItemEarningRate(workerRecord.role, entry) : 0;
+
+          // Write cancellation notice (best-effort, non-blocking)
+          (async () => {
+            try {
+              await client.from('indubindu_worker_cancellation_notices').upsert({
+                id: `cancel-notice-${entry.id}-${now}`,
+                worker_id: Number(entry.assignedWorkerId),
+                item_id: String(entry.id),
+                order_id: String(order.id),
+                order_number: String(order.orderNumber || ''),
+                product_name: String(entry.productName || ''),
+                compensation_earnings: Math.max(0, compEarnings),
+                stage_at_cancel: entry.currentStage,
+                cancelled_at: now,
+                dismissed_at: null,
+                created_at: now,
+              }, { onConflict: 'id' });
+            } catch (err: any) {
+              console.warn('[cancel-notice] mock write failed:', err?.message);
+            }
+          })();
+        }
+      }
       setItemStage(entry, 'cancelled');
       entry.assignedWorkerId = undefined;
       entry.assignedWorkerName = undefined;

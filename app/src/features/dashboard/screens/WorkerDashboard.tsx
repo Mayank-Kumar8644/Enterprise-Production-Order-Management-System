@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, ActivityIndicator, ScrollView,
-  Image, StyleSheet, RefreshControl, TextInput, Platform, InteractionManager
+  Image, StyleSheet, RefreshControl, TextInput, Platform, InteractionManager, Alert
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -13,7 +13,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
-import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates } from '../../../mock/mockBackend';
+import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, type WorkerCancellationNotice } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -69,6 +69,8 @@ export const WorkerDashboard = () => {
   const [periodFilter, setPeriodFilter] = useState<'today' | 'week' | 'month'>('today');
   const [completedSearch, setCompletedSearch] = useState('');
   const [completedPage, setCompletedPage] = useState(1);
+  const [cancellationNotices, setCancellationNotices] = useState<WorkerCancellationNotice[]>([]);
+  const [cancellationHistory, setCancellationHistory] = useState<WorkerCancellationNotice[]>([]);
 
   const stagesForRole = ROLE_STAGES[user?.role || ''] || [];
 
@@ -116,6 +118,41 @@ export const WorkerDashboard = () => {
       const completedRes = await apiClient.get<ManufacturingItem[]>(`/items?completedBy=${user?.id}`).catch(() => ({ data: [] }));
       setCompletedItems(completedRes.data || []);
       setCompletedLoading(false);
+
+      // Fetch cancellation notices and show popup alerts for any new ones
+      if (user?.id) {
+        const notices = await fetchWorkerCancellationNotices(user.id, false).catch(() => [] as WorkerCancellationNotice[]);
+        if (notices.length > 0) {
+          setCancellationNotices(notices);
+          // Show alert for each notice sequentially
+          let noticesProcessed = 0;
+          const showNextAlert = () => {
+            const notice = notices[noticesProcessed];
+            if (!notice) return;
+            const earningText = notice.compensationEarnings > 0
+              ? `\n\nYou will be paid ₹${notice.compensationEarnings} for your effort.`
+              : '';
+            Alert.alert(
+              'Order Cancelled',
+              `The order for "${notice.productName || 'an item'}" (${notice.orderNumber || notice.orderId}) was cancelled while you were working on it.${earningText}`,
+              [{
+                text: 'OK',
+                onPress: () => {
+                  dismissCancellationNotice(notice.id).catch(() => undefined);
+                  noticesProcessed += 1;
+                  showNextAlert();
+                },
+              }],
+              { cancelable: false }
+            );
+          };
+          showNextAlert();
+        }
+
+        // Fetch cancellation history (including dismissed ones) for display in insights tab
+        const history = await fetchWorkerCancellationNotices(user.id, true).catch(() => [] as WorkerCancellationNotice[]);
+        setCancellationHistory(history);
+      }
     } catch (e) {
       console.log('Queue fetch error', e);
     } finally {
@@ -239,17 +276,45 @@ export const WorkerDashboard = () => {
     });
   }, [completedItems, user?.id]);
 
+  const todayStampStr = todayStamp();
+  const startOfWeekStr = getStartOfWeekKolkata();
+  const startOfMonthStr = getStartOfMonthKolkata();
+
+  const getKolkataDateFromIso = (iso: string) => {
+    const date = new Date(iso);
+    if (isNaN(date.getTime())) return '';
+    return new Date(date.getTime() + 19800000).toISOString().slice(0, 10);
+  };
+
   const todayEarnings = useMemo(() => {
-    return completedTodayItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
-  }, [completedTodayItems]);
+    const normal = completedTodayItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+    const cancelled = cancellationHistory
+      .filter(n => getKolkataDateFromIso(n.cancelledAt) === todayStampStr)
+      .reduce((sum, n) => sum + n.compensationEarnings, 0);
+    return normal + cancelled;
+  }, [completedTodayItems, cancellationHistory]);
 
   const weekEarnings = useMemo(() => {
-    return completedWeekItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
-  }, [completedWeekItems]);
+    const normal = completedWeekItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+    const cancelled = cancellationHistory
+      .filter(n => {
+        const d = getKolkataDateFromIso(n.cancelledAt);
+        return d && d >= startOfWeekStr;
+      })
+      .reduce((sum, n) => sum + n.compensationEarnings, 0);
+    return normal + cancelled;
+  }, [completedWeekItems, cancellationHistory]);
 
   const monthEarnings = useMemo(() => {
-    return completedMonthItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
-  }, [completedMonthItems]);
+    const normal = completedMonthItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
+    const cancelled = cancellationHistory
+      .filter(n => {
+        const d = getKolkataDateFromIso(n.cancelledAt);
+        return d && d >= startOfMonthStr;
+      })
+      .reduce((sum, n) => sum + n.compensationEarnings, 0);
+    return normal + cancelled;
+  }, [completedMonthItems, cancellationHistory]);
 
   const activeCompletedPeriodItems = useMemo(() => {
     if (periodFilter === 'today') return completedTodayItems;
@@ -268,6 +333,16 @@ export const WorkerDashboard = () => {
       String(item.size || '').toLowerCase().includes(q)
     );
   }, [activeCompletedPeriodItems, completedSearch]);
+
+  const cancellationNoticesForPeriod = useMemo(() => {
+    return cancellationHistory.filter(notice => {
+      const noticeDate = getKolkataDateFromIso(notice.cancelledAt);
+      if (!noticeDate) return false;
+      if (periodFilter === 'today') return noticeDate === todayStampStr;
+      if (periodFilter === 'week') return noticeDate >= startOfWeekStr;
+      return noticeDate >= startOfMonthStr;
+    });
+  }, [cancellationHistory, periodFilter]);
 
   const pagedCompleted = useMemo(() => {
     const startIndex = (completedPage - 1) * 10;
@@ -315,6 +390,45 @@ export const WorkerDashboard = () => {
                   <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
                 </View>
                 <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
+              </View>
+            ) : null}
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  const renderCancelledNoticeItem = ({ item: notice }: { item: WorkerCancellationNotice }) => {
+    const cancelDateStr = notice.cancelledAt
+      ? new Date(notice.cancelledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+      : '';
+    const cancelTimeStr = notice.cancelledAt
+      ? new Date(notice.cancelledAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+      : '';
+    return (
+      <View style={s.card}>
+        <View style={[s.priorityBar, { backgroundColor: '#f87171' }]} />
+        <View style={[s.cardInner, { alignItems: 'center' }]}>
+          <View style={[s.thumb, s.thumbEmpty]}>
+            <Text style={[s.thumbEmptyText, { color: '#f87171' }]}>Cancelled</Text>
+          </View>
+          <View style={s.info}>
+            <View style={s.infoTop}>
+              <View style={{ flex: 1, marginRight: 8 }}>
+                <Text style={s.productName} numberOfLines={1}>{notice.productName || 'Item'}</Text>
+                <Text style={s.orderId}>{notice.orderNumber || notice.orderId}</Text>
+              </View>
+              <View style={[s.stageBadge, { backgroundColor: '#fef2f2', borderColor: '#fca5a5' }]}>
+                <Text style={[s.stageBadgeText, { color: '#dc2626' }]}>CANCELLED</Text>
+              </View>
+            </View>
+            <Text style={s.customer}>Order cancelled  ·  {cancelDateStr} {cancelTimeStr}</Text>
+            {showWages && notice.compensationEarnings > 0 ? (
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+                <View style={[s.assignedTag, { backgroundColor: '#fff7ed', borderColor: '#fed7aa' }]}>
+                  <Text style={[s.assignedTagText, { color: '#c2410c' }]}>Compensation: ₹{notice.compensationEarnings}</Text>
+                </View>
+                <Text style={{ ...Typography.sm, color: '#f97316', fontWeight: '800' }}>+ ₹{notice.compensationEarnings}</Text>
               </View>
             ) : null}
           </View>
@@ -512,7 +626,7 @@ export const WorkerDashboard = () => {
               <ActivityIndicator size="large" color={Colors.brand} />
               <Text style={s.loadingText}>Loading completed orders...</Text>
             </View>
-          ) : pagedCompleted.length === 0 ? (
+          ) : pagedCompleted.length === 0 && cancellationNoticesForPeriod.length === 0 ? (
             <ScrollView
               contentContainerStyle={s.empty}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
@@ -550,6 +664,25 @@ export const WorkerDashboard = () => {
                 ) : null
               }
             />
+          )}
+
+          {/* Cancelled items section */}
+          {cancellationNoticesForPeriod.length > 0 && (
+            <View>
+              <View style={[s.queueBar, { marginTop: 8 }]}>
+                <Text style={s.queueTitle}>Cancelled (Compensated)</Text>
+                <View style={[s.countChip, { backgroundColor: '#fef2f2', borderColor: '#fca5a5' }]}>
+                  <Text style={[s.countChipText, { color: '#dc2626' }]}>{cancellationNoticesForPeriod.length}</Text>
+                </View>
+              </View>
+              <FlatList
+                data={cancellationNoticesForPeriod}
+                keyExtractor={n => n.id}
+                renderItem={renderCancelledNoticeItem}
+                contentContainerStyle={s.list}
+                scrollEnabled={false}
+              />
+            </View>
           )}
         </View>
       ) : (
