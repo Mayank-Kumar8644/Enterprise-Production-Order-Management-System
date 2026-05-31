@@ -1176,8 +1176,8 @@ function DashboardPageContent() {
 
   useEffect(() => {
     void (async () => {
-      // Auto-trigger dashboard sync on initial load/F5 page refresh (minimal resource consumption)
-      await loadDashboard(stateId, true, false);
+      // Fetch latest cached state from Supabase on initial load/F5 page refresh (instant load)
+      await loadDashboard(stateId, false, false);
       try {
         const signal = await apiGet<{ version?: number }>('/api/dashboard/refresh', stateId);
         dashboardSignalVersionRef.current = Number(signal.version || 0);
@@ -1284,7 +1284,6 @@ function DashboardPageContent() {
             <span>{isAdminView ? 'Admin Interface' : 'Manager Interface'} • {stateId}</span>
           </div>
           <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
-          <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
         </div>
       </header>
 
@@ -4093,7 +4092,6 @@ function DashboardPageContent() {
             </div>
             {backgroundRefreshing ? <span className="user-chip"><span className="notice-spinner" aria-hidden="true" /> Refreshing data</span> : null}
             <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
-            <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
           </div>
         </header>
 
@@ -4143,7 +4141,6 @@ function DashboardPageContent() {
             </div>
             {backgroundRefreshing ? <span className="user-chip"><span className="notice-spinner" aria-hidden="true" /> Refreshing data</span> : null}
             <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
-            <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
           </div>
         </header>
 
@@ -5269,7 +5266,6 @@ function DashboardPageContent() {
           </div>
           {backgroundRefreshing ? <span className="user-chip"><span className="notice-spinner" aria-hidden="true" /> Refreshing data</span> : null}
           <button className="ghost-btn" onClick={() => void logout()} disabled={saving}>Logout</button>
-          <button className="solid-btn" onClick={() => void syncLatestOrders()} disabled={saving || syncingOrders}>{syncingOrders ? 'Syncing...' : 'Refresh Sync'}</button>
         </div>
       </header>
 
