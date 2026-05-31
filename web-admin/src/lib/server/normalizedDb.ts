@@ -361,6 +361,98 @@ const stableManufacturingItemId = (orderId: string, rawOrderId: string, lineItem
   return `MI-SH-${rawOrderId || orderId.replace(/^O-/, '')}-${rawId}-${quantityIndex + 1}`;
 };
 
+const getRawLineItems = (order: any) => {
+  const raw = getRawObject(order);
+  if (Array.isArray(raw.lineItems)) return raw.lineItems;
+  if (Array.isArray(raw.items)) return raw.items;
+  if (Array.isArray(raw.line_items)) return raw.line_items;
+  if (Array.isArray(raw.lineItems?.nodes)) return raw.lineItems.nodes;
+  if (Array.isArray(raw.line_items?.nodes)) return raw.line_items.nodes;
+  return [];
+};
+
+const buildOrderItemRowsFromRawOrder = (order: any) => {
+  const orderId = normalizeText(order?.id);
+  if (!orderId) return [];
+  const raw = getRawObject(order);
+  const rawOrderId = normalizeText(order?.shopify_order_id || raw.id).replace(/^gid:\/\/shopify\/Order\//, '');
+  const orderNumber = normalizeText(order?.order_number || raw.name) || `#${rawOrderId || orderId}`;
+  const createdAt = normalizeText(order?.created_at || raw.createdAt) || new Date().toISOString();
+  const dueDate = normalizeText(order?.due_date).slice(0, 10) || createdAt.slice(0, 10) || null;
+  const status = normalizeText(order?.status) || previewOrderStatus(raw);
+  const lineItems = getRawLineItems(order);
+  const lineItemsSubtotal = lineItems.reduce((sum: number, item: any) => {
+    const qty = Math.max(1, Number(item?.quantity || 1));
+    return sum + (previewLineItemLinePrice(item) || (previewLineItemUnitPrice(item) * qty));
+  }, 0);
+  const orderValue = previewMoney(order?.order_value, raw.orderValue, raw.totalPriceSet?.shopMoney?.amount, raw.totalPrice) || lineItemsSubtotal;
+  const orderPriceRatio = orderValue > 0 && lineItemsSubtotal > 0 ? Math.min(1, orderValue / lineItemsSubtotal) : 1;
+  const rows: Record<string, any>[] = [];
+
+  lineItems.forEach((lineItem: any, lineIndex: number) => {
+    const quantity = Math.max(1, Number(lineItem?.quantity || 1));
+    const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
+    const productionPieces = splitProductionPiecesForCatalogCode(productCode || lineItem?.sku);
+    const productionCodes = productionCodesForCatalogCode(productCode || normalizeText(lineItem?.sku));
+    const pieceCount = Math.max(1, productionPieces.length);
+    for (let qtyIndex = 0; qtyIndex < quantity; qtyIndex += 1) {
+      for (let pieceIndex = 0; pieceIndex < pieceCount; pieceIndex += 1) {
+        const piece = productionPieces[pieceIndex] || productionPieces[0];
+        const pieceCode = piece?.childSku || productCode || normalizeText(lineItem?.sku) || null;
+        const displaySku = piece?.displaySku || pieceCode;
+        const rawLineItemId = normalizeText(lineItem?.id).replace(/^gid:\/\/shopify\/LineItem\//, '') || `${orderId}-${lineIndex + 1}`;
+        const stableItemId = stableManufacturingItemId(orderId, rawOrderId, rawLineItemId, (qtyIndex * pieceCount) + pieceIndex);
+        const sourceLinePrice = previewLineItemLinePrice(lineItem) || (previewLineItemUnitPrice(lineItem) * quantity);
+        const allocatedLinePrice = sourceLinePrice * orderPriceRatio;
+        const unitPrice = Number((allocatedLinePrice / quantity).toFixed(2)) || previewLineItemUnitPrice(lineItem);
+        const linePrice = quantity > 1 ? unitPrice : Number(allocatedLinePrice.toFixed(2));
+        rows.push({
+          id: stableItemId,
+          order_id: orderId,
+          order_number: orderNumber,
+          product_name: normalizeText(lineItem?.title) || 'Shopify Item',
+          product_code: productCode || null,
+          production_codes: productionCodes,
+          sku: pieceCode || normalizeText(lineItem?.sku) || null,
+          size: normalizeSize(lineItem?.variantTitle || lineItem?.variant?.title),
+          quantity: 1,
+          unit_price: unitPrice,
+          line_price: linePrice,
+          image_url: normalizeText(lineItem?.imageUrl) || null,
+          variant_id: normalizeText(lineItem?.variantId).replace(/^gid:\/\/shopify\/ProductVariant\//, '') || null,
+          barcode: `${orderId}-${stableItemId}`,
+          workflow_status: status,
+          inventory_status: null,
+          inventory_used: null,
+          inventory_quantity_used: 0,
+          item_notes: null,
+          created_at: createdAt,
+          due_date: dueDate,
+          raw: mergeRaw(lineItem, {
+            displaySku,
+            parentSku: productCode || piece?.sourceSku || undefined,
+            childSku: pieceCode || undefined,
+            splitPieceIndex: piece ? piece.pieceIndex + 1 : 1,
+            splitPieceCount: piece?.pieceCount || 1,
+          }),
+        });
+      }
+    }
+  });
+
+  return rows;
+};
+
+const ensureOrderItemsFromRawOrder = async (order: any) => {
+  if (!supabase) return [] as Record<string, any>[];
+  const orderId = normalizeText(order?.id);
+  if (!orderId) return [];
+  const generatedRows = buildOrderItemRowsFromRawOrder(order);
+  if (!generatedRows.length) return [];
+  await safeUpsert('indubindu_order_items', generatedRows, 'id');
+  return generatedRows;
+};
+
 const orderStatusForCounts = (order: Order) => {
   const status = normalizeText(order.status).toLowerCase();
   const fulfillment = normalizeText(order.fulfillmentStatus).toLowerCase();
@@ -1123,25 +1215,31 @@ export async function getOrderDetailsFromDb(orderId: string) {
   }
   const order = orderRows?.[0] || null;
   if (!order) return null;
+  const resolvedOrderId = normalizeText(order.id) || id;
 
-  const { data: items, error: itemsError } = await supabase
+  const { data: storedItems, error: itemsError } = await supabase
     .from('indubindu_order_items')
     .select('*')
-    .eq('order_id', id)
+    .eq('order_id', resolvedOrderId)
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
+
+  let items = storedItems || [];
+  if (!items.length) {
+    items = await ensureOrderItemsFromRawOrder(order);
+  }
 
   const { data: comments, error: commentsError } = await supabase
     .from('indubindu_timeline_comments')
     .select('*')
-    .eq('order_id', id)
+    .eq('order_id', resolvedOrderId)
     .order('created_at', { ascending: true });
   if (commentsError && !okTableMissing(commentsError)) throw new Error(commentsError.message);
 
   const fallbackUnitPrice = Math.max(0, Number(order.order_value || 0)) / Math.max(1, Number(order.total_items || (items || []).length || 0));
 
   const mappedItems = dedupeDbItems(items || []).map((item: any) => ({
-    ...mapDbItem(item, id, fallbackUnitPrice),
+    ...mapDbItem(item, resolvedOrderId, fallbackUnitPrice),
     orderNumber: normalizeText(item.order_number) || normalizeText(order.order_number),
     createdAt: normalizeText(item.created_at) || normalizeText(order.created_at),
     dueDate: normalizeText(item.due_date) || normalizeText(order.due_date),
@@ -1935,6 +2033,24 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   const action = normalizeText(payload.action);
   const now = new Date().toISOString();
+  let existingOrder: any = null;
+  const orderLookup = /^\d+$/.test(id)
+    ? await supabase
+        .from('indubindu_orders')
+        .select('*')
+        .or(`id.eq.${id},order_number.eq.${id}`)
+        .limit(1)
+    : await supabase
+        .from('indubindu_orders')
+        .select('*')
+        .eq('id', id)
+        .limit(1);
+  if (orderLookup.error) {
+    if (okTableMissing(orderLookup.error)) return null;
+    throw new Error(orderLookup.error.message);
+  }
+  existingOrder = orderLookup.data?.[0] || null;
+  const resolvedOrderId = normalizeText(existingOrder?.id) || id;
   const orderPatch: Record<string, any> = { updated_at: now };
   let itemPatch: Record<string, any> | null = null;
 
@@ -1949,11 +2065,6 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     if (!cancelReason) throw new Error('Cancel reason is required.');
     orderPatch.status = 'cancelled';
     orderPatch.cancelled_at = now;
-    const { data: existingOrder } = await supabase
-      .from('indubindu_orders')
-      .select('raw')
-      .eq('id', id)
-      .maybeSingle();
     orderPatch.raw = mergeRaw(existingOrder?.raw, { cancelReason });
     itemPatch = {
       workflow_status: 'cancelled',
@@ -1981,7 +2092,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       const { data: activeItems } = await supabase
         .from('indubindu_order_items')
         .select('id, raw, workflow_status, order_id, order_number, product_name, product_type')
-        .eq('order_id', id);
+        .eq('order_id', resolvedOrderId);
 
       for (const item of activeItems || []) {
         const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
@@ -2081,7 +2192,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     if (!message) throw new Error('Comment text is required.');
     const { error } = await supabase.from('indubindu_timeline_comments').insert({
       id: `comment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-      order_id: id,
+      order_id: resolvedOrderId,
       author_id: normalizeText(payload.commentAuthorId || payload.authorId) || null,
       author_name: normalizeText(payload.commentAuthorName || payload.authorName) || 'User',
       author_role: normalizeText(payload.commentAuthorRole || payload.authorRole) || null,
@@ -2109,7 +2220,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     const { error, count } = await supabase
       .from('indubindu_orders')
       .update(orderPatch, { count: 'exact' })
-      .eq('id', id);
+      .eq('id', resolvedOrderId);
     if (error) {
       const message = String(error.message || '');
       if ((orderPatch.cancelled_at !== undefined || orderPatch.raw !== undefined) && /cancelled_at|raw|schema cache/i.test(message)) {
@@ -2119,7 +2230,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         const retry = await supabase
           .from('indubindu_orders')
           .update(retryPatch, { count: 'exact' })
-          .eq('id', id);
+          .eq('id', resolvedOrderId);
         if (!retry.error) {
           if (retry.count === 0) throw new Error('Order not found');
         } else if (!okTableMissing(retry.error)) {
@@ -2137,12 +2248,22 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   }
 
   if (itemPatch) {
+    if (existingOrder) {
+      const { count: existingItemCount, error: itemCountError } = await supabase
+        .from('indubindu_order_items')
+        .select('id', { count: 'exact', head: true })
+        .eq('order_id', resolvedOrderId);
+      if (itemCountError && !okTableMissing(itemCountError)) throw new Error(itemCountError.message);
+      if (!existingItemCount) {
+        await ensureOrderItemsFromRawOrder(existingOrder);
+      }
+    }
     itemPatch.updated_at = now;
     if (['cancel', 'ship', 'deliver'].includes(action)) {
       const { data: existingItems } = await supabase
         .from('indubindu_order_items')
         .select('id, raw, workflow_status')
-        .eq('order_id', id);
+        .eq('order_id', resolvedOrderId);
       if (existingItems) {
         for (const item of existingItems) {
           const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
@@ -2208,7 +2329,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         }
       }
     } else {
-      let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', id);
+      let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', resolvedOrderId);
       if (action === 'confirm') query = query.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
       const { error } = await query;
       if (error) {
@@ -2216,11 +2337,11 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         if (itemPatch.inventory_status !== undefined && /inventory_status|schema cache/i.test(message)) {
           const retryPatch = { ...itemPatch };
           delete retryPatch.inventory_status;
-          let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', id);
+          let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', resolvedOrderId);
           if (action === 'confirm') retryQuery = retryQuery.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
           const retry = await retryQuery;
           if (!retry.error) {
-            const updatedDetails = await getOrderDetailsFromDb(id);
+            const updatedDetails = await getOrderDetailsFromDb(resolvedOrderId);
             if (updatedDetails) return updatedDetails;
           }
           if (retry.error && !okTableMissing(retry.error)) throw new Error(retry.error.message);
@@ -2231,7 +2352,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     }
   }
 
-  const updatedDetails = await getOrderDetailsFromDb(id);
+  const updatedDetails = await getOrderDetailsFromDb(resolvedOrderId);
   if (updatedDetails) {
     await broadcastRefreshSignal();
     return updatedDetails;
@@ -2240,7 +2361,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   const { data: order, error: orderError } = await supabase
     .from('indubindu_orders')
     .select('*')
-    .eq('id', id)
+    .eq('id', resolvedOrderId)
     .maybeSingle();
   if (orderError) throw new Error(orderError.message);
   if (!order) throw new Error('Order not found');
@@ -2248,7 +2369,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   const { data: items, error: itemsError } = await supabase
     .from('indubindu_order_items')
     .select('*')
-    .eq('order_id', id)
+    .eq('order_id', resolvedOrderId)
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
