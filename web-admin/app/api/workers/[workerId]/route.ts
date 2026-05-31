@@ -13,17 +13,8 @@ export async function GET(request: Request, { params }: { params: { workerId: st
   if (!supabase) return fail('Supabase not initialized.', 500);
 
   try {
-    // 1. Fetch team user details
-    const { data: teamUser, error: teamUserErr } = await supabase
-      .from('indubindu_team_users')
-      .select('*')
-      .eq('id', workerId)
-      .maybeSingle();
-
-    if (teamUserErr) throw new Error(teamUserErr.message);
-    if (!teamUser) return fail('Worker not found.', 404);
-
-    // 2. Fetch rolling two-month daily series
+    // Fetch independent profile slices in parallel. Keeping these serial makes
+    // the page feel slow because each Supabase round trip waits for the last.
     const dateKey = (d: Date) => {
       const year = d.getFullYear();
       const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -36,15 +27,43 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     const startOfRollingStr = dateKey(startOfRolling);
     const endOfRollingStr = dateKey(today);
 
-    const { data: dailyWages, error: dailyWagesErr } = await supabase
-      .from('indubindu_worker_daily_wages')
-      .select('work_date, completed_items, earnings')
-      .eq('worker_id', workerId)
-      .gte('work_date', startOfRollingStr)
-      .lte('work_date', endOfRollingStr)
-      .order('work_date', { ascending: true });
+    const [teamUserResult, dailyWagesResult, assignedItemsResult, wageEventsResult] = await Promise.all([
+      supabase
+        .from('indubindu_team_users')
+        .select('id, name, role, phone, email, employee_id, bank_id, is_active')
+        .eq('id', workerId)
+        .maybeSingle(),
+      supabase
+        .from('indubindu_worker_daily_wages')
+        .select('work_date, completed_items, earnings')
+        .eq('worker_id', workerId)
+        .gte('work_date', startOfRollingStr)
+        .lte('work_date', endOfRollingStr)
+        .order('work_date', { ascending: true }),
+      supabase
+        .from('indubindu_order_items')
+        .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
+        .eq('raw->>assignedWorkerId', String(workerId))
+        .not('workflow_status', 'in', '(shipped,delivered,cancelled)'),
+      supabase
+        .from('indubindu_worker_wage_events')
+        .select('item_id, order_id, order_number, stage, earnings, completed_at, work_date')
+        .eq('worker_id', workerId)
+        .gte('work_date', startOfRollingStr)
+        .order('completed_at', { ascending: false })
+        .limit(1000),
+    ]);
 
-    if (dailyWagesErr) throw new Error(dailyWagesErr.message);
+    if (teamUserResult.error) throw new Error(teamUserResult.error.message);
+    if (!teamUserResult.data) return fail('Worker not found.', 404);
+    if (dailyWagesResult.error) throw new Error(dailyWagesResult.error.message);
+    if (assignedItemsResult.error) throw new Error(assignedItemsResult.error.message);
+    if (wageEventsResult.error) throw new Error(wageEventsResult.error.message);
+
+    const teamUser = teamUserResult.data;
+    const dailyWages = dailyWagesResult.data || [];
+    const assignedItems = assignedItemsResult.data || [];
+    const wageEvents = wageEventsResult.data || [];
 
     // Construct daily series for the rolling window
 
@@ -93,65 +112,50 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       dailySeries,
     };
 
-    // 3. Query active items assigned to this worker
-    const { data: assignedItems, error: assignedItemsErr } = await supabase
-      .from('indubindu_order_items')
-      .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
-      .eq('raw->>assignedWorkerId', String(workerId))
-      .not('workflow_status', 'in', '(shipped,delivered,cancelled)');
+    const completedItemIds = [...new Set(wageEvents.map((e: any) => e.item_id))].filter(Boolean);
+    const activeOrderIds = assignedItems.map((item: any) => item.order_id).filter(Boolean);
+    const eventOrderIds = wageEvents.map((event: any) => event.order_id).filter(Boolean);
+    const orderIds = [...new Set([...activeOrderIds, ...eventOrderIds])].filter(Boolean);
 
-    if (assignedItemsErr) throw new Error(assignedItemsErr.message);
+    const chunk = <T,>(arr: T[], size: number): T[][] => {
+      const chunks: T[][] = [];
+      for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
+      return chunks;
+    };
 
-    // 4. Query recent completed items via the indubindu_worker_wage_events ledger
-    // This is the absolute most efficient way: it retrieves only the item IDs completed
-    // by this worker within the 2-month window via indexes, then fetches item details
-    // using primary key lookups, bypassing any expensive table scans or JSONB filters.
-    const { data: wageEvents, error: wageEventsErr } = await supabase
-      .from('indubindu_worker_wage_events')
-      .select('item_id, order_id, order_number, stage, earnings, completed_at, work_date')
-      .eq('worker_id', workerId)
-      .gte('work_date', startOfRollingStr)
-      .order('completed_at', { ascending: false })
-      .limit(1000);
+    const [completedItemsResult, ordersResult] = await Promise.all([
+      completedItemIds.length > 0
+        ? supabase
+            .from('indubindu_order_items')
+            .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
+            .in('id', completedItemIds)
+        : Promise.resolve({ data: [], error: null }),
+      (async () => {
+        const rows: any[] = [];
+        for (const idChunk of chunk(orderIds, 500)) {
+          const { data: ordersData, error: ordersErr } = await supabase
+            .from('indubindu_orders')
+            .select('id, order_number, customer_name, created_at')
+            .in('id', idChunk);
+          if (ordersErr) return { data: rows, error: ordersErr };
+          if (ordersData) rows.push(...ordersData);
+        }
+        return { data: rows, error: null };
+      })(),
+    ]);
 
-    if (wageEventsErr) throw new Error(wageEventsErr.message);
-
-    const completedItemIds = [...new Set((wageEvents || []).map((e: any) => e.item_id))].filter(Boolean);
-
-    const { data: completedItems, error: completedItemsErr } = completedItemIds.length > 0
-      ? await supabase
-          .from('indubindu_order_items')
-          .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
-          .in('id', completedItemIds)
-      : { data: [], error: null };
+    const { data: completedItems, error: completedItemsErr } = completedItemsResult;
+    const { data: orders, error: ordersErr } = ordersResult;
 
     if (completedItemsErr) throw new Error(completedItemsErr.message);
+    if (ordersErr) throw new Error(ordersErr.message);
 
     // Combine active and completed items and filter duplicates
     const itemById = new Map<string, any>();
-    [...(assignedItems || []), ...(completedItems || [])].forEach((item) => {
+    [...assignedItems, ...(completedItems || [])].forEach((item) => {
       itemById.set(item.id, item);
     });
     const uniqueItems = Array.from(itemById.values());
-
-    // 5. Fetch associated parent orders
-    const orderIds = [...new Set(uniqueItems.map((item) => item.order_id))].filter(Boolean);
-    const orders: any[] = [];
-    if (orderIds.length > 0) {
-      const chunk = <T,>(arr: T[], size: number): T[][] => {
-        const chunks: T[][] = [];
-        for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
-        return chunks;
-      };
-      for (const idChunk of chunk(orderIds, 500)) {
-        const { data: ordersData, error: ordersErr } = await supabase
-          .from('indubindu_orders')
-          .select('*')
-          .in('id', idChunk);
-        if (ordersErr) throw new Error(ordersErr.message);
-        if (ordersData) orders.push(...ordersData);
-      }
-    }
 
     // 6. Structure client-side mapping for orders and items
     const itemsByOrder = new Map<string, any[]>();
@@ -177,7 +181,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     });
 
     const orderById = new Map(orders.map((order: any) => [String(order.id), order]));
-    const workerEvents = (wageEvents || []).map((event: any) => {
+    const workerEvents = wageEvents.map((event: any) => {
       const item = mappedItemById.get(String(event.item_id)) || {
         id: String(event.item_id || ''),
         orderId: String(event.order_id || ''),

@@ -2233,7 +2233,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   const updatedDetails = await getOrderDetailsFromDb(id);
   if (updatedDetails) {
-    queueDashboardRefresh();
+    await broadcastRefreshSignal();
     return updatedDetails;
   }
 
@@ -2252,7 +2252,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
-  queueDashboardRefresh();
+  await broadcastRefreshSignal();
   return {
     order,
     items: items || [],

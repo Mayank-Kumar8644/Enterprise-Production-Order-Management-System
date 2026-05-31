@@ -5,7 +5,6 @@ import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
-import * as XLSX from 'xlsx';
 
 type DatePreset = 'today' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
 
@@ -265,8 +264,9 @@ export default function WorkerDetailsPage() {
     };
   }, [dailyRows, payload?.allOrders, workerEvents.length, workerId]);
 
-  const exportWorkerReport = useCallback(() => {
+  const exportWorkerReport = useCallback(async () => {
     if (!worker) return;
+    const XLSX = await import('xlsx');
     const safeName = String(worker.name || `Worker-${worker.id}`).replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || `Worker-${worker.id}`;
     const summaryRows = [
       { Metric: 'Worker', Value: worker.name || 'Unnamed worker' },
