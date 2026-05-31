@@ -261,6 +261,92 @@ const bumpDashboardVersion = () => {
   }
 };
 
+const DASHBOARD_CACHE_KEY = 'indubindu:web-admin:dashboard-cache';
+
+const updateDashboardCache = (updatedOrder: OrderRow) => {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.payload && typeof parsed.payload === 'object') {
+      const payload = parsed.payload;
+      
+      // Update order in allOrders list
+      if (Array.isArray(payload.allOrders)) {
+        payload.allOrders = payload.allOrders.map((o: any) => o.id === updatedOrder.id ? { ...o, ...updatedOrder } : o);
+      }
+      
+      // Update stats and pending lists if state is moving from pendingConfirmation
+      if (updatedOrder.status === 'confirmed') {
+        if (Array.isArray(payload.codPendingOrders)) {
+          payload.codPendingOrders = payload.codPendingOrders.filter((o: any) => o.id !== updatedOrder.id);
+        }
+        if (Array.isArray(payload.prepaidPendingOrders)) {
+          payload.prepaidPendingOrders = payload.prepaidPendingOrders.filter((o: any) => o.id !== updatedOrder.id);
+        }
+        if (payload.stats) {
+          if (updatedOrder.paymentType === 'cod') {
+            payload.stats.codPending = Math.max(0, (payload.stats.codPending || 0) - 1);
+          } else if (updatedOrder.paymentType === 'prepaid') {
+            payload.stats.prepaidPending = Math.max(0, (payload.stats.prepaidPending || 0) - 1);
+          }
+          payload.stats.inManufacturing = (payload.stats.inManufacturing || 0) + 1;
+        }
+      } else if (updatedOrder.status === 'cancelled') {
+        if (Array.isArray(payload.codPendingOrders)) {
+          payload.codPendingOrders = payload.codPendingOrders.filter((o: any) => o.id !== updatedOrder.id);
+        }
+        if (Array.isArray(payload.prepaidPendingOrders)) {
+          payload.prepaidPendingOrders = payload.prepaidPendingOrders.filter((o: any) => o.id !== updatedOrder.id);
+        }
+        if (payload.stats) {
+          if (updatedOrder.paymentType === 'cod') {
+            payload.stats.codPending = Math.max(0, (payload.stats.codPending || 0) - 1);
+          } else if (updatedOrder.paymentType === 'prepaid') {
+            payload.stats.prepaidPending = Math.max(0, (payload.stats.prepaidPending || 0) - 1);
+          }
+          payload.stats.cancelled = (payload.stats.cancelled || 0) + 1;
+        }
+      }
+      
+      window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(parsed));
+    }
+  } catch (err) {
+    console.warn('[cache] Failed to update dashboard cache:', err);
+  }
+};
+
+const updateDashboardCacheWithItem = (updatedItem: ItemRow) => {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.payload && typeof parsed.payload === 'object') {
+      const payload = parsed.payload;
+      
+      // Update item in allOrders list
+      if (Array.isArray(payload.allOrders)) {
+        payload.allOrders = payload.allOrders.map((o: any) => {
+          if (o.id === updatedItem.orderId) {
+            return {
+              ...o,
+              items: o.items ? o.items.map((item: any) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item) : [updatedItem]
+            };
+          }
+          return o;
+        });
+      }
+      
+      window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(parsed));
+    }
+  } catch (err) {
+    console.warn('[cache] Failed to update dashboard cache with item:', err);
+  }
+};
+
+
 export default function OrderDetailsPage() {
   const router = useRouter();
   const params = useParams<{ orderId: string }>();
@@ -331,6 +417,7 @@ export default function OrderDetailsPage() {
       ...prev,
       items: prev.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
     } : prev);
+    updateDashboardCacheWithItem(updatedItem);
   }, []);
 
   const loadOrder = useCallback(async (options?: { background?: boolean }) => {
@@ -524,6 +611,9 @@ export default function OrderDetailsPage() {
       }, 1000);
 
       applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      if (updated?.order) {
+        updateDashboardCache(updated.order);
+      }
       bumpDashboardVersion();
       showNotice('success', 'Order confirmed.', { id: toastId });
     } catch (err) {
@@ -568,6 +658,9 @@ export default function OrderDetailsPage() {
         setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
       }, 1000);
       applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      if (updated?.order) {
+        updateDashboardCache(updated.order);
+      }
       bumpDashboardVersion();
       showNotice('success', 'Order cancelled.', { id: toastId });
     } catch (err) {
