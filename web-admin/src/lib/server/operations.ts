@@ -388,6 +388,13 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
       item.workflowStatus = 'cancelled';
       item.assignedWorkerId = undefined;
       item.assignedWorkerName = undefined;
+      if (!Array.isArray(item.stageTimeline)) item.stageTimeline = [];
+      item.stageTimeline.push({
+        stage: 'cancelled',
+        completedAt: now,
+        workerId: payload.workerId ? Number(payload.workerId) : undefined,
+        workerName: payload.workerName ? String(payload.workerName) : undefined,
+      });
     });
   } else if (action === 'restore') {
     if (order.status !== 'cancelled') {

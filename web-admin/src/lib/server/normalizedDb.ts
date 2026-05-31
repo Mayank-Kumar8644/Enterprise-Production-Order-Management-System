@@ -2030,25 +2030,89 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   if (itemPatch) {
     itemPatch.updated_at = now;
-    let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', id);
-    if (action === 'confirm') query = query.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
-    const { error } = await query;
-    if (error) {
-      const message = String(error.message || '');
-      if (itemPatch.inventory_status !== undefined && /inventory_status|schema cache/i.test(message)) {
-        const retryPatch = { ...itemPatch };
-        delete retryPatch.inventory_status;
-        let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', id);
-        if (action === 'confirm') retryQuery = retryQuery.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
-        const retry = await retryQuery;
-        if (!retry.error) {
-          const updatedDetails = await getOrderDetailsFromDb(id);
-          if (updatedDetails) return updatedDetails;
+    if (['cancel', 'ship', 'deliver'].includes(action)) {
+      const { data: existingItems } = await supabase
+        .from('indubindu_order_items')
+        .select('id, raw, workflow_status')
+        .eq('order_id', id);
+      if (existingItems) {
+        for (const item of existingItems) {
+          const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+          const timeline = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+          const itemStatus = normalizeText(item.workflow_status || currentRaw.workflowStatus || currentRaw.currentStage);
+          if (itemStatus !== 'cancelled' && itemStatus !== 'delivered') {
+            if (action === 'cancel') {
+              timeline.push({ stage: 'cancelled', completedAt: now });
+              const updatedRaw = mergeRaw(currentRaw, {
+                stageTimeline: timeline,
+                currentStage: 'cancelled',
+                workflowStatus: 'cancelled',
+                assignedWorkerId: null,
+                assignedWorkerName: null,
+              });
+              await supabase
+                .from('indubindu_order_items')
+                .update({
+                  workflow_status: 'cancelled',
+                  updated_at: now,
+                  raw: updatedRaw
+                })
+                .eq('id', item.id);
+            } else if (action === 'ship' && itemStatus !== 'shipped') {
+              timeline.push({ stage: 'shipped', completedAt: now });
+              const updatedRaw = mergeRaw(currentRaw, {
+                stageTimeline: timeline,
+                currentStage: 'shipped',
+                workflowStatus: 'shipped',
+              });
+              await supabase
+                .from('indubindu_order_items')
+                .update({
+                  workflow_status: 'shipped',
+                  updated_at: now,
+                  raw: updatedRaw
+                })
+                .eq('id', item.id);
+            } else if (action === 'deliver') {
+              timeline.push({ stage: 'delivered', completedAt: now });
+              const updatedRaw = mergeRaw(currentRaw, {
+                stageTimeline: timeline,
+                currentStage: 'delivered',
+                workflowStatus: 'delivered',
+              });
+              await supabase
+                .from('indubindu_order_items')
+                .update({
+                  workflow_status: 'delivered',
+                  updated_at: now,
+                  raw: updatedRaw
+                })
+                .eq('id', item.id);
+            }
+          }
         }
-        if (retry.error && !okTableMissing(retry.error)) throw new Error(retry.error.message);
       }
-      if (okTableMissing(error)) return null;
-      throw new Error(error.message);
+    } else {
+      let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', id);
+      if (action === 'confirm') query = query.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
+      const { error } = await query;
+      if (error) {
+        const message = String(error.message || '');
+        if (itemPatch.inventory_status !== undefined && /inventory_status|schema cache/i.test(message)) {
+          const retryPatch = { ...itemPatch };
+          delete retryPatch.inventory_status;
+          let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', id);
+          if (action === 'confirm') retryQuery = retryQuery.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
+          const retry = await retryQuery;
+          if (!retry.error) {
+            const updatedDetails = await getOrderDetailsFromDb(id);
+            if (updatedDetails) return updatedDetails;
+          }
+          if (retry.error && !okTableMissing(retry.error)) throw new Error(retry.error.message);
+        }
+        if (okTableMissing(error)) return null;
+        throw new Error(error.message);
+      }
     }
   }
 

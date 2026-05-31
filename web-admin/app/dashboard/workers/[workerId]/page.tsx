@@ -143,6 +143,7 @@ export default function WorkerDetailsPage() {
   const stateId = getWebStateId();
   const [payload, setPayload] = useState<DashboardPayload | null>(null);
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
+  const [wagesRates, setWagesRates] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [preset, setPreset] = useState<DatePreset>('rollingTwoMonths');
@@ -172,10 +173,32 @@ export default function WorkerDetailsPage() {
         setError((err as Error).message || 'Unable to load worker details.');
         setLoading(false);
       });
+
+    fetch('/api/wages')
+      .then((res) => res.json())
+      .then((res) => {
+        if (alive && res?.ok && res?.data?.rates) {
+          setWagesRates(res.data.rates);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load wages rates in worker details page:', err);
+      });
+
     return () => {
       alive = false;
     };
   }, [stateId]);
+
+  const getItemEarning = useCallback((role: string, item: any, rates?: any) => {
+    if (role === 'handwork') return 0;
+    if (!rates) return 0;
+    const roleKey = role === 'tailor' ? 'stitching' : (role === 'cutting' ? 'cutting' : (role === 'qc' ? 'qc' : role));
+    const roleRates = rates[roleKey];
+    if (!roleRates) return 0;
+    const productType = String(item.productType || '').trim() || '__misc__';
+    return roleRates[productType] ?? roleRates['__misc__'] ?? 0;
+  }, []);
 
   const worker = useMemo(() => {
     const fromDashboard = payload?.workers.find((entry) => Number(entry.id) === workerId);
@@ -248,13 +271,10 @@ export default function WorkerDetailsPage() {
       { Metric: 'Currently Assigned', Value: totals.active },
     ];
     const detailRows = workerEvents.map((row) => ({
-      Date: formatDateTime(row.entry.completedAt || row.entry.startedAt),
-      'Order ID': row.order.id,
       'Order Number': row.order.orderNumber,
-      Item: row.item.productName,
-      SKU: row.item.sku,
-      Size: row.item.size,
-      Stage: formatStage(row.entry.stage),
+      'Item Details': `${row.item.productName} • ${row.item.sku} • ${row.item.size}`,
+      'Earnings': formatMoney(getItemEarning(worker.role || 'worker', row.item, wagesRates)),
+      'Completed At': formatDateTime(row.entry.completedAt || row.entry.startedAt),
     }));
     const dailySheet = dailyRows.map((row) => ({
       Date: formatDate(row.date),
@@ -266,7 +286,7 @@ export default function WorkerDetailsPage() {
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(dailySheet), 'Daily');
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), 'Details');
     XLSX.writeFile(workbook, `${safeName}_Wages_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  }, [dailyRows, totals.active, totals.completed, totals.earnings, worker, workerEvents]);
+  }, [dailyRows, totals.active, totals.completed, totals.earnings, worker, workerEvents, wagesRates, getItemEarning]);
 
   return (
     <main className="page-shell">
@@ -388,6 +408,7 @@ export default function WorkerDetailsPage() {
                           <tr>
                             <th>Order</th>
                             <th>Item</th>
+                            <th>Earnings</th>
                             <th>Time</th>
                           </tr>
                         </thead>
@@ -396,9 +417,10 @@ export default function WorkerDetailsPage() {
                             <tr key={`${row.item.id}-${row.entry.stage}-${row.stamp}`}>
                               <td><Link className="link-btn" href={`/dashboard/orders/${encodeURIComponent(row.order.id)}`}>{row.order.orderNumber}</Link></td>
                               <td>{row.item.productName} • {row.item.sku} • {row.item.size}</td>
+                              <td>{formatMoney(getItemEarning(worker.role || 'worker', row.item, wagesRates))}</td>
                               <td>{formatDateTime(row.entry.completedAt || row.entry.startedAt)}</td>
                             </tr>
-                          )) : <tr><td colSpan={3}><p className="empty-text">No completed item activity in this range.</p></td></tr>}
+                          )) : <tr><td colSpan={4}><p className="empty-text">No completed item activity in this range.</p></td></tr>}
                         </tbody>
                       </table>
                     </div>

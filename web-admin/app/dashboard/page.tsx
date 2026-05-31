@@ -647,8 +647,13 @@ const getShipmentSummary = (order: OrderRow) => {
   };
   const readyItems = items.filter((item) => normalizeShipmentStage(item) === 'readyForShipping');
   const shippedItems = items.filter((item) => ['shipped', 'delivered'].includes(String(item.currentStage || item.workflowStatus || '').trim()));
+  const activeItems = items.filter(
+    (item) => !['shipped', 'delivered', 'cancelled'].includes(String(item.currentStage || item.workflowStatus || '').trim())
+  );
   const totalCount = items.length;
   const readyCount = readyItems.length;
+  const totalActiveCount = activeItems.length;
+  const readyActiveCount = activeItems.filter((item) => normalizeShipmentStage(item) === 'readyForShipping').length;
   const latestReadyAt = items.reduce((latest, item) => {
     const stageTimeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
     const itemReadyAt = [...stageTimeline]
@@ -668,9 +673,9 @@ const getShipmentSummary = (order: OrderRow) => {
     ? 'pending'
     : terminalOrder
     ? 'shipped'
-    : readyCount > 0 && readyCount < totalCount
+    : readyActiveCount > 0 && readyActiveCount < totalActiveCount
       ? 'partiallyReady'
-      : readyCount > 0 && totalCount > 0
+      : readyActiveCount > 0 && totalActiveCount > 0
         ? 'readyForShipping'
         : shippedItems.length === totalCount && totalCount > 0
           ? 'shipped'
@@ -2138,10 +2143,19 @@ function DashboardPageContent() {
     const allItems = payload.allOrders.flatMap((order) => order.items);
     const usersById = new Map(teamUsers.map((user) => [Number(user.id), user]));
     const workersById = new Map((payload.workers || []).map((worker) => [Number(worker.id), worker]));
-    const workerIds = new Set<number>([
-      ...Array.from(usersById.keys()),
-      ...Array.from(workersById.keys()),
-    ].filter((id) => Number.isFinite(id)));
+    const workerIds = new Set<number>((
+      [
+        ...Array.from(usersById.keys()),
+        ...Array.from(workersById.keys()),
+      ].filter((id) => {
+        const numId = Number(id);
+        if (!Number.isFinite(numId)) return false;
+        const user = usersById.get(numId);
+        const worker = workersById.get(numId);
+        const role = String(user?.role || worker?.role || '').trim().toLowerCase();
+        return role !== 'admin' && role !== 'manager';
+      }) as number[]
+    ));
 
     return Array.from(workerIds)
       .map((workerId) => {
