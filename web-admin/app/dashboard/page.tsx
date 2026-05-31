@@ -797,6 +797,7 @@ function DashboardPageContent() {
   const [search, setSearch] = useState('');
   const activeOrdersRequestKeyRef = useRef('');
   const ordersSearchCacheRef = useRef(new Map<string, OrdersListPayload>());
+  const prevTabRef = useRef<ViewTab | undefined>(undefined);
 
   const commitSearch = useCallback(() => {
     const nextSearch = searchDraft.trim();
@@ -814,12 +815,16 @@ function DashboardPageContent() {
     commitSearch();
   }, [commitSearch]);
 
-  // Reset Orders search instantly if searchDraft contains no alphanumeric characters (empty/only spaces/punctuation)
+  // Reset/Clear search if searchDraft is modified (deleting characters or typing new ones clears search results instantly)
   useEffect(() => {
     if (!/[a-zA-Z0-9]/.test(searchDraft)) {
       setSearch('');
+      return;
     }
-  }, [searchDraft]);
+    if (search && searchDraft !== search) {
+      setSearch('');
+    }
+  }, [searchDraft, search]);
 
   // Debounce inventory search so the useMemo filter runs once after typing stops, not on every keystroke
   useEffect(() => {
@@ -1016,12 +1021,46 @@ function DashboardPageContent() {
     setViewTab(tab);
     const params = new URLSearchParams();
     if (tab !== 'home') params.set('tab', tab);
-    const activeQuery = search || searchDraft.trim();
-    if (activeQuery) params.set('q', activeQuery);
     const query = params.toString();
     const path = query ? `/dashboard?${query}` : '/dashboard';
     router.push(path);
-  }, [router, search, searchDraft]);
+  }, [router]);
+
+  // Clear all searches and URL q parameter when switching tabs
+  useEffect(() => {
+    if (prevTabRef.current === undefined) {
+      prevTabRef.current = viewTab;
+      return;
+    }
+
+    if (viewTab !== prevTabRef.current) {
+      setSearchDraft('');
+      setSearch('');
+      setManufacturingSearchDraft('');
+      setManufacturingSearch('');
+      setInventorySearchDraft('');
+      setInventorySearch('');
+      setManageSearchDraft('');
+      setManageSearch('');
+      setWagesSearch('');
+      setTeamSearch('');
+      setReviewSearch('');
+
+      prevTabRef.current = viewTab;
+
+      // Update URL to remove "q" parameter
+      const params = new URLSearchParams(window.location.search);
+      params.delete('q');
+      if (viewTab === 'home') {
+        params.delete('tab');
+      } else {
+        params.set('tab', viewTab);
+      }
+      const query = params.toString();
+      const path = query ? `/dashboard?${query}` : '/dashboard';
+      router.push(path);
+    }
+  }, [viewTab, router]);
 
   useEffect(() => {
     const cachedDashboard = readDashboardCache();
