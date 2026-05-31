@@ -385,7 +385,24 @@ export function getWorkerItemEarningRate(role: string, item: any, rates?: Record
   const currentRates = rates || globalWagesRates;
   const productType = String(item.productType || '').trim() || '__misc__';
   const categoryKey = `${roleKey}__${productType}`;
-  return currentRates[categoryKey] ?? currentRates[`${roleKey}____misc__`] ?? 0;
+  
+  if (currentRates[categoryKey] !== undefined) {
+    return currentRates[categoryKey];
+  }
+
+  const normPT = productType.toLowerCase().replace(/_/g, '');
+  const matchedKey = Object.keys(currentRates).find((key) => {
+    const sep = key.indexOf('__');
+    if (sep < 0) return false;
+    const rKey = key.slice(0, sep);
+    const pKey = key.slice(sep + 2);
+    return rKey === roleKey && pKey.toLowerCase().replace(/_/g, '') === normPT;
+  });
+  if (matchedKey) {
+    return currentRates[matchedKey];
+  }
+
+  return currentRates[`${roleKey}____misc__`] ?? 0;
 }
 
 

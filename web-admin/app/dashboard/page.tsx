@@ -2443,6 +2443,7 @@ function DashboardPageContent() {
       const status = ['readyForShipping', 'shipped'].includes(summary.shipmentStatus) ? 'Complete' : 'Partial';
       return {
         'Order Number': order.orderNumber,
+        'Shopify order': `${order.orderNumber} OR`,
         Status: status,
         'Items Ready': summary.readyCount,
         'Total Items': summary.totalCount,
@@ -2450,6 +2451,7 @@ function DashboardPageContent() {
       };
     }).filter(Boolean) as Array<{
       'Order Number': string;
+      'Shopify order': string;
       Status: string;
       'Items Ready': number;
       'Total Items': number;

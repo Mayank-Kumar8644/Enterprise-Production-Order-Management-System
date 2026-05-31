@@ -182,6 +182,8 @@ type WorkerWageDailyRow = {
   earnings: number | string | null;
 };
 
+const getIstNow = () => new Date(Date.now() + 19800000);
+
 const dateKey = (date: Date) => {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
@@ -190,7 +192,7 @@ const dateKey = (date: Date) => {
 };
 
 const rollingTwoMonthKeys = () => {
-  const today = new Date();
+  const today = getIstNow();
   const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
   const keys: string[] = [];
   for (const cursor = new Date(start); cursor <= today; cursor.setDate(cursor.getDate() + 1)) {
@@ -426,7 +428,7 @@ const getRawLineItems = (order: any) => {
   return [];
 };
 
-const inferProductType = (sku: string, pType: string, pName: string): string => {
+const inferProductType = (sku: string | null | undefined, pType: string | null | undefined, pName: string | null | undefined): string => {
   const upperSku = String(sku || '').trim().toUpperCase();
   const upperType = String(pType || '').trim().toUpperCase();
   const lowerName = String(pName || '').trim().toLowerCase();
@@ -2156,7 +2158,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     });
     wageRowsByWorker.set(workerId, workerRows);
   });
-  const todayKey = wageKeys[wageKeys.length - 1] || dateKey(new Date());
+  const todayKey = wageKeys[wageKeys.length - 1] || dateKey(getIstNow());
   const weekKeys = new Set(wageKeys.slice(-7));
   const currentMonthPrefix = todayKey.slice(0, 7);
   const workers = baseWorkers.map((worker: any) => {
@@ -2306,7 +2308,19 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         const productType = normalizeText(item.product_type || currentRaw.productType || '') || '__misc__';
         const rateKey = `${wageRole}__${productType}`;
         const fallbackRateKey = `${wageRole}____misc__`;
-        const compensationEarnings = wageRatesCache[rateKey] ?? wageRatesCache[fallbackRateKey] ?? 0;
+        
+        let compensationEarnings = wageRatesCache[rateKey];
+        if (compensationEarnings === undefined) {
+          const normPT = productType.toLowerCase().replace(/_/g, '');
+          const matchedKey = Object.keys(wageRatesCache).find((key) => {
+            const sep = key.indexOf('__');
+            if (sep < 0) return false;
+            const rKey = key.slice(0, sep);
+            const pKey = key.slice(sep + 2);
+            return rKey === wageRole && pKey.toLowerCase().replace(/_/g, '') === normPT;
+          });
+          compensationEarnings = matchedKey ? wageRatesCache[matchedKey] : (wageRatesCache[fallbackRateKey] ?? 0);
+        }
 
         // Insert cancellation notice (idempotent via conflict on id)
         const noticeId = `cancel-notice-${item.id}-${now}`;

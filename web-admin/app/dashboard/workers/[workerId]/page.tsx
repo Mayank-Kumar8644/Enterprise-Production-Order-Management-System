@@ -254,7 +254,20 @@ export default function WorkerDetailsPage() {
     const roleRates = rates[roleKey];
     if (!roleRates) return 0;
     const productType = String(item.productType || '').trim() || '__misc__';
-    return roleRates[productType] ?? roleRates['__misc__'] ?? 0;
+
+    if (roleRates[productType] !== undefined) {
+      return roleRates[productType];
+    }
+
+    const normPT = productType.toLowerCase().replace(/_/g, '');
+    const matchedKey = Object.keys(roleRates).find(
+      (key) => key.toLowerCase().replace(/_/g, '') === normPT
+    );
+    if (matchedKey) {
+      return roleRates[matchedKey];
+    }
+
+    return roleRates['__misc__'] ?? 0;
   }, []);
 
   const worker = useMemo(() => {
