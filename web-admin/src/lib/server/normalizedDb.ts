@@ -1958,6 +1958,114 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     itemPatch = {
       workflow_status: 'cancelled',
     };
+    // ── Cancellation compensation: notify workers who were mid-work ──────────────
+    // These stages mean a worker has actively picked up the item and started working.
+    const ACTIVE_WORK_STAGES = new Set([
+      'inCutting', 'inStitching', 'inHandwork', 'inRework', 'inQualityCheck',
+    ]);
+    // Fetch wages rates once for compensation calculation
+    let wageRatesCache: Record<string, number> = {};
+    try {
+      const { data: ratesRows } = await supabase
+        .from('indubindu_wages_rates')
+        .select('item_category, rate');
+      (ratesRows || []).forEach((row: any) => {
+        wageRatesCache[normalizeText(row.item_category)] = Math.max(0, Number(row.rate || 0));
+      });
+    } catch {
+      // best-effort — if rates unavailable, compensation will be 0
+    }
+
+    // Fetch all active-stage items with assigned workers for this order
+    try {
+      const { data: activeItems } = await supabase
+        .from('indubindu_order_items')
+        .select('id, raw, workflow_status, order_id, order_number, product_name, product_type')
+        .eq('order_id', id);
+
+      for (const item of activeItems || []) {
+        const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+        const itemStatus = normalizeText(item.workflow_status || currentRaw.currentStage || currentRaw.workflowStatus);
+        if (!ACTIVE_WORK_STAGES.has(itemStatus)) continue;
+
+        const assignedWorkerId = currentRaw.assignedWorkerId ? Number(currentRaw.assignedWorkerId) : null;
+        if (!assignedWorkerId) continue;
+
+        // Determine wage role from current stage
+        const wageRole = itemStatus.includes('Cutting') || itemStatus.includes('cutting') ? 'cutting'
+          : itemStatus.includes('Quality') || itemStatus.includes('Qc') || itemStatus.includes('qc') ? 'qc'
+          : 'stitching'; // inStitching, inHandwork, inRework all map to stitching role for comp
+
+        // Look up rate
+        const productType = normalizeText(item.product_type || currentRaw.productType || '') || '__misc__';
+        const rateKey = `${wageRole}__${productType}`;
+        const fallbackRateKey = `${wageRole}____misc__`;
+        const compensationEarnings = wageRatesCache[rateKey] ?? wageRatesCache[fallbackRateKey] ?? 0;
+
+        // Insert cancellation notice (idempotent via conflict on id)
+        const noticeId = `cancel-notice-${item.id}-${now}`;
+        try {
+          await supabase.from('indubindu_worker_cancellation_notices').upsert({
+            id: noticeId,
+            worker_id: assignedWorkerId,
+            item_id: normalizeText(item.id),
+            order_id: normalizeText(item.order_id || id),
+            order_number: normalizeText(item.order_number) || null,
+            product_name: normalizeText(item.product_name) || null,
+            compensation_earnings: compensationEarnings,
+            stage_at_cancel: itemStatus,
+            cancelled_at: now,
+            dismissed_at: null,
+            created_at: now,
+          }, { onConflict: 'id' });
+        } catch (noticeErr) {
+          console.warn('[cancel-notice] Failed to write cancellation notice:', (noticeErr as Error).message);
+        }
+
+        // Mark item raw with cancelledDuringWork so the wage trigger fires and creates a wage event
+        // We add a completedAt to the current active stage entry so the trigger counts it as earned
+        const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+        const activeEntry = [...timeline].reverse().find((e: any) => e.stage === itemStatus && !e.completedAt);
+        if (activeEntry) {
+          activeEntry.completedAt = now;
+          activeEntry.cancelledDuringWork = true;
+        } else {
+          timeline.push({
+            stage: itemStatus,
+            startedAt: now,
+            completedAt: now,
+            workerId: assignedWorkerId,
+            workerName: currentRaw.assignedWorkerName || undefined,
+            cancelledDuringWork: true,
+          });
+        }
+        timeline.push({ stage: 'cancelled', completedAt: now });
+
+        // Update item raw: include cancelledDuringWork flag and timeline with completed entry
+        // The DB trigger on raw update will fire and create the wage event for this item
+        try {
+          const updatedRaw = mergeRaw(currentRaw, {
+            stageTimeline: timeline,
+            currentStage: 'cancelled',
+            workflowStatus: 'cancelled',
+            assignedWorkerId: null,
+            assignedWorkerName: null,
+            cancelledDuringWork: true,
+            cancelCompensationEarnings: compensationEarnings,
+          });
+          await supabase
+            .from('indubindu_order_items')
+            .update({ workflow_status: 'cancelled', updated_at: now, raw: updatedRaw })
+            .eq('id', item.id);
+        } catch (updateErr) {
+          console.warn('[cancel-notice] Failed to update item raw for wage trigger:', (updateErr as Error).message);
+        }
+      }
+    } catch (compensationErr) {
+      // Don't block the cancel operation if compensation processing fails
+      console.warn('[cancel-notice] Compensation processing failed:', (compensationErr as Error).message);
+    }
+    // ────────────────────────────────────────────────────────────────────────────
   } else if (action === 'ship') {
     orderPatch.status = 'shipped';
     itemPatch = {
@@ -2042,22 +2150,29 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
           const itemStatus = normalizeText(item.workflow_status || currentRaw.workflowStatus || currentRaw.currentStage);
           if (itemStatus !== 'cancelled' && itemStatus !== 'delivered') {
             if (action === 'cancel') {
-              timeline.push({ stage: 'cancelled', completedAt: now });
-              const updatedRaw = mergeRaw(currentRaw, {
-                stageTimeline: timeline,
-                currentStage: 'cancelled',
-                workflowStatus: 'cancelled',
-                assignedWorkerId: null,
-                assignedWorkerName: null,
-              });
-              await supabase
-                .from('indubindu_order_items')
-                .update({
-                  workflow_status: 'cancelled',
-                  updated_at: now,
-                  raw: updatedRaw
-                })
-                .eq('id', item.id);
+              // Items that were in active-work stages were already handled above by the
+              // compensation code (they already have workflow_status='cancelled' and the
+              // proper timeline + wage event trigger). Skip them here to avoid overwriting
+              // the cancelledDuringWork markers.
+              const alreadyCancelledByCompensation = normalizeText(item.workflow_status) === 'cancelled';
+              if (!alreadyCancelledByCompensation) {
+                timeline.push({ stage: 'cancelled', completedAt: now });
+                const updatedRaw = mergeRaw(currentRaw, {
+                  stageTimeline: timeline,
+                  currentStage: 'cancelled',
+                  workflowStatus: 'cancelled',
+                  assignedWorkerId: null,
+                  assignedWorkerName: null,
+                });
+                await supabase
+                  .from('indubindu_order_items')
+                  .update({
+                    workflow_status: 'cancelled',
+                    updated_at: now,
+                    raw: updatedRaw
+                  })
+                  .eq('id', item.id);
+              }
             } else if (action === 'ship' && itemStatus !== 'shipped') {
               timeline.push({ stage: 'shipped', completedAt: now });
               const updatedRaw = mergeRaw(currentRaw, {
