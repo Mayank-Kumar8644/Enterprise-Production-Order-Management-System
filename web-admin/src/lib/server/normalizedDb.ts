@@ -125,6 +125,15 @@ const refreshRecentOrderSearchIndex = async (orderIds?: string[]) => {
   try {
     const uniqueOrderIds = Array.from(new Set((orderIds || []).map((id) => normalizeText(id)).filter(Boolean)));
     if (uniqueOrderIds.length) {
+      // 1. Fast pruning of any orders that have fallen outside the 2-calendar-month IST cutoff window
+      const cutoff = recentOrderSearchCutoffIso();
+      const { error: delError } = await supabase
+        .from('indubindu_order_search_recent')
+        .delete()
+        .lt('created_at', cutoff);
+      if (delError) console.warn('[order-search] Fast pruning stale entries failed:', delError.message);
+
+      // 2. Upsert the updated order rows
       const { error } = await supabase.rpc('indubindu_upsert_order_search_recent', {
         p_order_ids: uniqueOrderIds,
         p_window_months: RECENT_ORDER_SEARCH_WINDOW_MONTHS,
