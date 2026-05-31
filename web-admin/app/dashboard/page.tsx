@@ -759,6 +759,7 @@ function DashboardPageContent() {
   const [reviewPage, setReviewPage] = useState(1);
   const [orderPage, setOrderPage] = useState(1);
   const [readyInventoryPage, setReadyInventoryPage] = useState(1);
+  const [inventorySearchDraft, setInventorySearchDraft] = useState('');
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryQtyDraft, setInventoryQtyDraft] = useState<Record<string, string>>({});
   const [inventorySizeDraft, setInventorySizeDraft] = useState<Record<string, string>>({});
@@ -773,7 +774,21 @@ function DashboardPageContent() {
     }, 400);
     return () => clearTimeout(timer);
   }, [searchDraft]);
+
+  // Debounce inventory search so the useMemo filter runs once after typing stops, not on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => setInventorySearch(inventorySearchDraft), 300);
+    return () => clearTimeout(timer);
+  }, [inventorySearchDraft]);
+
+  const [manufacturingSearchDraft, setManufacturingSearchDraft] = useState('');
   const [manufacturingSearch, setManufacturingSearch] = useState('');
+
+  // Debounce manufacturing search — prevents re-filtering on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => setManufacturingSearch(manufacturingSearchDraft), 300);
+    return () => clearTimeout(timer);
+  }, [manufacturingSearchDraft]);
   const [filterPayment, setFilterPayment] = useState<'all' | 'cod' | 'prepaid'>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterSku, setFilterSku] = useState('');
@@ -839,7 +854,14 @@ function DashboardPageContent() {
   const [recentGeneratedCodeIds, setRecentGeneratedCodeIds] = useState<string[]>([]);
   const [codePage, setCodePage] = useState(1);
   const [selectedCodes, setSelectedCodes] = useState<Record<string, boolean>>({});
+  const [manageSearchDraft, setManageSearchDraft] = useState('');
   const [manageSearch, setManageSearch] = useState('');
+
+  // Debounce manage/shipment search — prevents re-filtering on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => setManageSearch(manageSearchDraft), 300);
+    return () => clearTimeout(timer);
+  }, [manageSearchDraft]);
   const [manageStatusFilter, setManageStatusFilter] = useState<ShipmentTab>('all');
   const [manageDatePreset, setManageDatePreset] = useState<ShipmentDatePreset>('all');
   const [manageFrom, setManageFrom] = useState('');
@@ -2038,6 +2060,25 @@ function DashboardPageContent() {
     };
   }, [payload]);
 
+  // Pre-compute per-order searchable string once when payload changes.
+  // The filter loop then just reads from this Map instead of rebuilding strings per search character.
+  const manageOrderSearchIndex = useMemo(() => {
+    if (!payload) return new Map<string, string>();
+    return new Map(
+      payload.allOrders.map((order) => [
+        order.id,
+        [
+          order.orderNumber,
+          order.customer,
+          order.phone,
+          order.customerEmail,
+          order.status,
+          ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
+        ].join(' ').toLowerCase(),
+      ]),
+    );
+  }, [payload]);
+
   const manageOrders = useMemo(() => {
     if (!payload) return [] as OrderRow[];
     const token = manageSearch.trim().toLowerCase();
@@ -2082,17 +2123,10 @@ function DashboardPageContent() {
       })
       .filter(({ order, summary }) => {
         if (!token) return true;
-        const row = [
-          order.orderNumber,
-          order.customer,
-          order.phone,
-          order.customerEmail,
-          order.status,
-          summary.shipmentStatus,
-          summary.readyItemSummary,
-          ...order.items.map((item) => `${item.productName} ${item.sku} ${item.barcode}`),
-        ].join(' ').toLowerCase();
-        return row.includes(token);
+        // Use pre-computed index to avoid O(n×items) string join per keystroke
+        const base = manageOrderSearchIndex.get(order.id) || '';
+        const extra = `${summary.shipmentStatus} ${summary.readyItemSummary}`.toLowerCase();
+        return (base + ' ' + extra).includes(token);
       })
       .sort((left, right) => {
         const a = left.order;
@@ -2106,7 +2140,7 @@ function DashboardPageContent() {
         return String(a.orderNumber || '').localeCompare(String(b.orderNumber || ''));
       })
       .map(({ order }) => order);
-  }, [payload, manageSearch, manageStatusFilter, manageDatePreset, manageFrom, manageTo]);
+  }, [payload, manageSearch, manageStatusFilter, manageDatePreset, manageFrom, manageTo, manageOrderSearchIndex]);
 
   const wagesDateRange = useMemo(() => {
     const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -2342,8 +2376,17 @@ function DashboardPageContent() {
       return {
         'Order Number': order.orderNumber,
         Status: status,
+        'Items Ready': summary.readyCount,
+        'Total Items': summary.totalCount,
+        'Ready Label': summary.itemsReadyLabel,
       };
-    }).filter(Boolean) as Array<{ 'Order Number': string; Status: string }>;
+    }).filter(Boolean) as Array<{
+      'Order Number': string;
+      Status: string;
+      'Items Ready': number;
+      'Total Items': number;
+      'Ready Label': string;
+    }>;
 
     if (!rows.length) {
       showNotice('error', 'No valid order numbers found to export.');
@@ -3586,23 +3629,31 @@ function DashboardPageContent() {
     });
   }, [manufacturingItems, manufacturingTab]);
 
+  // Pre-compute per-item searchable string once when manufacturingRows changes.
+  const mfgSearchIndex = useMemo(() => {
+    return new Map(
+      manufacturingRows.map((entry) => [
+        entry.id,
+        [
+          entry.order.orderNumber,
+          entry.order.customer,
+          entry.productName,
+          entry.sku,
+          entry.size,
+          entry.barcode,
+          entry.assignedWorkerName,
+          getCutterNameForItem(entry),
+        ].join(' ').toLowerCase(),
+      ]),
+    );
+  }, [manufacturingRows]);
+
   const visibleManufacturingRows = useMemo(() => {
     const token = manufacturingSearch.trim().toLowerCase();
     if (!token) return manufacturingRows;
-    return manufacturingRows.filter((entry) => {
-      const row = [
-        entry.order.orderNumber,
-        entry.order.customer,
-        entry.productName,
-        entry.sku,
-        entry.size,
-        entry.barcode,
-        entry.assignedWorkerName,
-        getCutterNameForItem(entry),
-      ].join(' ').toLowerCase();
-      return row.includes(token);
-    });
-  }, [manufacturingRows, manufacturingSearch]);
+    // O(n) lookup against pre-computed strings — no string join per search character
+    return manufacturingRows.filter((entry) => (mfgSearchIndex.get(entry.id) || '').includes(token));
+  }, [manufacturingRows, manufacturingSearch, mfgSearchIndex]);
 
   useEffect(() => {
     setSelectedPendingItems((prev) => {
@@ -4031,13 +4082,13 @@ function DashboardPageContent() {
     }
   }, [applyInventoryPatch, inventoryQtyDraft, inventorySizeDraft, payload, showNotice, stateId]);
 
-  const filteredInventoryRows = useMemo(() => {
-    if (!payload) return [] as InventoryRow[];
-    const token = inventorySearch.trim().toLowerCase();
-    return [...payload.readyInventory]
-      .filter((row) => {
-        if (!token) return true;
-        const haystack = [
+  // Pre-compute per-row searchable string once when inventory data changes.
+  const inventorySearchIndex = useMemo(() => {
+    if (!payload) return new Map<string, string>();
+    return new Map(
+      payload.readyInventory.map((row) => [
+        row.id,
+        [
           row.sku,
           row.size,
           row.productTitle,
@@ -4047,8 +4098,19 @@ function DashboardPageContent() {
           row.variantTitle,
           row.variantBarcode,
           ...(row.productTags || []),
-        ].join(' ').toLowerCase();
-        return haystack.includes(token);
+        ].join(' ').toLowerCase(),
+      ]),
+    );
+  }, [payload]);
+
+  const filteredInventoryRows = useMemo(() => {
+    if (!payload) return [] as InventoryRow[];
+    const token = inventorySearch.trim().toLowerCase();
+    return [...payload.readyInventory]
+      .filter((row) => {
+        if (!token) return true;
+        // Use pre-computed index — no string join per keystroke
+        return (inventorySearchIndex.get(row.id) || '').includes(token);
       })
       .sort((a, b) => {
         const aName = String(a.productTitle || a.sku || '');
@@ -4057,7 +4119,7 @@ function DashboardPageContent() {
         if (byName !== 0) return byName;
         return `${a.sku}-${a.size}`.localeCompare(`${b.sku}-${b.size}`);
       });
-  }, [payload, inventorySearch]);
+  }, [payload, inventorySearch, inventorySearchIndex]);
 
   const inventoryPageCount = useMemo(() => {
     return Math.max(1, Math.ceil(filteredInventoryRows.length / READY_INVENTORY_PAGE_SIZE));
@@ -4396,8 +4458,8 @@ function DashboardPageContent() {
                   <input
                     className="search-input"
                     placeholder="Search order, customer, SKU, barcode, cutter"
-                    value={manufacturingSearch}
-                    onChange={(event) => setManufacturingSearch(event.target.value)}
+                    value={manufacturingSearchDraft}
+                    onChange={(event) => setManufacturingSearchDraft(event.target.value)}
                   />
                 </div>
 
@@ -4546,8 +4608,8 @@ function DashboardPageContent() {
                   <input
                     className="search-input"
                     placeholder="Search product, SKU, size, vendor, tag"
-                    value={inventorySearch}
-                    onChange={(event) => setInventorySearch(event.target.value)}
+                    value={inventorySearchDraft}
+                    onChange={(event) => setInventorySearchDraft(event.target.value)}
                   />
                   <button
                     className="solid-btn"
@@ -4684,9 +4746,9 @@ function DashboardPageContent() {
                   <input
                     className="search-input"
                     placeholder="Search order/customer/SKU/barcode"
-                    value={manageSearch}
+                    value={manageSearchDraft}
                     onChange={(event) => {
-                      setManageSearch(event.target.value);
+                      setManageSearchDraft(event.target.value);
                       setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
                       setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
                     }}
@@ -5739,9 +5801,9 @@ function DashboardPageContent() {
             <input
               className="search-input"
               placeholder="Search order/customer/SKU/barcode"
-              value={manageSearch}
+              value={manageSearchDraft}
               onChange={(event) => {
-                setManageSearch(event.target.value);
+                setManageSearchDraft(event.target.value);
                 setManagePages((prev) => ({ ...prev, [manageStatusFilter]: 1 }));
                 setManagePageDrafts((prev) => ({ ...prev, [manageStatusFilter]: '1' }));
               }}

@@ -64,11 +64,13 @@ export async function publishDashboardRefreshSignal(reason = 'data-change') {
   }
 }
 
-export async function broadcastRefreshSignal() {
+export async function broadcastRefreshSignal(options?: { publish?: boolean }) {
   getSupabase();
   if (!supabase) return;
   try {
-    await publishDashboardRefreshSignal();
+    if (options?.publish !== false) {
+      await publishDashboardRefreshSignal();
+    }
     const channel = supabase.channel('dashboard-refresh');
     await new Promise<void>((resolve, reject) => {
       channel.subscribe(async (status) => {
@@ -93,10 +95,15 @@ export async function broadcastRefreshSignal() {
   }
 }
 
-const queueDashboardRefresh = () => {
-  void broadcastRefreshSignal().catch((err) => {
+const queueDashboardRefresh = (publish = true) => {
+  void broadcastRefreshSignal({ publish }).catch((err) => {
     console.warn('[broadcast] Background refresh signal failed:', (err as Error).message);
   });
+};
+
+const notifyDashboardRefresh = async (reason = 'data-change') => {
+  await publishDashboardRefreshSignal(reason);
+  queueDashboardRefresh(false);
 };
 
 const chunk = <T,>(rows: T[], size = 500) => {
@@ -993,7 +1000,7 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
   const mergedItems = await mergeItemRowsForShopifySync(items);
   await safeUpsert('indubindu_orders', mergedOrders, 'id');
   await safeUpsert('indubindu_order_items', mergedItems, 'id');
-  await broadcastRefreshSignal();
+  await notifyDashboardRefresh('shopify-sync');
   return true;
 }
 
@@ -1633,11 +1640,9 @@ const mergeLegacyDualSetRows = (rows: any[]) => {
   if (mergedNote) {
     mergedRaw.itemNotes = mergedNote;
     mergedRaw.adminNote = mergedNote;
-    mergedRaw.sharedInstructions = mergedNote;
   } else {
     delete mergedRaw.itemNotes;
     delete mergedRaw.adminNote;
-    delete mergedRaw.sharedInstructions;
   }
 
   return {
@@ -2368,7 +2373,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
   const updatedDetails = await getOrderDetailsFromDb(resolvedOrderId);
   if (updatedDetails) {
-    await broadcastRefreshSignal();
+    await notifyDashboardRefresh('order-update');
     return updatedDetails;
   }
 
@@ -2387,7 +2392,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     .order('created_at', { ascending: true });
   if (itemsError) throw new Error(itemsError.message);
 
-  await broadcastRefreshSignal();
+  await notifyDashboardRefresh('order-update');
   return {
     order,
     items: items || [],
@@ -2427,7 +2432,7 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     inventoryStatus: normalizeText(item.inventory_status) as any || raw.inventoryStatus || undefined,
     inventorySource: (normalizeText(raw.inventorySource) || undefined) as any,
     itemNotes: normalizeText(item.item_notes) || undefined,
-    adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || normalizeText(raw.sharedInstructions) || undefined,
+    adminNote: normalizeText(item.item_notes) || normalizeText(raw.adminNote) || undefined,
     unitPrice: resolvedUnitPrice,
     linePrice: resolvedLinePrice,
     createdAt: normalizeText(item.created_at),
@@ -2467,28 +2472,32 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   }
 
   if (!existing) {
-    const barcodeLookup = await supabase
-      .from('indubindu_order_items')
-      .select('*')
-      .eq('barcode', id)
-      .maybeSingle();
-    if (barcodeLookup.error) {
-      if (okTableMissing(barcodeLookup.error)) return null;
-      throw new Error(barcodeLookup.error.message);
+    const variantTokens = Array.from(new Set([id, ...identity.variants].filter(Boolean)));
+    const [idLookup, barcodeLookup] = await Promise.all([
+      supabase
+        .from('indubindu_order_items')
+        .select('*')
+        .in('id', variantTokens)
+        .limit(3),
+      supabase
+        .from('indubindu_order_items')
+        .select('*')
+        .in('barcode', variantTokens)
+        .limit(3),
+    ]);
+    const lookupError = idLookup.error || barcodeLookup.error;
+    if (lookupError) {
+      if (okTableMissing(lookupError)) return null;
+      throw new Error(lookupError.message);
     }
-    existing = barcodeLookup.data;
-  }
-  if (!existing && identity.hadPieceSuffix) {
-    const normalizedLookup = await supabase
-      .from('indubindu_order_items')
-      .select('*')
-      .or(`id.eq.${identity.canonical},barcode.eq.${identity.canonical}`)
-      .maybeSingle();
-    if (normalizedLookup.error) {
-      if (okTableMissing(normalizedLookup.error)) return null;
-      throw new Error(normalizedLookup.error.message);
+    const rows = [...(idLookup.data || []), ...(barcodeLookup.data || [])];
+    const uniqueRows = Array.from(new Map(rows.map((row: any) => [normalizeText(row.id), row])).values());
+    if (uniqueRows.length > 1) {
+      const exact = uniqueRows.find((row: any) => normalizeText(row.id) === id || normalizeText(row.barcode) === id);
+      existing = exact || uniqueRows[0];
+    } else {
+      existing = uniqueRows[0] || null;
     }
-    existing = normalizedLookup.data;
   }
   if (!existing) {
     const source = payload.batch && typeof payload.batch === 'object' && !Array.isArray(payload.batch)
@@ -2598,7 +2607,6 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     patch.item_notes = nextItemNote;
     rawPatch.itemNotes = nextItemNote || undefined;
     rawPatch.adminNote = nextItemNote || undefined;
-    rawPatch.sharedInstructions = nextItemNote || undefined;
   }
 
   const nextStage = normalizeText(source.nextStage);
@@ -2848,7 +2856,6 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
             raw: mergeRaw(siblingRaw, {
               itemNotes: nextItemNote || undefined,
               adminNote: nextItemNote || undefined,
-              sharedInstructions: nextItemNote || undefined,
             }),
           })
           .eq('id', sibling.id);
@@ -2978,7 +2985,7 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
     .select('*')
     .maybeSingle();
   if (updateError) throw new Error(updateError.message);
-  await broadcastRefreshSignal();
+  await notifyDashboardRefresh('inventory-update');
   return {
     id: String(updated.id),
     sku: normalizeText(updated.product_code),
@@ -3062,7 +3069,7 @@ export async function createTeamUserInDb(payload: Record<string, any>) {
   const state = emptyState(users);
   const user = createTeamUser(state, payload);
   await upsertTeamUserToDb(user);
-  await broadcastRefreshSignal();
+  await notifyDashboardRefresh('team-update');
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 
@@ -3072,7 +3079,7 @@ export async function updateTeamUserInDb(userId: number, payload: Record<string,
   const state = emptyState(users);
   const user = updateTeamUser(state, userId, payload);
   await upsertTeamUserToDb(user);
-  await broadcastRefreshSignal();
+  await notifyDashboardRefresh('team-update');
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 
@@ -3082,7 +3089,7 @@ export async function removeTeamUserInDb(userId: number) {
   const state = emptyState(users);
   removeTeamUser(state, userId);
   await deleteTeamUserFromDb(userId);
-  await broadcastRefreshSignal();
+  await notifyDashboardRefresh('team-update');
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 

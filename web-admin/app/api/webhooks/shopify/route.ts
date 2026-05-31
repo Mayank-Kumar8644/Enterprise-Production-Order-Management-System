@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import crypto from 'crypto';
 import { fetchShopifyPreviewPayload } from '@/lib/server/state';
-import { syncShopifyPreviewPayloadToNormalized, broadcastRefreshSignal } from '@/lib/server/normalizedDb';
+import { syncShopifyPreviewPayloadToNormalized } from '@/lib/server/normalizedDb';
 
 export async function POST(request: NextRequest) {
   try {
@@ -18,7 +18,9 @@ export async function POST(request: NextRequest) {
         .createHmac('sha256', secret)
         .update(rawBody, 'utf8')
         .digest('base64');
-      if (hash !== hmacHeader) {
+      const expected = Buffer.from(hash, 'utf8');
+      const actual = Buffer.from(hmacHeader, 'utf8');
+      if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
         return new Response('Invalid webhook signature.', { status: 401 });
       }
     } else {
@@ -51,8 +53,6 @@ export async function POST(request: NextRequest) {
       const success = await syncShopifyPreviewPayloadToNormalized(previewPayload);
       if (success) {
         console.log(`[Shopify Webhook] Successfully synced order: ${shopifyOrderId}`);
-        // Notify all open web-admin panels to reload instantly
-        await broadcastRefreshSignal();
         return new Response('Order synced successfully.', { status: 200 });
       } else {
         console.error(`[Shopify Webhook] Failed to write order: ${shopifyOrderId} to database.`);
