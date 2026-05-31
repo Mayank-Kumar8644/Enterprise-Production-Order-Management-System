@@ -24,10 +24,51 @@ const FREE_SIZE_TOKENS = ['NA', 'N/A', 'FREE', 'FREE SIZE', 'FREESIZE', 'ONE SIZ
 
 export const hasNormalizedDb = () => !!getSupabase();
 
+const DASHBOARD_REFRESH_SIGNAL_ID = 'global';
+
+export async function getDashboardRefreshSignal() {
+  getSupabase();
+  if (!supabase) return { version: 0, updatedAt: new Date().toISOString() };
+  const { data, error } = await supabase
+    .from('indubindu_dashboard_refresh_signals')
+    .select('version, updated_at, reason')
+    .eq('id', DASHBOARD_REFRESH_SIGNAL_ID)
+    .maybeSingle();
+  if (error) {
+    if (okTableMissing(error)) return { version: 0, updatedAt: new Date().toISOString() };
+    throw new Error(error.message);
+  }
+  return {
+    version: Number(data?.version || 0),
+    updatedAt: normalizeText(data?.updated_at) || new Date().toISOString(),
+    reason: normalizeText(data?.reason) || undefined,
+  };
+}
+
+export async function publishDashboardRefreshSignal(reason = 'data-change') {
+  getSupabase();
+  if (!supabase) return;
+  try {
+    const current = await getDashboardRefreshSignal();
+    const { error } = await supabase
+      .from('indubindu_dashboard_refresh_signals')
+      .upsert({
+        id: DASHBOARD_REFRESH_SIGNAL_ID,
+        version: Math.max(0, Number(current.version || 0)) + 1,
+        reason,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'id' });
+    if (error && !okTableMissing(error)) throw new Error(error.message);
+  } catch (err) {
+    console.warn('[refresh-signal] Failed to publish dashboard version:', (err as Error).message);
+  }
+}
+
 export async function broadcastRefreshSignal() {
   getSupabase();
   if (!supabase) return;
   try {
+    await publishDashboardRefreshSignal();
     const channel = supabase.channel('dashboard-refresh');
     await new Promise<void>((resolve, reject) => {
       channel.subscribe(async (status) => {
@@ -1174,8 +1215,6 @@ export async function listOrdersPageFromDb(options?: {
   const dateTo = normalizeText(options?.dateTo);
   const page = Math.max(1, Number(options?.page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(options?.pageSize || 50)));
-  const from = (page - 1) * pageSize;
-  const to = from + pageSize - 1;
 
   let matchingOrderIds: string[] | null = null;
   const orderNumberToken = search.replace(/^#/, '').trim();
@@ -1190,28 +1229,51 @@ export async function listOrdersPageFromDb(options?: {
     matchingOrderIds = Array.from(new Set((matchedItems || []).map((item: any) => normalizeText(item.order_id)).filter(Boolean)));
   }
 
-  let query = supabase
-    .from('indubindu_orders')
-    .select('id, shopify_order_id, order_number, customer_name, customer_phone, customer_email, payment_type, financial_status, fulfillment_status, order_value, status, total_items, created_at', { count: 'exact' })
-    .order('created_at', { ascending: false });
-
-  if (paymentType) query = query.eq('payment_type', paymentType);
-  if (status) query = query.eq('status', status);
-  if (fulfillmentStatus) query = query.eq('fulfillment_status', fulfillmentStatus);
-  if (dateFrom) query = query.gte('created_at', dateFrom);
-  if (dateTo) query = query.lte('created_at', dateTo);
-  if (search) {
-    if (isNumeric) {
-      query = query.or(`order_number.eq.${orderNumberToken},customer_phone.ilike.%${orderNumberToken}%`);
-    } else {
-      const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_email.ilike.%${search}%`;
-      query = matchingOrderIds?.length
-        ? query.or(`${orderSearch},id.in.(${matchingOrderIds.map(id => `"${id}"`).join(',')})`)
-        : query.or(orderSearch);
+  const applyFilters = (baseQuery: any) => {
+    let query = baseQuery;
+    if (paymentType) query = query.eq('payment_type', paymentType);
+    if (status) query = query.eq('status', status);
+    if (fulfillmentStatus) query = query.eq('fulfillment_status', fulfillmentStatus);
+    if (dateFrom) query = query.gte('created_at', dateFrom);
+    if (dateTo) query = query.lte('created_at', dateTo);
+    if (search) {
+      if (isNumeric) {
+        query = query.or(`order_number.eq.${orderNumberToken},customer_phone.ilike.%${orderNumberToken}%`);
+      } else {
+        const orderSearch = `order_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_email.ilike.%${search}%`;
+        query = matchingOrderIds?.length
+          ? query.or(`${orderSearch},id.in.(${matchingOrderIds.map(id => `"${id}"`).join(',')})`)
+          : query.or(orderSearch);
+      }
     }
+    return query;
+  };
+
+  const countQuery = applyFilters(
+    supabase
+      .from('indubindu_orders')
+      .select('id', { count: 'exact', head: true })
+  );
+  const { error: countError, count } = await countQuery;
+  if (countError) {
+    if (okTableMissing(countError)) return null;
+    throw new Error(countError.message);
   }
 
-  const { data, error, count } = await query.range(from, to);
+  const total = Number(count || 0);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const from = (safePage - 1) * pageSize;
+  const to = from + pageSize - 1;
+
+  const query = applyFilters(
+    supabase
+      .from('indubindu_orders')
+      .select('id, shopify_order_id, order_number, customer_name, customer_phone, customer_email, payment_type, financial_status, fulfillment_status, order_value, status, total_items, created_at')
+      .order('created_at', { ascending: false })
+  );
+
+  const { data, error } = await query.range(from, to);
   if (error) {
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
@@ -1234,10 +1296,10 @@ export async function listOrdersPageFromDb(options?: {
       createdAt: normalizeText(order.created_at) || undefined,
       items: [],
     })),
-    total: Number(count || 0),
-    page,
+    total,
+    page: safePage,
     pageSize,
-    pageCount: Math.max(1, Math.ceil(Number(count || 0) / pageSize)),
+    pageCount,
   };
 }
 

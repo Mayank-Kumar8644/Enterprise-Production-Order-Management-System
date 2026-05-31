@@ -870,6 +870,7 @@ function DashboardPageContent() {
   const dashboardLoadSeqRef = useRef(0);
   const dashboardRefreshInFlightRef = useRef(false);
   const dashboardSignalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dashboardSignalVersionRef = useRef(0);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -1145,11 +1146,30 @@ function DashboardPageContent() {
     }
   }, [syncingOrders, payload, loadDashboard, stateId, showNotice, summarizeOrderSync]);
 
+  const refreshFromDashboardSignal = useCallback((version?: number) => {
+    const numericVersion = Number(version || 0);
+    if (numericVersion > 0) {
+      if (numericVersion <= dashboardSignalVersionRef.current) return;
+      dashboardSignalVersionRef.current = numericVersion;
+    }
+    if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
+    dashboardSignalTimerRef.current = setTimeout(() => {
+      void loadDashboard(stateId, false, true);
+      setOrdersRefreshTick((value) => value + 1);
+    }, 350);
+  }, [loadDashboard, stateId]);
+
   useEffect(() => {
     void (async () => {
       await loadDashboard();
+      try {
+        const signal = await apiGet<{ version?: number }>('/api/dashboard/refresh', stateId);
+        dashboardSignalVersionRef.current = Number(signal.version || 0);
+      } catch {
+        // The realtime channel and lightweight poll will retry signal reads.
+      }
     })();
-  }, [loadDashboard]);
+  }, [loadDashboard, stateId]);
 
   useEffect(() => {
     activeOrderIdRef.current = activeOrderId;
@@ -1169,10 +1189,12 @@ function DashboardPageContent() {
 
   useEffect(() => {
     const timer = setInterval(() => {
-      void loadDashboard(stateId, false, true);
-    }, 60000); // Poll every 60s as a fallback
+      void apiGet<{ version?: number }>('/api/dashboard/refresh', stateId)
+        .then((signal) => refreshFromDashboardSignal(Number(signal.version || 0)))
+        .catch(() => undefined);
+    }, 20000);
     return () => clearInterval(timer);
-  }, [loadDashboard, stateId]);
+  }, [refreshFromDashboardSignal, stateId]);
 
   useEffect(() => {
     let lastSeenVersion = typeof window !== 'undefined'
@@ -1184,11 +1206,7 @@ function DashboardPageContent() {
       const currentVersion = window.localStorage.getItem(DASHBOARD_VERSION_KEY) || '';
       if (!currentVersion || currentVersion === lastSeenVersion) return;
       lastSeenVersion = currentVersion;
-      if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
-      dashboardSignalTimerRef.current = setTimeout(() => {
-        void loadDashboard(stateId, false, true);
-        setOrdersRefreshTick((value) => value + 1);
-      }, 250);
+      refreshFromDashboardSignal();
     };
 
     const onStorage = (event: StorageEvent) => {
@@ -1203,7 +1221,7 @@ function DashboardPageContent() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('pageshow', onFocus);
     };
-  }, [loadDashboard, stateId]);
+  }, [refreshFromDashboardSignal]);
 
   const supabaseUrl = (payload as any)?._supabase?.url;
   const supabaseAnonKey = (payload as any)?._supabase?.anonKey;
@@ -1216,22 +1234,26 @@ function DashboardPageContent() {
     
     channel
       .on('broadcast', { event: 'refresh' }, () => {
-        if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
-        dashboardSignalTimerRef.current = setTimeout(() => {
-          void loadDashboard(stateId, false, true);
-        }, 450);
+        refreshFromDashboardSignal();
       })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'indubindu_dashboard_refresh_signals', filter: 'id=eq.global' },
+        (event) => {
+          refreshFromDashboardSignal(Number((event.new as any)?.version || 0));
+        }
+      )
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
-          console.log('[dashboard] Subscribed to real-time refresh broadcast');
+          console.log('[dashboard] Subscribed to shared refresh signal');
         }
-      });
+      })
 
     return () => {
       if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
       void client.removeChannel(channel);
     };
-  }, [supabaseUrl, supabaseAnonKey, loadDashboard, stateId]);
+  }, [supabaseUrl, supabaseAnonKey, refreshFromDashboardSignal]);
 
   const dashboardLoadingShell = (
     <main className="page-shell">
@@ -3331,6 +3353,10 @@ function DashboardPageContent() {
       });
       const next = await apiGet<OrdersListPayload>(`/api/orders?${params.toString()}`, stateId);
       setOrdersList(next);
+      if (Number(next.page || orderPage) !== orderPage) {
+        setOrderPage(Number(next.page || 1));
+        setOrderPageDraft(String(Number(next.page || 1)));
+      }
       setSelectedOrderRows((prev) => {
         const rows: Record<string, boolean> = {};
         (next.orders || []).forEach((order) => {

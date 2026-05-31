@@ -2486,6 +2486,21 @@ export async function saveState(
 
 export async function broadcastRefreshSignal(client: SupabaseClient) {
   try {
+    const { data } = await client
+      .from('indubindu_dashboard_refresh_signals')
+      .select('version')
+      .eq('id', 'global')
+      .maybeSingle();
+    const nextVersion = Math.max(0, Number((data as any)?.version || 0)) + 1;
+    await client
+      .from('indubindu_dashboard_refresh_signals')
+      .upsert({
+        id: 'global',
+        version: nextVersion,
+        reason: 'state-change',
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'id' });
+
     const channel = client.channel('dashboard-refresh');
     await new Promise<void>((resolve, reject) => {
       channel.subscribe(async (status) => {

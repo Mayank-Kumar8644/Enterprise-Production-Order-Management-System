@@ -77,9 +77,9 @@ security definer
 set search_path = public
 as $$
 begin
-  if worker_ids is null or array_length(worker_ids, 1) is null
-    or work_dates is null or array_length(work_dates, 1) is null then
-    delete from public.indubindu_worker_daily_wages;
+  if worker_ids is null or work_dates is null then
+    delete from public.indubindu_worker_daily_wages
+    where worker_id is not null;
 
     insert into public.indubindu_worker_daily_wages (worker_id, work_date, completed_items, earnings, updated_at)
     select
@@ -90,6 +90,10 @@ begin
       now()
     from public.indubindu_worker_wage_events
     group by worker_id, work_date;
+    return;
+  end if;
+
+  if array_length(worker_ids, 1) is null or array_length(work_dates, 1) is null then
     return;
   end if;
 

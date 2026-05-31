@@ -1,5 +1,5 @@
 import { ok, fail } from '@/lib/server/http';
-import { broadcastRefreshSignal } from '@/lib/server/normalizedDb';
+import { broadcastRefreshSignal, getDashboardRefreshSignal } from '@/lib/server/normalizedDb';
 
 export async function POST(request: Request) {
   try {
@@ -14,11 +14,10 @@ export async function POST(request: Request) {
 
 export async function GET(request: Request) {
   try {
-    await broadcastRefreshSignal();
-    return ok({ success: true, message: 'Refresh signal broadcasted successfully.' });
+    return ok(await getDashboardRefreshSignal());
   } catch (error) {
     const details = (error as Error).message;
-    console.error('[refresh] broadcast failed:', details);
-    return fail('Failed to broadcast refresh signal.', 500, details);
+    console.error('[refresh] signal read failed:', details);
+    return fail('Failed to read refresh signal.', 500, details);
   }
 }
