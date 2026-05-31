@@ -24,10 +24,17 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     if (!teamUser) return fail('Worker not found.', 404);
 
     // 2. Fetch rolling two-month daily series
+    const dateKey = (d: Date) => {
+      const year = d.getFullYear();
+      const month = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${year}-${month}-${day}`;
+    };
+
     const today = new Date();
     const startOfRolling = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const startOfRollingStr = startOfRolling.toISOString().slice(0, 10);
-    const endOfRollingStr = today.toISOString().slice(0, 10);
+    const startOfRollingStr = dateKey(startOfRolling);
+    const endOfRollingStr = dateKey(today);
 
     const { data: dailyWages, error: dailyWagesErr } = await supabase
       .from('indubindu_worker_daily_wages')
@@ -40,12 +47,6 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     if (dailyWagesErr) throw new Error(dailyWagesErr.message);
 
     // Construct daily series for the rolling window
-    const dateKey = (d: Date) => {
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    };
 
     const wageKeys: string[] = [];
     for (const cursor = new Date(startOfRolling); cursor <= today; cursor.setDate(cursor.getDate() + 1)) {
@@ -95,7 +96,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     // 3. Query active items assigned to this worker
     const { data: assignedItems, error: assignedItemsErr } = await supabase
       .from('indubindu_order_items')
-      .select('*')
+      .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
       .eq('raw->>assignedWorkerId', String(workerId))
       .not('workflow_status', 'in', '(shipped,delivered,cancelled)');
 
@@ -107,9 +108,11 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     // using primary key lookups, bypassing any expensive table scans or JSONB filters.
     const { data: wageEvents, error: wageEventsErr } = await supabase
       .from('indubindu_worker_wage_events')
-      .select('item_id')
+      .select('item_id, order_id, order_number, stage, earnings, completed_at, work_date')
       .eq('worker_id', workerId)
-      .gte('work_date', startOfRollingStr);
+      .gte('work_date', startOfRollingStr)
+      .order('completed_at', { ascending: false })
+      .limit(1000);
 
     if (wageEventsErr) throw new Error(wageEventsErr.message);
 
@@ -118,7 +121,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     const { data: completedItems, error: completedItemsErr } = completedItemIds.length > 0
       ? await supabase
           .from('indubindu_order_items')
-          .select('*')
+          .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
           .in('id', completedItemIds)
       : { data: [], error: null };
 
@@ -152,9 +155,10 @@ export async function GET(request: Request, { params }: { params: { workerId: st
 
     // 6. Structure client-side mapping for orders and items
     const itemsByOrder = new Map<string, any[]>();
+    const mappedItemById = new Map<string, any>();
     uniqueItems.forEach((item: any) => {
       const bucket = itemsByOrder.get(item.order_id) || [];
-      bucket.push({
+      const mappedItem = {
         id: String(item.id),
         orderId: String(item.order_id),
         orderNumber: String(item.order_number || ''),
@@ -166,8 +170,43 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         assignedWorkerName: String(item.raw?.assignedWorkerName || '') || undefined,
         stageTimeline: Array.isArray(item.raw?.stageTimeline) ? item.raw.stageTimeline : [],
         productType: item.product_type || item.raw?.productType || undefined,
-      });
+      };
+      bucket.push(mappedItem);
+      mappedItemById.set(mappedItem.id, mappedItem);
       itemsByOrder.set(item.order_id, bucket);
+    });
+
+    const orderById = new Map(orders.map((order: any) => [String(order.id), order]));
+    const workerEvents = (wageEvents || []).map((event: any) => {
+      const item = mappedItemById.get(String(event.item_id)) || {
+        id: String(event.item_id || ''),
+        orderId: String(event.order_id || ''),
+        orderNumber: String(event.order_number || ''),
+        productName: 'Item',
+        sku: 'UNKNOWN-SKU',
+        size: 'NA',
+        currentStage: String(event.stage || ''),
+        stageTimeline: [],
+      };
+      const order = orderById.get(String(event.order_id));
+      const completedAt = String(event.completed_at || '');
+      return {
+        order: {
+          id: String(event.order_id || item.orderId || ''),
+          orderNumber: String(event.order_number || item.orderNumber || order?.order_number || ''),
+          customer: String(order?.customer_name || 'Customer'),
+          createdAt: order?.created_at,
+        },
+        item,
+        entry: {
+          stage: String(event.stage || ''),
+          completedAt,
+          workerId,
+          workerName: worker.name,
+        },
+        stamp: Date.parse(completedAt) || 0,
+        earnings: Math.max(0, Number(event.earnings || 0)),
+      };
     });
 
     const mappedOrders = orders.map((order: any) => ({
@@ -182,6 +221,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       worker,
       workers: [worker],
       allOrders: mappedOrders,
+      workerEvents,
     });
   } catch (error) {
     console.error('[workers-details-api] query failed:', error);
