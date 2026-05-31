@@ -2340,10 +2340,10 @@ function DashboardPageContent() {
       const summary = getShipmentSummary(order);
       const status = ['readyForShipping', 'shipped'].includes(summary.shipmentStatus) ? 'Complete' : 'Partial';
       return {
-        Status: status,
         'Order Number': order.orderNumber,
+        Status: status,
       };
-    }).filter(Boolean) as Array<{ Status: string; 'Order Number': string }>;
+    }).filter(Boolean) as Array<{ 'Order Number': string; Status: string }>;
 
     if (!rows.length) {
       showNotice('error', 'No valid order numbers found to export.');
