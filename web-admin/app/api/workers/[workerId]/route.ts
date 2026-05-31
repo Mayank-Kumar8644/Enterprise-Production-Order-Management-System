@@ -13,19 +13,21 @@ export async function GET(request: Request, { params }: { params: { workerId: st
   if (!supabase) return fail('Supabase not initialized.', 500);
 
   try {
-    // Fetch independent profile slices in parallel. Keeping these serial makes
-    // the page feel slow because each Supabase round trip waits for the last.
-    const dateKey = (d: Date) => {
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    };
-
-    const today = new Date();
-    const startOfRolling = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    const startOfRollingStr = dateKey(startOfRolling);
-    const endOfRollingStr = dateKey(today);
+    // Fetch independent profile slices in parallel.
+    
+    // Get current date in IST (Kolkata)
+    const getIstDate = (d: Date) => new Date(d.getTime() + 19800000);
+    const realNow = new Date();
+    const istNow = getIstDate(realNow);
+    
+    // String formatter YYYY-MM-DD
+    const dateKey = (d: Date) => d.toISOString().slice(0, 10);
+    
+    const endOfRollingStr = dateKey(istNow);
+    
+    // Calculate start of previous month in IST
+    const istStartOfRolling = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
+    const startOfRollingStr = dateKey(istStartOfRolling);
 
     const [teamUserResult, dailyWagesResult, assignedItemsResult, wageEventsResult] = await Promise.all([
       supabase
@@ -68,7 +70,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     // Construct daily series for the rolling window
 
     const wageKeys: string[] = [];
-    for (const cursor = new Date(startOfRolling); cursor <= today; cursor.setDate(cursor.getDate() + 1)) {
+    for (const cursor = new Date(istStartOfRolling); cursor <= istNow; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
       wageKeys.push(dateKey(cursor));
     }
 
