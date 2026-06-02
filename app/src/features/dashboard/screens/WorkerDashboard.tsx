@@ -399,15 +399,6 @@ export const WorkerDashboard = () => {
     return Math.max(fromProfile, computed);
   }, [completedPrevMonthItems, myProfile?.earningsPrevMonth, summarizeEarnings, startOfPrevMonthStr, endOfPrevMonthStr]);
 
-  const productivityScore = useMemo(() => {
-    const fromProfile = Number(myProfile?.productivityScore || 0);
-    if (fromProfile > 0) return fromProfile;
-    const completed = completedMonthItems.length;
-    const active = visibleItems.length;
-    const base = completed + active;
-    return base ? Math.round((completed / base) * 100) : 0;
-  }, [myProfile?.productivityScore, completedMonthItems.length, visibleItems.length]);
-
   const activeCompletedPeriodItems = useMemo(() => {
     if (periodFilter === 'today') return completedTodayItems;
     if (periodFilter === 'week') return completedWeekItems;
@@ -440,14 +431,126 @@ export const WorkerDashboard = () => {
     });
   }, [activeCompletedPeriodItems, cancellationHistory, periodFilter, todayStampStr, startOfWeekStr, startOfMonthStr, startOfPrevMonthStr, endOfPrevMonthStr]);
 
-  const pagedCompleted = useMemo(() => {
+  type InsightsListEntry =
+    | { key: string; kind: 'item'; item: ManufacturingItem; sortAt: number }
+    | { key: string; kind: 'cancelled'; notice: WorkerCancellationNotice; sortAt: number };
+
+  const mergedInsightsList = useMemo(() => {
+    const itemEntries: InsightsListEntry[] = searchedCompletedItems.map((item) => {
+      const compDate = getItemWorkerCompletionDate(item, effectiveWorkerId || 0);
+      const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt);
+      const sortAt = Date.parse(String(timelineEntry?.completedAt || compDate || '')) || 0;
+      return { key: `item-${item.id}`, kind: 'item' as const, item, sortAt };
+    });
+    const cancelEntries: InsightsListEntry[] = cancellationNoticesForPeriod.map((notice) => ({
+      key: `cancel-${notice.id}`,
+      kind: 'cancelled' as const,
+      notice,
+      sortAt: Date.parse(String(notice.cancelledAt || '')) || 0,
+    }));
+    return [...itemEntries, ...cancelEntries].sort((a, b) => b.sortAt - a.sortAt);
+  }, [searchedCompletedItems, cancellationNoticesForPeriod, effectiveWorkerId]);
+
+  const filteredInsightsList = useMemo(() => {
+    if (!completedSearch.trim()) return mergedInsightsList;
+    const q = completedSearch.toLowerCase().trim();
+    return mergedInsightsList.filter((entry) => {
+      if (entry.kind === 'item') {
+        const item = entry.item;
+        return item.productName.toLowerCase().includes(q)
+          || item.sku.toLowerCase().includes(q)
+          || item.orderId.toLowerCase().includes(q)
+          || String(item.orderNumber || '').toLowerCase().includes(q)
+          || String(item.size || '').toLowerCase().includes(q);
+      }
+      const notice = entry.notice;
+      return String(notice.productName || '').toLowerCase().includes(q)
+        || String(notice.orderNumber || '').toLowerCase().includes(q)
+        || String(notice.orderId || '').toLowerCase().includes(q);
+    });
+  }, [mergedInsightsList, completedSearch]);
+
+  const pagedInsightsList = useMemo(() => {
     const startIndex = (completedPage - 1) * 10;
-    return searchedCompletedItems.slice(startIndex, startIndex + 10);
-  }, [searchedCompletedItems, completedPage]);
+    return filteredInsightsList.slice(startIndex, startIndex + 10);
+  }, [filteredInsightsList, completedPage]);
 
-  const totalPages = Math.ceil(searchedCompletedItems.length / 10) || 1;
+  const totalPages = Math.ceil(filteredInsightsList.length / 10) || 1;
 
-  const renderCompletedItem = ({ item }: { item: ManufacturingItem }) => {
+  const countCancellationNotices = useCallback((completedIds: Set<string>, match: (noticeDate: string) => boolean) => (
+    cancellationHistory.filter((notice) => {
+      if (completedIds.has(notice.itemId)) return false;
+      const noticeDate = getKolkataDateFromIso(notice.cancelledAt);
+      return !!noticeDate && match(noticeDate);
+    }).length
+  ), [cancellationHistory]);
+
+  const todayPeriodCount = useMemo(() => {
+    const completedIds = new Set(completedTodayItems.map((item) => item.id));
+    return completedTodayItems.length + countCancellationNotices(completedIds, (d) => d === todayStampStr);
+  }, [completedTodayItems, countCancellationNotices, todayStampStr]);
+
+  const weekPeriodCount = useMemo(() => {
+    const completedIds = new Set(completedWeekItems.map((item) => item.id));
+    return completedWeekItems.length + countCancellationNotices(completedIds, (d) => d >= startOfWeekStr);
+  }, [completedWeekItems, countCancellationNotices, startOfWeekStr]);
+
+  const monthPeriodCount = useMemo(() => {
+    const completedIds = new Set(completedMonthItems.map((item) => item.id));
+    return completedMonthItems.length + countCancellationNotices(completedIds, (d) => d >= startOfMonthStr);
+  }, [completedMonthItems, countCancellationNotices, startOfMonthStr]);
+
+  const prevMonthPeriodCount = useMemo(() => {
+    const completedIds = new Set(completedPrevMonthItems.map((item) => item.id));
+    return completedPrevMonthItems.length + countCancellationNotices(
+      completedIds,
+      (d) => d >= startOfPrevMonthStr && d < endOfPrevMonthStr,
+    );
+  }, [completedPrevMonthItems, countCancellationNotices, startOfPrevMonthStr, endOfPrevMonthStr]);
+
+  const renderInsightsEntry = ({ item: entry }: { item: InsightsListEntry }) => {
+    if (entry.kind === 'cancelled') {
+      const notice = entry.notice;
+      const earningAmount = Math.max(0, Number(notice.compensationEarnings || 0));
+      const cancelDateStr = notice.cancelledAt
+        ? new Date(notice.cancelledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+        : '';
+      const cancelTimeStr = notice.cancelledAt
+        ? new Date(notice.cancelledAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+        : '';
+      return (
+        <View style={s.card}>
+          <View style={[s.priorityBar, { backgroundColor: '#10b981' }]} />
+          <View style={s.cardInner}>
+            <View style={[s.thumb, s.thumbEmpty]}>
+              <Text style={s.thumbEmptyText}>No image</Text>
+            </View>
+            <View style={s.info}>
+              <View style={s.infoTop}>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={s.productName} numberOfLines={1}>{notice.productName || 'Item'}</Text>
+                  <Text style={s.orderId}>{notice.orderNumber || notice.orderId}</Text>
+                </View>
+                <View style={[s.stageBadge, { backgroundColor: '#fef2f2', borderColor: '#fca5a5' }]}>
+                  <Text style={[s.stageBadgeText, { color: '#dc2626' }]}>CANCELLED</Text>
+                </View>
+              </View>
+              <Text style={s.customer}>Order cancelled  ·  {cancelDateStr} {cancelTimeStr}</Text>
+              {showWages && earningAmount > 0 ? (
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+                  <View style={[s.assignedTag, { backgroundColor: '#e6f4ea' }]}>
+                    <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
+                  </View>
+                  <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      );
+    }
+
+    const item = entry.item;
     const primaryImage = getPrimaryItemImage(item);
     const earningAmount = getMobileItemEarning(item);
     const isCancelledCompletion = getEffectiveStage(item) === 'cancelled' || item.orderStatus === 'cancelled';
@@ -487,45 +590,6 @@ export const WorkerDashboard = () => {
                   <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
                 </View>
                 <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
-              </View>
-            ) : null}
-          </View>
-        </View>
-      </View>
-    );
-  };
-
-  const renderCancelledNoticeItem = ({ item: notice }: { item: WorkerCancellationNotice }) => {
-    const cancelDateStr = notice.cancelledAt
-      ? new Date(notice.cancelledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-      : '';
-    const cancelTimeStr = notice.cancelledAt
-      ? new Date(notice.cancelledAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-      : '';
-    return (
-      <View style={s.card}>
-        <View style={[s.priorityBar, { backgroundColor: '#f87171' }]} />
-        <View style={[s.cardInner, { alignItems: 'center' }]}>
-          <View style={[s.thumb, s.thumbEmpty]}>
-            <Text style={[s.thumbEmptyText, { color: '#f87171' }]}>Cancelled</Text>
-          </View>
-          <View style={s.info}>
-            <View style={s.infoTop}>
-              <View style={{ flex: 1, marginRight: 8 }}>
-                <Text style={s.productName} numberOfLines={1}>{notice.productName || 'Item'}</Text>
-                <Text style={s.orderId}>{notice.orderNumber || notice.orderId}</Text>
-              </View>
-              <View style={[s.stageBadge, { backgroundColor: '#fef2f2', borderColor: '#fca5a5' }]}>
-                <Text style={[s.stageBadgeText, { color: '#dc2626' }]}>CANCELLED</Text>
-              </View>
-            </View>
-            <Text style={s.customer}>Order cancelled  ·  {cancelDateStr} {cancelTimeStr}</Text>
-            {showWages && notice.compensationEarnings > 0 ? (
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-                <View style={[s.assignedTag, { backgroundColor: '#fff7ed', borderColor: '#fed7aa' }]}>
-                  <Text style={[s.assignedTagText, { color: '#c2410c' }]}>Compensation: ₹{notice.compensationEarnings}</Text>
-                </View>
-                <Text style={{ ...Typography.sm, color: '#f97316', fontWeight: '800' }}>+ ₹{notice.compensationEarnings}</Text>
               </View>
             ) : null}
           </View>
@@ -651,7 +715,7 @@ export const WorkerDashboard = () => {
           activeOpacity={0.85}
         >
           <Text style={[s.viewSwitchText, activeTab === 'insights' && s.viewSwitchTextActive]}>
-            {showWages ? 'Earnings & Productivity' : 'My Orders'}
+            {showWages ? 'Earnings' : 'My Orders'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -681,10 +745,6 @@ export const WorkerDashboard = () => {
                   <Text style={s.insightsSummaryCardValue}>₹{prevMonthEarnings}</Text>
                 </View>
               </View>
-              <View style={s.productivityRow}>
-                <Text style={s.productivityLabel}>Productivity ({monthParts.currentMonthLabel})</Text>
-                <Text style={s.productivityValue}>{productivityScore}%</Text>
-              </View>
             </>
           ) : (
             <View style={[s.insightsSummaryRow, { justifyContent: 'center', paddingVertical: 12 }]}>
@@ -700,7 +760,7 @@ export const WorkerDashboard = () => {
             >
               <Text style={[s.periodBtnText, periodFilter === 'today' && s.periodBtnTextActive]}>TODAY</Text>
               <View style={[s.periodBadge, periodFilter === 'today' && s.periodBadgeActive]}>
-                <Text style={[s.periodBadgeText, periodFilter === 'today' && s.periodBadgeTextActive]}>{completedTodayItems.length}</Text>
+                <Text style={[s.periodBadgeText, periodFilter === 'today' && s.periodBadgeTextActive]}>{todayPeriodCount}</Text>
               </View>
             </TouchableOpacity>
             
@@ -710,7 +770,7 @@ export const WorkerDashboard = () => {
             >
               <Text style={[s.periodBtnText, periodFilter === 'week' && s.periodBtnTextActive]}>WEEK</Text>
               <View style={[s.periodBadge, periodFilter === 'week' && s.periodBadgeActive]}>
-                <Text style={[s.periodBadgeText, periodFilter === 'week' && s.periodBadgeTextActive]}>{completedWeekItems.length}</Text>
+                <Text style={[s.periodBadgeText, periodFilter === 'week' && s.periodBadgeTextActive]}>{weekPeriodCount}</Text>
               </View>
             </TouchableOpacity>
 
@@ -720,7 +780,7 @@ export const WorkerDashboard = () => {
             >
               <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>{monthParts.currentMonthLabel.slice(0, 3)}</Text>
               <View style={[s.periodBadge, periodFilter === 'month' && s.periodBadgeActive]}>
-                <Text style={[s.periodBadgeText, periodFilter === 'month' && s.periodBadgeTextActive]}>{completedMonthItems.length}</Text>
+                <Text style={[s.periodBadgeText, periodFilter === 'month' && s.periodBadgeTextActive]}>{monthPeriodCount}</Text>
               </View>
             </TouchableOpacity>
 
@@ -730,7 +790,7 @@ export const WorkerDashboard = () => {
             >
               <Text style={[s.periodBtnText, periodFilter === 'prevMonth' && s.periodBtnTextActive]}>{monthParts.previousMonthLabel.slice(0, 3)}</Text>
               <View style={[s.periodBadge, periodFilter === 'prevMonth' && s.periodBadgeActive]}>
-                <Text style={[s.periodBadgeText, periodFilter === 'prevMonth' && s.periodBadgeTextActive]}>{completedPrevMonthItems.length}</Text>
+                <Text style={[s.periodBadgeText, periodFilter === 'prevMonth' && s.periodBadgeTextActive]}>{prevMonthPeriodCount}</Text>
               </View>
             </TouchableOpacity>
           </View>
@@ -751,7 +811,7 @@ export const WorkerDashboard = () => {
               <ActivityIndicator size="large" color={Colors.brand} />
               <Text style={s.loadingText}>Loading completed orders...</Text>
             </View>
-          ) : pagedCompleted.length === 0 && cancellationNoticesForPeriod.length === 0 ? (
+          ) : filteredInsightsList.length === 0 ? (
             <ScrollView
               contentContainerStyle={s.empty}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
@@ -761,9 +821,9 @@ export const WorkerDashboard = () => {
             </ScrollView>
           ) : (
             <FlatList
-              data={pagedCompleted}
-              keyExtractor={i => i.id}
-              renderItem={renderCompletedItem}
+              data={pagedInsightsList}
+              keyExtractor={(entry) => entry.key}
+              renderItem={renderInsightsEntry}
               contentContainerStyle={s.list}
               showsVerticalScrollIndicator={false}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
@@ -789,25 +849,6 @@ export const WorkerDashboard = () => {
                 ) : null
               }
             />
-          )}
-
-          {/* Cancelled items section */}
-          {cancellationNoticesForPeriod.length > 0 && (
-            <View>
-              <View style={[s.queueBar, { marginTop: 8 }]}>
-                <Text style={s.queueTitle}>Cancelled (Compensated)</Text>
-                <View style={[s.countChip, { backgroundColor: '#fef2f2', borderColor: '#fca5a5' }]}>
-                  <Text style={[s.countChipText, { color: '#dc2626' }]}>{cancellationNoticesForPeriod.length}</Text>
-                </View>
-              </View>
-              <FlatList
-                data={cancellationNoticesForPeriod}
-                keyExtractor={n => n.id}
-                renderItem={renderCancelledNoticeItem}
-                contentContainerStyle={s.list}
-                scrollEnabled={false}
-              />
-            </View>
           )}
         </View>
       ) : (
@@ -899,21 +940,6 @@ const s = StyleSheet.create({
   insightsSummaryCardMonth: { backgroundColor: '#faf5ff', borderColor: '#e9d5ff' },
   insightsSummaryCardLabel: { ...Typography.xs, color: Colors.textSecondary, fontWeight: '800', lineHeight: 15, textTransform: 'uppercase' },
   insightsSummaryCardValue: { ...Typography.lg, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
-  productivityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginHorizontal: Spacing.xl,
-    marginBottom: Spacing.md,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    borderRadius: Radius.lg,
-    backgroundColor: '#fff7ed',
-    borderWidth: 1,
-    borderColor: '#fed7aa',
-  },
-  productivityLabel: { ...Typography.sm, color: '#9a3412', fontWeight: '700' },
-  productivityValue: { ...Typography.lg, color: '#c2410c', fontWeight: '900' },
 
   periodSelectionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   periodBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, paddingHorizontal: 4, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
