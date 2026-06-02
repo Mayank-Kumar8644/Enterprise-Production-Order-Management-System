@@ -2878,7 +2878,6 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
           row.barcode,
           row.product_code,
           row.sku,
-          row.order_id,
           raw.barcode,
           raw.product_code,
           raw.sku,
@@ -2891,9 +2890,9 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
           return true;
         }
 
-        const sourceSku = normalizeText(source.parentSku || source.product_code || source.sku || raw.parentSku || raw.displaySku || raw.childSku);
+        const sourceSku = normalizeText(source.parentSku || source.product_code || source.sku);
         const rowSku = normalizeText(row.product_code || row.sku || raw.product_code || raw.sku || raw.parentSku || raw.displaySku || raw.childSku);
-        const sourceSize = normalizeSize(source.size || raw.size || row.size);
+        const sourceSize = normalizeSize(source.size);
         const rowSize = normalizeSize(row.size || raw.size);
 
         if (orderId && normalizeText(row.order_id) !== orderId) {

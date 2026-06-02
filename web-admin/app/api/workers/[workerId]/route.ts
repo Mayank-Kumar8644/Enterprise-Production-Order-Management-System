@@ -3,11 +3,16 @@ import { fail, ok } from '@/lib/server/http';
 import { getSupabase } from '@/lib/server/normalizedDb';
 
 export async function GET(request: Request, { params }: { params: { workerId: string } }) {
-  const auth = await requireRoles(request, ['admin', 'manager']);
+  const auth = await requireRoles(request, ['admin', 'manager', 'cutting', 'tailor', 'handwork', 'qc', 'packing']);
   if (!auth.ok) return auth.response;
 
   const workerId = Number(params?.workerId || 0);
   if (!workerId) return fail('workerId is required.', 400);
+
+  const isManagerOrAdmin = auth.actor.role === 'admin' || auth.actor.role === 'manager';
+  if (!isManagerOrAdmin && String(auth.actor.userId) !== String(workerId)) {
+    return fail('Forbidden: You can only access your own profile details.', 403);
+  }
 
   const supabase = getSupabase();
   if (!supabase) return fail('Supabase not initialized.', 500);

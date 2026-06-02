@@ -176,9 +176,17 @@ const getQcRateCategory = (item: any): string => {
   return stitchCat ? `qc_${stitchCat}` : '';
 };
 
+const normalizeWageCategoryKey = (value: unknown) => String(value || '')
+  .trim()
+  .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+  .replace(/[\s-]+/g, '_')
+  .replace(/_+/g, '_')
+  .replace(/^_+|_+$/g, '')
+  .toLowerCase();
+
 const getStitchingRateCategory = (item: any): string => {
   const sku = String(item.sku || '').trim().toUpperCase();
-  const pType = String(item.productType || '').trim().toUpperCase();
+  const pType = normalizeWageCategoryKey(item.productType).toUpperCase().replace(/_/g, '');
   const pName = String(item.productName || '').trim().toLowerCase();
 
   if (
@@ -278,7 +286,7 @@ const getStitchingRateCategory = (item: any): string => {
 
 const getCuttingRateCategory = (item: any): string => {
   const sku = String(item.sku || '').trim().toUpperCase();
-  const pType = String(item.productType || '').trim().toUpperCase();
+  const pType = normalizeWageCategoryKey(item.productType).toUpperCase().replace(/_/g, '');
   const pName = String(item.productName || '').trim().toLowerCase();
 
   if (
@@ -390,16 +398,25 @@ export function getWorkerItemEarningRate(role: string, item: any, rates?: Record
     return currentRates[categoryKey];
   }
 
-  const normPT = productType.toLowerCase().replace(/_/g, '');
+  const normPT = normalizeWageCategoryKey(productType).replace(/_/g, '');
   const matchedKey = Object.keys(currentRates).find((key) => {
     const sep = key.indexOf('__');
     if (sep < 0) return false;
     const rKey = key.slice(0, sep);
     const pKey = key.slice(sep + 2);
-    return rKey === roleKey && pKey.toLowerCase().replace(/_/g, '') === normPT;
+    return rKey === roleKey && normalizeWageCategoryKey(pKey).replace(/_/g, '') === normPT;
   });
   if (matchedKey) {
     return currentRates[matchedKey];
+  }
+
+  const inferredCategory = roleKey === 'stitching'
+    ? getStitchingRateCategory(item)
+    : (roleKey === 'cutting' ? getCuttingRateCategory(item) : (roleKey === 'qc' ? getQcRateCategory(item) : ''));
+  if (inferredCategory) {
+    const inferredNewKey = `${roleKey}__${inferredCategory}`;
+    if (currentRates[inferredNewKey] !== undefined) return currentRates[inferredNewKey];
+    if (currentRates[inferredCategory] !== undefined) return currentRates[inferredCategory];
   }
 
   return currentRates[`${roleKey}____misc__`] ?? 0;

@@ -103,9 +103,16 @@ type ReadyInventoryRow = {
   source: string;
 };
 
+type WorkerLookupRow = {
+  id: number;
+  name: string;
+  role?: string;
+};
+
 type OrderDetailsPayload = {
   order: OrderRow;
   readyInventory: ReadyInventoryRow[];
+  workers?: WorkerLookupRow[];
 };
 
 type CustomerHistoryPayload = {
@@ -185,7 +192,7 @@ const formatTimelineStamp = (entry: StageTimelineEntry) => {
   return formatShopifyDateTime(stamp);
 };
 
-const mapTimelineRows = (item: ItemRow) => {
+const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
   const normalized = [...(item.stageTimeline || [])]
     .filter((entry) => String(entry.stage || '').trim())
     .map((entry) => {
@@ -219,7 +226,10 @@ const mapTimelineRows = (item: ItemRow) => {
       ...entry,
       stageLabel: formatStageLabel(entry.stage),
       timeLabel: formatTimelineStamp(entry),
-      actorLabel: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+      actorLabel: entry.workerName
+        || (entry.workerId && workerNames?.get(Number(entry.workerId)))
+        || (entry.workerId && Number(entry.workerId) === Number(item.assignedWorkerId || 0) ? item.assignedWorkerName : '')
+        || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
     }));
 };
 
@@ -386,7 +396,7 @@ export default function OrderDetailsPage() {
   const params = useParams<{ orderId: string }>();
   const orderId = String(params?.orderId || '').trim();
   const stateId = getWebStateId();
-  const [cachedOrder] = useState(() => readCachedJson<{ order: OrderRow; readyInventory: ReadyInventoryRow[] }>(`${ORDER_CACHE_PREFIX}${orderId}`));
+  const [cachedOrder] = useState(() => readCachedJson<OrderDetailsPayload>(`${ORDER_CACHE_PREFIX}${orderId}`));
 
   const [loading, setLoading] = useState(!cachedOrder?.order);
   const [saving, setSaving] = useState(false);
@@ -396,6 +406,7 @@ export default function OrderDetailsPage() {
   const [actionStates, setActionStates] = useState<Record<string, 'processing' | 'success'>>({});
   const [order, setOrder] = useState<OrderRow | null>(cachedOrder?.order || null);
   const [readyInventory, setReadyInventory] = useState<ReadyInventoryRow[]>(cachedOrder?.readyInventory || []);
+  const [workers, setWorkers] = useState<WorkerLookupRow[]>(cachedOrder?.workers || []);
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
   const [timelineDraft, setTimelineDraft] = useState('');
@@ -434,9 +445,11 @@ export default function OrderDetailsPage() {
     const found = payload.order;
     setOrder(found);
     setReadyInventory(payload.readyInventory || []);
+    setWorkers(payload.workers || []);
     writeCachedJson(`${ORDER_CACHE_PREFIX}${orderId}`, {
       order: found,
       readyInventory: payload.readyInventory || [],
+      workers: payload.workers || [],
       savedAt: new Date().toISOString(),
     });
     if (found) {
@@ -527,11 +540,12 @@ export default function OrderDetailsPage() {
       }));
   }, [order?.items]);
   const productStatusHistory = useMemo(() => {
+    const workerNames = new Map(workers.map((worker) => [Number(worker.id), worker.name]));
     return (order?.items || []).map((item) => ({
       item,
-      rows: mapTimelineRows(item),
+      rows: mapTimelineRows(item, workerNames),
     }));
-  }, [order?.items]);
+  }, [order?.items, workers]);
   const groupedItems = useMemo(() => {
     const source = order?.items || [];
     const groups = new Map<string, {

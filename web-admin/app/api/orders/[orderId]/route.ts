@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { getOrderDetailsFromDb, getReadyInventoryFromDb, updateOrderInDb } from '@/lib/server/normalizedDb';
+import { getOrderDetailsFromDb, getReadyInventoryFromDb, listTeamUsersFromDb, updateOrderInDb } from '@/lib/server/normalizedDb';
 import { updateOrder } from '@/lib/server/operations';
 import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { getSessionFromRequest } from '@/lib/server/session';
@@ -19,14 +19,21 @@ export async function GET(
     }
 
     const stateId = getStateIdFromRequest(request);
-    const [normalizedDetails, readyInventory] = await Promise.all([
+    const [normalizedDetails, readyInventory, dbUsers] = await Promise.all([
       getOrderDetailsFromDb(orderId),
       getReadyInventoryFromDb().catch(() => null),
+      listTeamUsersFromDb().catch(() => null),
     ]);
+    const compactWorkers = (dbUsers || []).map((user: any) => ({
+      id: Number(user.id || 0),
+      name: String(user.name || '').trim(),
+      role: String(user.role || '').trim(),
+    })).filter((user: any) => user.id && user.name);
     if (normalizedDetails) {
       return ok({
         order: normalizedDetails.order,
         readyInventory: readyInventory || [],
+        workers: compactWorkers,
       });
     }
 
@@ -62,6 +69,7 @@ export async function GET(
           items: previewState.items.filter((entry) => entry.orderId === resolvedOrder.id),
         },
         readyInventory: previewState.inventory,
+        workers: previewState.users.map((user: any) => ({ id: user.id, name: user.name, role: user.role })),
       });
     }
 
@@ -72,6 +80,7 @@ export async function GET(
         items,
       },
       readyInventory: state.inventory,
+      workers: state.users.map((user: any) => ({ id: user.id, name: user.name, role: user.role })),
     });
   } catch (error) {
     return fail('Unable to load order.', 500, (error as Error).message);

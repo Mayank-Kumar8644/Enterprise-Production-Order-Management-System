@@ -701,8 +701,6 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
     const tokens = [
       source.id,
       source.barcode,
-      source.orderId,
-      source.order_id,
       source.sku,
       source.product_code,
       source.parentSku,
@@ -786,7 +784,6 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
         row.barcode,
         row.product_code,
         row.sku,
-        row.order_id,
         raw.barcode,
         raw.sku,
         raw.product_code,
@@ -799,9 +796,9 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
         return true;
       }
 
-      const sourceSku = normalizeLookupToken(source?.parentSku || source?.product_code || source?.sku || raw.parentSku || raw.displaySku || raw.childSku);
+      const sourceSku = normalizeLookupToken(source?.parentSku || source?.product_code || source?.sku);
       const rowSku = normalizeLookupToken(row.product_code || row.sku || raw.product_code || raw.sku || raw.parentSku || raw.displaySku || raw.childSku);
-      const sourceSize = normalizeSizeToken(source?.size || raw.size || row.size);
+      const sourceSize = normalizeSizeToken(source?.size);
       const rowSize = normalizeSizeToken(row.size || raw.size);
 
       if (orderId && normalizeUpperToken(String(row.order_id || '').trim()) !== orderId) {
@@ -1181,6 +1178,14 @@ export const mockWagesRates: Record<string, Record<string, number>> = {
   qc: {},
 };
 
+const canonicalWageProductType = (value: unknown) => String(value || '')
+  .trim()
+  .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+  .replace(/[\s-]+/g, '_')
+  .replace(/_+/g, '_')
+  .replace(/^_+|_+$/g, '')
+  .toLowerCase() || '__misc__';
+
 export const syncMockWagesRates = async () => {
   const client = supabaseWriteClient || supabaseClient;
   if (!client) return;
@@ -1198,7 +1203,7 @@ export const syncMockWagesRates = async () => {
         const sep = key.indexOf('__');
         if (sep < 0) return;
         const role = key.slice(0, sep);           // 'stitching' | 'cutting' | 'qc'
-        const productType = key.slice(sep + 2);   // e.g. 'KURTAS', '__misc__'
+        const productType = canonicalWageProductType(key.slice(sep + 2));   // e.g. 'kurta_set', '__misc__'
         if (!mockWagesRates[role]) return;
         mockWagesRates[role][productType] = Number(row.rate ?? 0);
       });
@@ -1280,7 +1285,7 @@ export const dismissCancellationNotice = async (noticeId: string): Promise<void>
 
 /**
  * Returns the wage for one completed item for the given worker role.
- * Uses the item's productType directly — no SKU or name matching.
+ * Uses the item's productType directly after canonicalizing case/camel/underscore variants.
  *   - 'handwork' always returns -1 (caller should hide wages for this role)
  *   - Blank/missing productType maps to the '__misc__' bucket
  *   - Returns 0 if the product type is not configured yet
@@ -1290,15 +1295,15 @@ export const getWorkerItemEarningRate = (role: User['role'], item: Manufacturing
   const roleKey = role === 'tailor' ? 'stitching' : role; // tailor → stitching bucket
   const roleRates = mockWagesRates[roleKey];
   if (!roleRates) return 0;
-  const productType = String(item.productType || '').trim() || '__misc__';
+  const productType = canonicalWageProductType(item.productType);
 
   if (roleRates[productType] !== undefined) {
     return roleRates[productType];
   }
 
-  const normPT = productType.toLowerCase().replace(/_/g, '');
+  const normPT = productType.replace(/_/g, '');
   const matchedKey = Object.keys(roleRates).find(
-    (key) => key.toLowerCase().replace(/_/g, '') === normPT
+    (key) => canonicalWageProductType(key).replace(/_/g, '') === normPT
   );
   if (matchedKey) {
     return roleRates[matchedKey];

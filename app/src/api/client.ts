@@ -15,22 +15,26 @@ const enableLocalAdapter = String(process.env.EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER |
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
 const explicitlyDisableRemote = String(process.env.EXPO_PUBLIC_DISABLE_REMOTE_API || '').trim() === '1';
 const useRemoteApi = !!rawApiUrl && !isLocalHostUrl && !explicitlyDisableRemote;
-const useLocalAdapter = !useRemoteApi && enableLocalAdapter;
+const allowLocalAdapter = enableLocalAdapter && (__DEV__ || String(process.env.EXPO_PUBLIC_ALLOW_MOCK_IN_RELEASE || '').trim() === '1');
+const useLocalAdapter = !useRemoteApi && allowLocalAdapter && !forceRemoteApi;
 const localAdapterBaseUrl = 'http://local-adapter';
 const apiBaseUrl = rawApiUrl
   ? (rawApiUrl.endsWith('/api') ? rawApiUrl : `${rawApiUrl.replace(/\/+$/, '')}/api`)
   : localAdapterBaseUrl;
 
-if (!useRemoteApi && !useLocalAdapter) {
-  console.error('Production API is not configured. Set EXPO_PUBLIC_API_URL to the web-admin URL.');
-}
+export const apiRuntimeMode = useRemoteApi ? 'remote' : (useLocalAdapter ? 'local-adapter' : 'blocked');
+export const isRemoteApiConfigured = useRemoteApi;
 
 if (forceRemoteApi && !useRemoteApi) {
-  console.warn('EXPO_PUBLIC_FORCE_REMOTE_API was set, but the remote API URL is missing, localhost, or explicitly disabled.');
+  console.error('EXPO_PUBLIC_FORCE_REMOTE_API is set, but the remote API URL is missing, localhost, or explicitly disabled.');
 }
 
 if (useLocalAdapter) {
-  console.warn('Local adapter mode is explicitly enabled. Do not ship this configuration to production.');
+  console.warn('Local adapter mode is explicitly enabled for development.');
+}
+
+if (!useRemoteApi && !useLocalAdapter) {
+  console.error('Live API is not configured. Set EXPO_PUBLIC_API_URL to the web-admin URL.');
 }
 
 export const apiClient = axios.create({
@@ -44,6 +48,9 @@ export const apiClient = axios.create({
 });
 
 apiClient.interceptors.request.use((config) => {
+  if (!useRemoteApi && !useLocalAdapter) {
+    return Promise.reject(new Error('Live API is not configured. This build is blocked from using mock data.'));
+  }
   const token = useAuthStore.getState().token;
   config.headers = config.headers || {};
   config.headers['x-indubindu-data-mode'] = getDataMode();

@@ -8,7 +8,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { APP_NAME } from '../../../constants/appConfig';
-import { apiClient } from '../../../api/client';
+import { apiClient, apiRuntimeMode } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
@@ -20,7 +20,7 @@ const ROLE_STAGES: Record<string, string[]> = {
   cutting:  ['readyForCutting', 'inCutting'],
   tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
   handwork: ['readyForHandwork', 'inHandwork'],
-  qc:       ['readyForQc'],
+  qc:       ['readyForQc', 'inQualityCheck'],
 };
 
 const getEffectiveStage = (item: ManufacturingItem) => String(item.currentStage || item.workflowStatus || '').trim();
@@ -80,7 +80,14 @@ export const WorkerDashboard = () => {
       const results = await Promise.all(
         stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
       );
-      const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] as Worker[] }));
+      let workerRow = null;
+      try {
+        const detailRes = await apiClient.get<any>(`/workers/${user?.id}`);
+        workerRow = detailRes.data?.worker || null;
+      } catch (err) {
+        console.warn('Failed to fetch worker profile details:', err);
+      }
+
       const merged = results.flatMap(r => r.data);
       const unique = merged.filter((x, i, a) => a.findIndex(y => y.id === x.id) === i);
       
@@ -112,11 +119,15 @@ export const WorkerDashboard = () => {
       });
       const normalizePhone = (value?: string) => String(value || '').replace(/\D/g, '').slice(-10);
       const normalizeEmail = (value?: string) => String(value || '').trim().toLowerCase();
-      const workerRows = workerRes.data || [];
-      const workerRow = workerRows.find((entry) => entry.id === user?.id)
-        || workerRows.find((entry) => normalizePhone(entry.phone) && normalizePhone(entry.phone) === normalizePhone(user?.phone))
-        || workerRows.find((entry) => normalizeEmail(entry.email) && normalizeEmail(entry.email) === normalizeEmail(user?.email))
-        || null;
+
+      if (!workerRow) {
+        const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] as Worker[] }));
+        const workerRows = workerRes.data || [];
+        workerRow = workerRows.find((entry) => entry.id === user?.id)
+          || workerRows.find((entry) => normalizePhone(entry.phone) && normalizePhone(entry.phone) === normalizePhone(user?.phone))
+          || workerRows.find((entry) => normalizeEmail(entry.email) && normalizeEmail(entry.email) === normalizeEmail(user?.email))
+          || null;
+      }
       if (workerRow && user && (
         workerRow.id !== user.id
         || workerRow.name !== user.name
@@ -559,6 +570,12 @@ export const WorkerDashboard = () => {
           </TouchableOpacity>
         </View>
       </View>
+
+      {apiRuntimeMode === 'local-adapter' ? (
+        <View style={{ backgroundColor: '#fff7e6', padding: 8, borderBottomWidth: 1, borderBottomColor: '#ffe7ba', alignItems: 'center' }}>
+          <Text style={{ color: '#d46b08', fontSize: 12, fontWeight: '700' }}>⚠️ Mock Mode Active (Local Offline Test)</Text>
+        </View>
+      ) : null}
 
       {/* Queue info */}
       <View style={s.queueBar}>

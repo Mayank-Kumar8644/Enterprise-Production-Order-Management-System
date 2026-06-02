@@ -17,6 +17,13 @@ export const ScannerScreen = () => {
   const [blockedNotice, setBlockedNotice] = useState<{ title: string; message: string } | null>(null);
   const navigation = useNavigation<any>();
   const markScan = useScanStore(state => state.markScan);
+  const closeScanner = () => {
+    if (navigation.canGoBack?.()) {
+      navigation.goBack();
+      return;
+    }
+    navigation.replace('DashboardRoot');
+  };
   const resumeBlockedScan = () => {
     setBlockedNotice(null);
     setScanned(false);
@@ -227,15 +234,6 @@ export const ScannerScreen = () => {
 
       // 4. Auto-assignment and transition stage on match
       try {
-        if (resolvedItem.assignedWorkerId !== user.id) {
-          await apiClient.post(`/items/${resolvedItem.id}/assign`, {
-            workerId: user.id,
-            workerName: user.name,
-            actorRole: user.role,
-            scanBarcode: resolvedBarcode,
-          });
-        }
-
         let nextStage = '';
         if (stage === 'readyForCutting') nextStage = 'inCutting';
         else if (stage === 'readyForStitching') nextStage = 'inStitching';
@@ -250,6 +248,13 @@ export const ScannerScreen = () => {
             scanBarcode: resolvedBarcode,
             workerId: user.id,
             workerName: user.name,
+          });
+        } else if (resolvedItem.assignedWorkerId !== user.id) {
+          await apiClient.post(`/items/${resolvedItem.id}/assign`, {
+            workerId: user.id,
+            workerName: user.name,
+            actorRole: user.role,
+            scanBarcode: resolvedBarcode,
           });
         }
       } catch (err) {
@@ -292,6 +297,30 @@ export const ScannerScreen = () => {
       if (directOrder) orderCandidates.add(directOrder);
       if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
 
+      const tryOrderCandidates = async () => {
+        for (const orderId of orderCandidates) {
+          try {
+            const orderResponse = await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
+            const resolvedOrder = orderResponse.data?.order || orderResponse.data;
+            if (isOrderCancelled(resolvedOrder)) {
+              showBlockedNotice('Order cancelled', cancelledOrderMessage(resolvedOrder));
+              return true;
+            }
+            markScan(orderId, 'scanner');
+            navigation.replace('OrderDetailScreen', { orderId });
+            return true;
+          } catch {
+            // continue until exhausted
+          }
+        }
+        return false;
+      };
+
+      if (!parsedPair && orderCandidates.size > 0) {
+        const orderFound = await tryOrderCandidates();
+        if (orderFound) return true;
+      }
+
       for (const candidate of itemCandidates) {
         try {
           const response = await apiClient.get(`/items/${encodeURIComponent(candidate)}`);
@@ -315,21 +344,7 @@ export const ScannerScreen = () => {
         }
       }
 
-      for (const orderId of orderCandidates) {
-        try {
-          const orderResponse = await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
-          const resolvedOrder = orderResponse.data?.order || orderResponse.data;
-          if (isOrderCancelled(resolvedOrder)) {
-            showBlockedNotice('Order cancelled', cancelledOrderMessage(resolvedOrder));
-            return true;
-          }
-          markScan(orderId, 'scanner');
-          navigation.replace('OrderDetailScreen', { orderId });
-          return true;
-        } catch {
-          // continue until exhausted
-        }
-      }
+      if (await tryOrderCandidates()) return true;
 
       return false;
     };
@@ -377,7 +392,7 @@ export const ScannerScreen = () => {
             </TouchableOpacity>
           )}
 
-          <TouchableOpacity style={[s.backBtn, { backgroundColor: Colors.bg3 }]} onPress={() => navigation.goBack()}>
+          <TouchableOpacity style={[s.backBtn, { backgroundColor: Colors.bg3 }]} onPress={closeScanner}>
             <Text style={[s.backBtnText, { color: Colors.textPrimary }]}>Go Back</Text>
           </TouchableOpacity>
         </View>
@@ -398,7 +413,7 @@ export const ScannerScreen = () => {
       
       <View style={s.overlay}>
         <SafeAreaView style={s.topBar} edges={['top']}>
-          <TouchableOpacity onPress={() => navigation.goBack()} style={s.closeBtn}>
+          <TouchableOpacity onPress={closeScanner} style={s.closeBtn}>
             <Text style={s.closeText}>✕</Text>
           </TouchableOpacity>
           <Text style={s.title}>Scan Garment Label</Text>

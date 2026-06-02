@@ -62,7 +62,9 @@ const getTimelineRows = (item: ManufacturingItem) => {
       ...entry,
       label: STAGE_LABELS[entry.stage] || entry.stage,
       timeLabel: formatTimeline(entry),
-      actor: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+      actor: entry.workerName
+        || (entry.workerId && Number(entry.workerId) === Number(item.assignedWorkerId || 0) ? item.assignedWorkerName : '')
+        || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
     }));
 };
 
@@ -369,6 +371,98 @@ const formatOrderDate = (value?: string) => {
           </View>
         </View>
 
+        {/* Section 14: Shipping Controls */}
+        {allItemsReady && order.status !== 'delivered' && (
+          <View style={[s.card, s.shippingCard]}>
+            <Text style={s.shippingTitle}>Ready for Shipping</Text>
+            <Text style={s.shippingText}>All items have cleared QC and are packed. Generate label, then mark delivered after dispatch completion.</Text>
+            <Text style={s.shippingMeta}>Carrier: {order.shippingMethod || 'Not set'} · AWB: {order.awbNumber || 'Pending'}</Text>
+            <View style={s.shippingActionsRow}>
+              <TouchableOpacity
+                style={s.shippingBtn}
+                onPress={handleGenerateLabel}
+                disabled={!!actionLoading || order.status === 'shipped'}
+              >
+                {actionLoading === 'shipping' ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Generate Shipping Label</Text>}
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.shippingBtn, s.shippingBtnSecondary]}
+                onPress={handleMarkDelivered}
+                disabled={!!actionLoading || order.status !== 'shipped'}
+              >
+                {actionLoading === 'deliver' ? <ActivityIndicator color={Colors.white} /> : <Text style={s.shippingBtnText}>Mark Delivered</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* Section 5: Order Items */}
+        <View style={s.itemsHeader}>
+          <Text style={s.sectionTitle}>Garments ({order.items?.length || 0})</Text>
+        </View>
+
+        {order.items?.map((item: ManufacturingItem) => {
+          const primaryImage = getPrimaryItemImage(item);
+          return (
+            <View key={item.id} style={s.itemRow}>
+              <TouchableOpacity
+                style={s.itemMain}
+                onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}
+                activeOpacity={0.8}
+              >
+                <View style={s.itemThumbWrapper}>
+                  {primaryImage ? (
+                    <Image source={{ uri: primaryImage }} style={s.itemThumb} />
+                  ) : (
+                    <View style={[s.itemThumb, s.itemThumbEmpty]} />
+                  )}
+                </View>
+                <View style={s.itemInfo}>
+                  <Text style={s.itemName}>{item.productName}</Text>
+                  <Text style={s.itemMeta}>{item.displaySku || item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
+                  <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
+                  {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
+                    <View style={s.itemNotesWrap}>
+                      <Text style={s.sharedInstructions} numberOfLines={2}>Customer: {item.customerNote || 'No note'}</Text>
+                      <Text style={s.sharedInstructions} numberOfLines={2}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
+                    </View>
+                  ) : null}
+                  <View style={s.itemStageRow}>
+                    <View style={[s.itemStageBadge, (Colors.stages as any)[item.currentStage] ? { backgroundColor: (Colors.stages as any)[item.currentStage].bg } : {}]}>
+                      <Text style={[s.itemStageText, (Colors.stages as any)[item.currentStage] ? { color: (Colors.stages as any)[item.currentStage].text } : {}]}>
+                        {STAGE_LABELS[item.currentStage] || item.currentStage}
+                      </Text>
+                    </View>
+                    {item.priority === 'urgent' && <Text style={s.urgentTag}>URGENT</Text>}
+                  </View>
+                  <View style={s.historyWrap}>
+                    <Text style={s.historyTitle}>Status History</Text>
+                    {getTimelineRows(item).map((entry, index) => (
+                      <View key={`${item.id}-${entry.stage}-${index}`} style={s.historyRow}>
+                        <Text style={s.historyStage}>{entry.label}</Text>
+                        <Text style={s.historyText}>{entry.timeLabel}</Text>
+                        <Text style={s.historyActor}>{entry.actor}</Text>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              </TouchableOpacity>
+
+              {canEditItemDetails && order.paymentType === 'prepaid' && (
+                <View style={s.managerActions}>
+                  <TouchableOpacity style={[s.managerBtn, s.managerEditBtn]} onPress={() => openEditItem(item)} disabled={actionLoading === item.id}>
+                    <Text style={s.managerEditText}>Edit Size / Info</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[s.managerBtn, s.managerRouteBtn]} onPress={() => handleRouteItem(item)} disabled={actionLoading === item.id}>
+                    {actionLoading === item.id ? <ActivityIndicator color={Colors.white} /> : <Text style={s.managerRouteText}>{(inventoryMap[item.id] || []).length > 0 || item.inventoryAvailable ? 'Push to QC' : 'Push to Cutting'}</Text>}
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          );
+        })}
+
+        <View style={{ height: 40 }} />
       </ScrollView>
 
       <Modal visible={!!editingItem} transparent animationType="slide" onRequestClose={() => setEditingItem(null)}>

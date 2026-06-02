@@ -12,8 +12,16 @@ const getSupabase = () => {
 const ROLES = ['stitching', 'cutting', 'qc'] as const;
 type WageRole = typeof ROLES[number];
 
+const canonicalProductType = (value: unknown) => String(value || '')
+  .trim()
+  .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+  .replace(/[\s-]+/g, '_')
+  .replace(/_+/g, '_')
+  .replace(/^_+|_+$/g, '')
+  .toLowerCase() || '__misc__';
+
 /** Encode a (role, productType) pair into the item_category column value */
-const encodeKey = (role: WageRole, productType: string) => `${role}__${productType}`;
+const encodeKey = (role: WageRole, productType: string) => `${role}__${canonicalProductType(productType)}`;
 
 /** Decode item_category back into { role, productType } — returns null if not new-format */
 const decodeKey = (key: string): { role: WageRole; productType: string } | null => {
@@ -21,7 +29,7 @@ const decodeKey = (key: string): { role: WageRole; productType: string } | null 
   if (sep < 0) return null;
   const role = key.slice(0, sep) as WageRole;
   if (!ROLES.includes(role)) return null;
-  return { role, productType: key.slice(sep + 2) };
+  return { role, productType: canonicalProductType(key.slice(sep + 2)) };
 };
 
 export async function GET(request: Request) {
@@ -52,25 +60,43 @@ export async function GET(request: Request) {
 
     if (itemError) throw itemError;
 
-    // Build ordered, de-duped product type list; blank → '__misc__'
-    const seenTypes = new Set<string>();
-    const productTypes: string[] = [];
-    for (const row of [...(productRows || []), ...(itemRows || [])]) {
-      const pt = String(row.product_type || '').trim() || '__misc__';
-      if (!seenTypes.has(pt)) {
-        seenTypes.add(pt);
-        productTypes.push(pt);
-      }
-    }
-    // Ensure __misc__ is always present
-    if (!seenTypes.has('__misc__')) productTypes.push('__misc__');
-
     // Fetch saved rates
     const { data: rateRows, error: rateError } = await supabase
       .from('indubindu_wages_rates')
       .select('item_category, rate');
 
     if (rateError) throw rateError;
+
+    // Build ordered, canonical, de-duped product type list; blank → '__misc__'.
+    // This keeps Shopify variants such as kurta_set, KurtaSet, KURTA_SET,
+    // and "kurta set" in one wage bucket instead of falling to Miscellaneous.
+    const seenTypes = new Set<string>();
+    const productTypes: string[] = [];
+    for (const row of [...(productRows || []), ...(itemRows || [])]) {
+      const pt = canonicalProductType(row.product_type);
+      if (!seenTypes.has(pt)) {
+        seenTypes.add(pt);
+        productTypes.push(pt);
+      }
+    }
+
+    // Include any saved rate categories that aren't in active items/products
+    for (const row of (rateRows || [])) {
+      const decoded = decodeKey(String(row.item_category));
+      if (decoded) {
+        const pt = decoded.productType;
+        if (!seenTypes.has(pt)) {
+          seenTypes.add(pt);
+          productTypes.push(pt);
+        }
+      }
+    }
+
+    // Ensure __misc__ is always present
+    if (!seenTypes.has('__misc__')) {
+      seenTypes.add('__misc__');
+      productTypes.push('__misc__');
+    }
 
     // Build nested rates map: { stitching: { KURTAS: 0, ... }, cutting: {...}, qc: {...} }
     const rates: Record<WageRole, Record<string, number>> = {

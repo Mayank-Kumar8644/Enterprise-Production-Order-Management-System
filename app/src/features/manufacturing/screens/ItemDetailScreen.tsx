@@ -137,7 +137,9 @@ const mapTimelineRows = (item: ManufacturingItem) => {
       ...entry,
       stageLabel: STAGE_LABELS[entry.stage] || entry.stage,
       timeLabel: formatTimelineStamp(entry),
-      actorLabel: entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+      actorLabel: entry.workerName
+        || (entry.workerId && Number(entry.workerId) === Number(item.assignedWorkerId || 0) ? item.assignedWorkerName : '')
+        || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
     }));
 };
 

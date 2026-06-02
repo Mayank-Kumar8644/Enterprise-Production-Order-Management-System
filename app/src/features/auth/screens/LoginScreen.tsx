@@ -13,6 +13,8 @@ import { Colors, Radius, Typography } from '../../../theme';
 import auth, { GoogleAuthProvider } from '@react-native-firebase/auth';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 
+import { apiRuntimeMode } from '../../../api/client';
+
 const DEFAULT_GOOGLE_WEB_CLIENT_ID = '910019532940-iledprjjihuv9v07u96top2v421h5jec.apps.googleusercontent.com';
 const googleWebClientId = String(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || process.env.EXPO_PUBLIC_CLIENT_ID || DEFAULT_GOOGLE_WEB_CLIENT_ID).trim();
 const getNativeGoogleAuth = () => NativeModules.InduGoogleAuth as undefined | {
@@ -116,7 +118,22 @@ export const LoginScreen = () => {
 
   const { login } = useAuthStore();
 
+  useEffect(() => {
+    if (apiRuntimeMode === 'blocked') {
+      Alert.alert(
+        'Configuration Block',
+        'Live API is not configured and this release build is blocked from using offline mock data. Please contact your manager.',
+        [],
+        { cancelable: false }
+      );
+    }
+  }, []);
+
   const handleGoogleSignIn = async () => {
+    if (apiRuntimeMode === 'blocked') {
+      Alert.alert('Configuration Blocked', 'This build cannot run because the API URL is missing and mock data is disabled.');
+      return;
+    }
     if (!googleSignInEnabled) {
       Alert.alert('Google sign-in unavailable', 'Google client ID is missing from the build.');
       return;
@@ -190,7 +207,7 @@ export const LoginScreen = () => {
               <TouchableOpacity
                 style={[s.googlePrimaryBtn, loading && s.btnLoading]}
                 onPress={handleGoogleSignIn}
-                disabled={loading}
+                disabled={loading || apiRuntimeMode === 'blocked'}
                 activeOpacity={0.9}
               >
                 <GoogleMark />
@@ -199,8 +216,14 @@ export const LoginScreen = () => {
             </View>
 
             <View style={s.footer}>
-              <Text style={s.footerText}>Version 2.4.1 (Production Build)</Text>
-              <Text style={s.footerSub}>Shopify data active</Text>
+              <Text style={s.footerText}>Version 2.4.1</Text>
+              <Text style={s.footerSub}>
+                {apiRuntimeMode === 'remote'
+                  ? 'Server: ' + (process.env.EXPO_PUBLIC_API_URL || 'Live Production')
+                  : (apiRuntimeMode === 'local-adapter'
+                      ? 'Mode: Mock / Offline Test'
+                      : 'Live API Missing - BLOCKED')}
+              </Text>
             </View>
 
             {loading ? (
