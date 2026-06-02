@@ -3056,6 +3056,167 @@ const getPathParts = (pathname: string) => pathname
 
 const handleGet = async (db: MockDatabase, pathname: string, url: URL, config: AxiosRequestConfig) => {
   const parts = getPathParts(pathname);
+  if (pathname === '/lookup') {
+    const rawToken = url.searchParams.get('token') || '';
+    const raw = String(rawToken || '').trim();
+    if (!raw) {
+      throw createError(config, 400, 'Token parameter is required');
+    }
+
+    const toOrderIdLocal = (value: string) => {
+      const token = String(value || '').trim().toUpperCase();
+      if (!token) return null;
+      if (/^O-\d+$/.test(token)) return token;
+      if (/^#\d+$/.test(token)) return `O-${token.slice(1)}`;
+      if (/^\d+$/.test(token)) return `O-${token}`;
+      return null;
+    };
+
+    const decodeSafeLocal = (value: string) => {
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    };
+
+    const parseOrderItemScanLocal = (value: string) => {
+      const compact = String(value || '').trim().replace(/\s+/g, '').toUpperCase();
+      const match = compact.match(/^([A-Z0-9#-]+)[\-_|:/]+(MI-[A-Z0-9-]+)$/i);
+      if (!match) return null;
+
+      const orderId = toOrderIdLocal(match[1]) || match[1];
+      const itemId = String(match[2] || '').toUpperCase();
+      if (!orderId || !itemId) return null;
+      return {
+        orderId,
+        itemId,
+        canonicalBarcode: `${orderId}-${itemId}`,
+      };
+    };
+
+    const extractScanTokensLocal = (value: string) => {
+      const tokens = new Set<string>();
+
+      const pushToken = (entry: string | null | undefined) => {
+        const token = String(entry || '').trim();
+        if (!token) return;
+
+        const compact = token.replace(/\s+/g, '');
+        const decoded = decodeSafeLocal(token);
+        const decodedCompact = decoded.replace(/\s+/g, '');
+        const stripped = stripPieceSuffix(token);
+        const strippedCompact = stripped.replace(/\s+/g, '');
+        const decodedStripped = stripPieceSuffix(decoded);
+        const decodedStrippedCompact = decodedStripped.replace(/\s+/g, '');
+
+        [
+          token,
+          compact,
+          token.toUpperCase(),
+          compact.toUpperCase(),
+          decoded,
+          decodedCompact,
+          decoded.toUpperCase(),
+          decodedCompact.toUpperCase(),
+          stripped,
+          strippedCompact,
+          stripped.toUpperCase(),
+          strippedCompact.toUpperCase(),
+          decodedStripped,
+          decodedStrippedCompact,
+          decodedStripped.toUpperCase(),
+          decodedStrippedCompact.toUpperCase(),
+        ]
+          .filter(Boolean)
+          .forEach((candidate) => tokens.add(candidate));
+      };
+
+      pushToken(value);
+
+      try {
+        const urlObj = new URL(String(value || '').trim());
+        const scanParamKeys = ['barcode', 'code', 'item', 'itemId', 'id', 'token', 'qr', 'value'];
+        scanParamKeys.forEach((key) => pushToken(urlObj.searchParams.get(key)));
+
+        const parts = urlObj.pathname.split('/').filter(Boolean);
+        if (parts.length > 0) {
+          pushToken(parts[parts.length - 1]);
+        }
+        if (parts.length > 1) {
+          pushToken(parts[parts.length - 2]);
+        }
+      } catch {
+        // not a URL
+      }
+
+      return Array.from(tokens);
+    };
+
+    const extractedTokens = extractScanTokensLocal(raw);
+    const compact = raw.replace(/\s+/g, '');
+    const upper = compact.toUpperCase();
+    const parsedPair = extractedTokens
+      .map((token) => parseOrderItemScanLocal(token))
+      .find((value) => !!value) || null;
+
+    const itemCandidates = Array.from(new Set([
+      ...extractedTokens,
+      parsedPair?.itemId,
+      parsedPair?.canonicalBarcode,
+    ].filter(Boolean) as string[]));
+
+    const orderCandidates = new Set<string>();
+    extractedTokens.forEach((token) => {
+      const orderToken = toOrderIdLocal(token);
+      if (orderToken) orderCandidates.add(orderToken);
+    });
+    const directOrder = toOrderIdLocal(upper);
+    if (directOrder) orderCandidates.add(directOrder);
+    if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
+
+    // 1. Prioritize order lookup first if no item match detected and order candidates exist
+    if (!parsedPair && orderCandidates.size > 0) {
+      for (const orderId of orderCandidates) {
+        const resolvedOrder = getOrderByLookup(db, orderId);
+        if (resolvedOrder) {
+          return createResponse(config, 200, {
+            type: 'order',
+            order: normalizeOrder(db, resolvedOrder),
+            orderId: orderId,
+          });
+        }
+      }
+    }
+
+    // 2. Look up items
+    for (const candidate of itemCandidates) {
+      const resolvedItem = getItemByIdOrBarcode(db, candidate);
+      if (resolvedItem) {
+        const resolvedBarcode = String(resolvedItem.barcode || candidate).trim();
+        return createResponse(config, 200, {
+          type: 'item',
+          item: normalizeItem(db, resolvedItem),
+          barcode: resolvedBarcode,
+        });
+      }
+    }
+
+    // 3. Fallback to order lookup
+    for (const orderId of orderCandidates) {
+      const resolvedOrder = getOrderByLookup(db, orderId);
+      if (resolvedOrder) {
+        return createResponse(config, 200, {
+          type: 'order',
+          order: normalizeOrder(db, resolvedOrder),
+          orderId: orderId,
+        });
+      }
+    }
+
+    throw createError(config, 404, 'Item or order not found');
+  }
+
   if (pathname === '/stats') return createResponse(config, 200, buildStats(db));
   if (pathname === '/orders') {
     const search = String(url.searchParams.get('search') || '').trim();

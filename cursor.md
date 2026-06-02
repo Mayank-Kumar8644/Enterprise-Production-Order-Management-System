@@ -214,6 +214,24 @@ GitHub: `YashMahawa/InduBindu` branch `main`
 
 ---
 
+## Prompt 7 — Unified Backend Lookup Service & Synchronous Scanner Locking
+
+**What you asked**
+
+- Read `jules5.md` and implement relevant fixes to make barcode scanning fast and error free (excluding offline queues or DB syncs).
+- Verify Next.js and React Native type checking.
+- Commit all changes and push to GitHub.
+
+**What was done**
+
+- Created a unified lookup API endpoint `GET /api/lookup` in Next.js backend at `web-admin/app/api/lookup/route.ts` to parse raw scanner codes and query item and order databases in a single prioritized pass.
+- Added a mirroring `/lookup` route handler to the React Native local mock adapter `handleGet` inside `app/src/mock/mockBackend.ts` to keep local testing aligned with production.
+- Refactored `ScannerScreen.tsx`'s `runLookup` function to make exactly **one API call** to `/lookup`, replacing the sequential client loops that made up to 170+ network requests per scan.
+- Integrated a synchronous ref-based lock (`scanningRef = useRef(false)`) inside `ScannerScreen.tsx` to completely eliminate double scan triggers from the camera sensor.
+- Verified compilation and TypeScript type checking on both `web-admin` and `app` workspaces successfully.
+
+---
+
 ## Git commits reference (this session)
 
 | Commit | Summary |
@@ -224,3 +242,4 @@ GitHub: `YashMahawa/InduBindu` branch `main`
 | `5635a71` | App: cancellation notice product images |
 | `c65f047` | Web: timeline queue-stage display + context §53 |
 | `b6cd4aa` | Web/App: wages rates normalization standardization, auto-rebuild cancellation compensation |
+| Pending | Web/App: unified lookup service and synchronous scanner ref lock |

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Linking } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -14,6 +14,7 @@ import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCan
 export const ScannerScreen = () => {
   const [permission, requestPermission] = useCameraPermissions();
   const [scanned, setScanned] = useState(false);
+  const scanningRef = useRef(false);
   const [blockedNotice, setBlockedNotice] = useState<{ title: string; message: string } | null>(null);
   const navigation = useNavigation<any>();
   const markScan = useScanStore(state => state.markScan);
@@ -26,6 +27,7 @@ export const ScannerScreen = () => {
   };
   const resumeBlockedScan = () => {
     setBlockedNotice(null);
+    scanningRef.current = false;
     setScanned(false);
   };
 
@@ -127,6 +129,8 @@ export const ScannerScreen = () => {
   };
 
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
+    if (scanningRef.current) return;
+    scanningRef.current = true;
     setScanned(true);
     const raw = String(data || '').trim();
     const extractedTokens = extractScanTokens(raw);
@@ -136,6 +140,7 @@ export const ScannerScreen = () => {
     const { user } = useAuthStore.getState();
     const resumeScan = () => {
       setBlockedNotice(null);
+      scanningRef.current = false;
       setScanned(false);
     };
     const alertAndResume = (title: string, message: string) => {
@@ -275,77 +280,29 @@ export const ScannerScreen = () => {
     };
 
     const runLookup = async () => {
-      const parsedPair = extractedTokens
-        .map((token) => parseOrderItemScan(token))
-        .find((value) => !!value) || null;
-
       if (!compact && extractedTokens.length === 0) {
         return true;
       }
-
-      const itemCandidates = Array.from(new Set([
-        ...extractedTokens,
-        parsedPair?.itemId,
-        parsedPair?.canonicalBarcode,
-      ].filter(Boolean) as string[]));
-      const orderCandidates = new Set<string>();
-      extractedTokens.forEach((token) => {
-        const orderToken = toOrderId(token);
-        if (orderToken) orderCandidates.add(orderToken);
-      });
-      const directOrder = toOrderId(upper);
-      if (directOrder) orderCandidates.add(directOrder);
-      if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
-
-      const tryOrderCandidates = async () => {
-        for (const orderId of orderCandidates) {
-          try {
-            const orderResponse = await apiClient.get(`/orders/${encodeURIComponent(orderId)}`);
-            const resolvedOrder = orderResponse.data?.order || orderResponse.data;
-            if (isOrderCancelled(resolvedOrder)) {
-              showBlockedNotice('Order cancelled', cancelledOrderMessage(resolvedOrder));
+      try {
+        const response = await apiClient.get('/lookup', { params: { token: raw } });
+        if (response.data) {
+          const { type, item, barcode, order, orderId } = response.data;
+          if (type === 'item' && item) {
+            return await validateAndProcessItem(item, barcode);
+          }
+          if (type === 'order' && order) {
+            if (isOrderCancelled(order)) {
+              showBlockedNotice('Order cancelled', cancelledOrderMessage(order));
               return true;
             }
             markScan(orderId, 'scanner');
             navigation.replace('OrderDetailScreen', { orderId });
             return true;
-          } catch {
-            // continue until exhausted
           }
         }
-        return false;
-      };
-
-      if (!parsedPair && orderCandidates.size > 0) {
-        const orderFound = await tryOrderCandidates();
-        if (orderFound) return true;
+      } catch (err) {
+        // fall through to refresh active db retry
       }
-
-      for (const candidate of itemCandidates) {
-        try {
-          const response = await apiClient.get(`/items/${encodeURIComponent(candidate)}`);
-          const resolvedItem = response.data?.item || response.data;
-          const resolvedBarcode = String(resolvedItem?.barcode || candidate).trim();
-          if (resolvedItem?.id) {
-            return await validateAndProcessItem(resolvedItem, resolvedBarcode);
-          }
-        } catch {
-          // continue to fallback checks
-        }
-
-        try {
-          const response = await apiClient.get('/items', { params: { barcode: candidate } });
-          const firstMatch = Array.isArray(response.data) ? response.data[0] : undefined;
-          if (firstMatch?.id) {
-            return await validateAndProcessItem(firstMatch, String(firstMatch.barcode || parsedPair?.canonicalBarcode || candidate).trim());
-          }
-        } catch {
-          // continue to fallback checks
-        }
-      }
-
-      if (await tryOrderCandidates()) return true;
-
       return false;
     };
 
@@ -357,6 +314,7 @@ export const ScannerScreen = () => {
     if (refreshedFound) return;
 
     Alert.alert('Not found', 'No matching item or order was found for this code.');
+    scanningRef.current = false;
     setScanned(false);
   };
 
