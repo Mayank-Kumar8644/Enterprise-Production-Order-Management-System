@@ -3,6 +3,7 @@ import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './en
 import type { AppState, DashboardStats, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
+import { getWorkerItemEarningRate } from './state';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 export let supabase: SupabaseClient | null = null;
@@ -2198,22 +2199,78 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
 
   const baseWorkers = listWorkers(workerSourceState);
   const wageKeys = rollingTwoMonthKeys();
-  const wageRows = wageKeys.length
-    ? await getWorkerWageDailyRowsFromDb(wageKeys[0], wageKeys[wageKeys.length - 1]).catch((err) => {
-      console.warn('[wages] Falling back to timeline-derived worker metrics:', (err as Error).message);
-      return [] as WorkerWageDailyRow[];
-    })
-    : [];
+  
+  // Fetch active wages rates
+  let dbRates: any = [];
+  try {
+    if (supabase) {
+      const { data } = await supabase.from('indubindu_wages_rates').select('item_category, rate');
+      dbRates = data || [];
+    }
+  } catch (err) {
+    console.warn('Failed to load wages rates in listDashboardMetricsFromDb:', err);
+  }
+  const ratesMap: Record<string, number> = {};
+  dbRates.forEach((row: any) => {
+    ratesMap[row.item_category] = Number(row.rate || 0);
+  });
+
+  // Fetch worker wage events for the rolling 2-month window
+  let wageEvents: any[] = [];
+  if (wageKeys.length && supabase) {
+    try {
+      const { data } = await supabase
+        .from('indubindu_worker_wage_events')
+        .select('worker_id, item_id, work_date, stage')
+        .gte('work_date', wageKeys[0])
+        .lte('work_date', wageKeys[wageKeys.length - 1])
+        .limit(10000);
+      wageEvents = data || [];
+    } catch (err) {
+      console.warn('Failed to load wage events in listDashboardMetricsFromDb:', err);
+    }
+  }
+
+  // Get unique item details for these events to look up product types
+  const eventItemIds = [...new Set(wageEvents.map((e: any) => String(e.item_id || '').trim()))].filter(Boolean);
+  let eventItems: any[] = [];
+  if (eventItemIds.length > 0) {
+    try {
+      eventItems = await selectRowsByIds('indubindu_order_items', eventItemIds, 'id, product_type, product_name, sku, raw');
+    } catch (err) {
+      console.warn('Failed to load order items in listDashboardMetricsFromDb:', err);
+    }
+  }
+  const eventItemMap = new Map(eventItems.map((item: any) => [String(item.id || '').trim(), item]));
+
+  // Build mapping of workerId to their role
+  const workerRoleById = new Map<number, string>();
+  baseWorkers.forEach((w: any) => {
+    workerRoleById.set(Number(w.id), w.role || '');
+  });
+
   const wageRowsByWorker = new Map<number, Map<string, { completedItems: number; earnings: number }>>();
-  wageRows.forEach((row) => {
-    const workerId = Number(row.worker_id || 0);
-    const workDate = normalizeText(row.work_date).slice(0, 10);
+  wageEvents.forEach((event: any) => {
+    const workerId = Number(event.worker_id || 0);
+    const workDate = String(event.work_date || '').slice(0, 10);
     if (!workerId || !workDate) return;
+
+    const workerRole = workerRoleById.get(workerId) || '';
+    const dbItem = eventItemMap.get(String(event.item_id || '').trim()) || {};
+    const item = {
+      id: String(dbItem.id || ''),
+      productType: dbItem.product_type || dbItem.raw?.productType || undefined,
+      productName: dbItem.product_name || dbItem.raw?.productName || '',
+      sku: dbItem.sku || dbItem.raw?.sku || '',
+    };
+    const rate = getWorkerItemEarningRate(workerRole, item, ratesMap);
+    const earnings = rate < 0 ? 0 : rate;
+
     const workerRows = wageRowsByWorker.get(workerId) || new Map<string, { completedItems: number; earnings: number }>();
-    workerRows.set(workDate, {
-      completedItems: Math.max(0, Number(row.completed_items || 0)),
-      earnings: Math.max(0, Number(row.earnings || 0)),
-    });
+    const existing = workerRows.get(workDate) || { completedItems: 0, earnings: 0 };
+    existing.completedItems += 1;
+    existing.earnings += earnings;
+    workerRows.set(workDate, existing);
     wageRowsByWorker.set(workerId, workerRows);
   });
   const todayKey = wageKeys[wageKeys.length - 1] || dateKey(getIstNow());
@@ -2747,20 +2804,38 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
   getSupabase();
   if (!supabase || !workerId) return [];
 
-  const { data: events, error: eventsError } = await supabase
-    .from('indubindu_worker_wage_events')
-    .select('item_id, order_id, order_number, worker_id, worker_name, stage, earnings, completed_at, work_date')
-    .eq('worker_id', workerId)
-    .order('completed_at', { ascending: false })
-    .limit(limit);
+  const [eventsResult, workerDataResult, ratesDataResult] = await Promise.all([
+    supabase
+      .from('indubindu_worker_wage_events')
+      .select('item_id, order_id, order_number, worker_id, worker_name, stage, earnings, completed_at, work_date')
+      .eq('worker_id', workerId)
+      .order('completed_at', { ascending: false })
+      .limit(limit),
+    supabase
+      .from('indubindu_team_users')
+      .select('role')
+      .eq('id', workerId)
+      .maybeSingle(),
+    supabase
+      .from('indubindu_wages_rates')
+      .select('item_category, rate'),
+  ]);
 
-  if (eventsError) {
-    if (okTableMissing(eventsError)) return [];
-    throw new Error(eventsError.message);
+  if (eventsResult.error) {
+    if (okTableMissing(eventsResult.error)) return [];
+    throw new Error(eventsResult.error.message);
   }
 
-  const wageEvents = events || [];
+  const wageEvents = eventsResult.data || [];
   if (!wageEvents.length) return [];
+
+  const workerRole = workerDataResult.data?.role || '';
+  const ratesMap: Record<string, number> = {};
+  if (ratesDataResult.data) {
+    ratesDataResult.data.forEach((row: any) => {
+      ratesMap[row.item_category] = Number(row.rate || 0);
+    });
+  }
 
   const itemIds = wageEvents.map((event: any) => String(event.item_id || '').trim()).filter(Boolean);
   const itemRows = await selectRowsByIds('indubindu_order_items', itemIds, '*');
@@ -2814,9 +2889,11 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
         orderPaymentType: raw.orderPaymentType || order.payment_type,
       },
     });
+    
+    const computedEarnings = getWorkerItemEarningRate(workerRole, mapped, ratesMap);
     completedItemsById.set(eventItemId, {
       ...mapped,
-      ledgerEarnings: Math.max(0, Number(event.earnings || 0)),
+      ledgerEarnings: computedEarnings < 0 ? 0 : computedEarnings,
       ledgerWorkDate: String(event.work_date || '').slice(0, 10) || undefined,
     });
   });

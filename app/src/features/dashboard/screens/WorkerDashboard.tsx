@@ -302,9 +302,6 @@ export const WorkerDashboard = () => {
   // Direct productType lookup via mockBackend — returns -1 for handwork (wages hidden)
   const isHandwork = user?.role === 'handwork';
   const getMobileItemEarning = (item: ManufacturingItem) => {
-    if (Number.isFinite(Number((item as any).ledgerEarnings))) {
-      return Math.max(0, Number((item as any).ledgerEarnings || 0));
-    }
     const rate = getWorkerItemEarningRate(user?.role as any, item);
     return rate < 0 ? 0 : rate; // -1 sentinel for handwork → 0 for sum purposes
   };

@@ -1,6 +1,7 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { getSupabase } from '@/lib/server/normalizedDb';
+import { getWorkerItemEarningRate } from '@/lib/server/state';
 
 export async function GET(request: Request, { params }: { params: { workerId: string } }) {
   const auth = await requireRoles(request, ['admin', 'manager', 'cutting', 'tailor', 'handwork', 'qc', 'packing']);
@@ -34,19 +35,15 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     const istStartOfRolling = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
     const startOfRollingStr = dateKey(istStartOfRolling);
 
-    const [teamUserResult, dailyWagesResult, assignedItemsResult, wageEventsResult] = await Promise.all([
+    const [teamUserResult, ratesResult, assignedItemsResult, wageEventsResult] = await Promise.all([
       supabase
         .from('indubindu_team_users')
         .select('id, name, role, phone, email, employee_id, bank_id, is_active')
         .eq('id', workerId)
         .maybeSingle(),
       supabase
-        .from('indubindu_worker_daily_wages')
-        .select('work_date, completed_items, earnings')
-        .eq('worker_id', workerId)
-        .gte('work_date', startOfRollingStr)
-        .lte('work_date', endOfRollingStr)
-        .order('work_date', { ascending: true }),
+        .from('indubindu_wages_rates')
+        .select('item_category, rate'),
       supabase
         .from('indubindu_order_items')
         .select('id, order_id, order_number, product_name, sku, size, workflow_status, product_type, raw')
@@ -63,72 +60,20 @@ export async function GET(request: Request, { params }: { params: { workerId: st
 
     if (teamUserResult.error) throw new Error(teamUserResult.error.message);
     if (!teamUserResult.data) return fail('Worker not found.', 404);
-    if (dailyWagesResult.error) throw new Error(dailyWagesResult.error.message);
+    if (ratesResult.error) throw new Error(ratesResult.error.message);
     if (assignedItemsResult.error) throw new Error(assignedItemsResult.error.message);
     if (wageEventsResult.error) throw new Error(wageEventsResult.error.message);
 
     const teamUser = teamUserResult.data;
-    const dailyWages = dailyWagesResult.data || [];
     const assignedItems = assignedItemsResult.data || [];
     const wageEvents = wageEventsResult.data || [];
 
-    // Construct daily series for the rolling window
-
-    const wageKeys: string[] = [];
-    for (const cursor = new Date(istStartOfRolling); cursor <= istNow; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
-      wageKeys.push(dateKey(cursor));
-    }
-
-    const wageRowsByDate = new Map<string, { completedItems: number; earnings: number }>();
-    (dailyWages || []).forEach((row: any) => {
-      const dateStr = String(row.work_date).slice(0, 10);
-      wageRowsByDate.set(dateStr, {
-        completedItems: Math.max(0, Number(row.completed_items || 0)),
-        earnings: Math.max(0, Number(row.earnings || 0)),
+    const ratesMap: Record<string, number> = {};
+    if (ratesResult.data) {
+      ratesResult.data.forEach((row: any) => {
+        ratesMap[row.item_category] = Number(row.rate || 0);
       });
-    });
-
-    const dailySeries = wageKeys.map((key) => ({
-      date: key,
-      completedItems: wageRowsByDate.get(key)?.completedItems || 0,
-      earnings: wageRowsByDate.get(key)?.earnings || 0,
-    }));
-
-    const todayKey = wageKeys[wageKeys.length - 1] || dateKey(new Date());
-    const weekKeys = new Set(wageKeys.slice(-7));
-    const currentMonthPrefix = todayKey.slice(0, 7);
-    const prevMonthDate = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
-    const previousMonthPrefix = dateKey(prevMonthDate).slice(0, 7);
-
-    const earningsToday = wageRowsByDate.get(todayKey)?.earnings || 0;
-    const completedToday = wageRowsByDate.get(todayKey)?.completedItems || 0;
-    const earningsWeek = dailySeries.reduce((sum, row) => weekKeys.has(row.date) ? sum + row.earnings : sum, 0);
-    const earningsMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.earnings : sum, 0);
-    const earningsPrevMonth = dailySeries.reduce((sum, row) => row.date.startsWith(previousMonthPrefix) ? sum + row.earnings : sum, 0);
-    const completedMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.completedItems : sum, 0);
-    const completedPrevMonth = dailySeries.reduce((sum, row) => row.date.startsWith(previousMonthPrefix) ? sum + row.completedItems : sum, 0);
-    const productivityBase = completedMonth + Math.max(0, assignedItems.length);
-    const productivityScore = productivityBase ? Math.round((completedMonth / productivityBase) * 100) : 0;
-
-    const worker = {
-      id: Number(teamUser.id),
-      name: String(teamUser.name || '').trim(),
-      role: teamUser.role,
-      phone: teamUser.phone || undefined,
-      email: teamUser.email || undefined,
-      employeeId: teamUser.employee_id || undefined,
-      bankId: teamUser.bank_id || undefined,
-      isActive: teamUser.is_active !== false,
-      completedToday,
-      earningsToday,
-      earningsWeek,
-      earningsMonth,
-      earningsPrevMonth,
-      completedMonth,
-      completedPrevMonth,
-      productivityScore,
-      dailySeries,
-    };
+    }
 
     const completedItemIds = [...new Set(wageEvents.map((e: any) => e.item_id))].filter(Boolean);
     const activeOrderIds = assignedItems.map((item: any) => item.order_id).filter(Boolean);
@@ -212,6 +157,10 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       };
       const order = orderById.get(String(event.order_id));
       const completedAt = String(event.completed_at || '');
+      
+      const computedEarnings = getWorkerItemEarningRate(teamUser.role, item, ratesMap);
+      const earnings = computedEarnings < 0 ? 0 : computedEarnings;
+
       return {
         order: {
           id: String(event.order_id || item.orderId || ''),
@@ -224,12 +173,71 @@ export async function GET(request: Request, { params }: { params: { workerId: st
           stage: String(event.stage || ''),
           completedAt,
           workerId,
-          workerName: worker.name,
+          workerName: teamUser.name,
+          workDate: String(event.work_date || '').slice(0, 10),
         },
         stamp: Date.parse(completedAt) || 0,
-        earnings: Math.max(0, Number(event.earnings || 0)),
+        earnings,
       };
     });
+
+    // Aggregation of events by work_date
+    const wageRowsByDate = new Map<string, { completedItems: number; earnings: number }>();
+    workerEvents.forEach((ev: any) => {
+      const dateStr = ev.entry.workDate || ev.entry.completedAt.slice(0, 10) || '';
+      if (!dateStr) return;
+      const existing = wageRowsByDate.get(dateStr) || { completedItems: 0, earnings: 0 };
+      existing.completedItems += 1;
+      existing.earnings += ev.earnings;
+      wageRowsByDate.set(dateStr, existing);
+    });
+
+    const wageKeys: string[] = [];
+    for (const cursor = new Date(istStartOfRolling); cursor <= istNow; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+      wageKeys.push(dateKey(cursor));
+    }
+
+    const dailySeries = wageKeys.map((key) => ({
+      date: key,
+      completedItems: wageRowsByDate.get(key)?.completedItems || 0,
+      earnings: wageRowsByDate.get(key)?.earnings || 0,
+    }));
+
+    const todayKey = wageKeys[wageKeys.length - 1] || dateKey(new Date());
+    const weekKeys = new Set(wageKeys.slice(-7));
+    const currentMonthPrefix = todayKey.slice(0, 7);
+    const prevMonthDate = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
+    const previousMonthPrefix = dateKey(prevMonthDate).slice(0, 7);
+
+    const earningsToday = wageRowsByDate.get(todayKey)?.earnings || 0;
+    const completedToday = wageRowsByDate.get(todayKey)?.completedItems || 0;
+    const earningsWeek = dailySeries.reduce((sum, row) => weekKeys.has(row.date) ? sum + row.earnings : sum, 0);
+    const earningsMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.earnings : sum, 0);
+    const earningsPrevMonth = dailySeries.reduce((sum, row) => row.date.startsWith(previousMonthPrefix) ? sum + row.earnings : sum, 0);
+    const completedMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.completedItems : sum, 0);
+    const completedPrevMonth = dailySeries.reduce((sum, row) => row.date.startsWith(previousMonthPrefix) ? sum + row.completedItems : sum, 0);
+    const productivityBase = completedMonth + Math.max(0, assignedItems.length);
+    const productivityScore = productivityBase ? Math.round((completedMonth / productivityBase) * 100) : 0;
+
+    const worker = {
+      id: Number(teamUser.id),
+      name: String(teamUser.name || '').trim(),
+      role: teamUser.role,
+      phone: teamUser.phone || undefined,
+      email: teamUser.email || undefined,
+      employeeId: teamUser.employee_id || undefined,
+      bankId: teamUser.bank_id || undefined,
+      isActive: teamUser.is_active !== false,
+      completedToday,
+      earningsToday,
+      earningsWeek,
+      earningsMonth,
+      earningsPrevMonth,
+      completedMonth,
+      completedPrevMonth,
+      productivityScore,
+      dailySeries,
+    };
 
     const mappedOrders = orders.map((order: any) => ({
       id: String(order.id),
