@@ -66,7 +66,7 @@ export const WorkerDashboard = () => {
   const [activeTab, setActiveTab] = useState<'queue' | 'insights'>('queue');
   const [completedItems, setCompletedItems] = useState<ManufacturingItem[]>([]);
   const [completedLoading, setCompletedLoading] = useState(false);
-  const [periodFilter, setPeriodFilter] = useState<'today' | 'week' | 'month'>('today');
+  const [periodFilter, setPeriodFilter] = useState<'today' | 'week' | 'month' | 'prevMonth'>('today');
   const [completedSearch, setCompletedSearch] = useState('');
   const [completedPage, setCompletedPage] = useState(1);
   const [cancellationNotices, setCancellationNotices] = useState<WorkerCancellationNotice[]>([]);
@@ -264,11 +264,27 @@ export const WorkerDashboard = () => {
     return startOfWeek.toISOString().slice(0, 10);
   };
 
-  const getStartOfMonthKolkata = () => {
+  const getKolkataMonthParts = () => {
     const now = new Date();
     const kolkataTime = new Date(now.getTime() + 19800000);
-    return `${kolkataTime.toISOString().slice(0, 7)}-01`;
+    const year = kolkataTime.getUTCFullYear();
+    const month = kolkataTime.getUTCMonth();
+    const monthNames = ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'];
+    const currentMonthPrefix = `${year}-${String(month + 1).padStart(2, '0')}`;
+    const prevMonthDate = new Date(Date.UTC(year, month - 1, 1));
+    const previousMonthPrefix = `${prevMonthDate.getUTCFullYear()}-${String(prevMonthDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    return {
+      currentMonthPrefix,
+      previousMonthPrefix,
+      currentMonthLabel: monthNames[month] || 'MONTH',
+      previousMonthLabel: monthNames[prevMonthDate.getUTCMonth()] || 'PREV',
+      startOfCurrentMonth: `${currentMonthPrefix}-01`,
+      startOfPreviousMonth: `${previousMonthPrefix}-01`,
+      endOfPreviousMonth: `${currentMonthPrefix}-01`,
+    };
   };
+
+  const getStartOfMonthKolkata = () => getKolkataMonthParts().startOfCurrentMonth;
 
   const todayStamp = () => {
     const now = new Date();
@@ -277,6 +293,8 @@ export const WorkerDashboard = () => {
   };
 
   const getItemWorkerCompletionDate = (item: ManufacturingItem, workerId: number) => {
+    const ledgerWorkDate = String((item as any).ledgerWorkDate || '').trim();
+    if (ledgerWorkDate) return ledgerWorkDate.slice(0, 10);
     const completionEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === workerId && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
     return completionEntry?.completedAt ? getKolkataLocalDateString(completionEntry.completedAt) : '';
   };
@@ -316,9 +334,19 @@ export const WorkerDashboard = () => {
     });
   }, [completedItems, effectiveWorkerId]);
 
+  const monthParts = useMemo(() => getKolkataMonthParts(), []);
   const todayStampStr = todayStamp();
   const startOfWeekStr = getStartOfWeekKolkata();
-  const startOfMonthStr = getStartOfMonthKolkata();
+  const startOfMonthStr = monthParts.startOfCurrentMonth;
+  const startOfPrevMonthStr = monthParts.startOfPreviousMonth;
+  const endOfPrevMonthStr = monthParts.endOfPreviousMonth;
+
+  const completedPrevMonthItems = useMemo(() => {
+    return completedItems.filter(item => {
+      const compDate = getItemWorkerCompletionDate(item, effectiveWorkerId || 0);
+      return compDate && compDate >= startOfPrevMonthStr && compDate < endOfPrevMonthStr;
+    });
+  }, [completedItems, effectiveWorkerId, startOfPrevMonthStr, endOfPrevMonthStr]);
 
   const getKolkataDateFromIso = (iso: string) => {
     const date = new Date(iso);
@@ -326,47 +354,66 @@ export const WorkerDashboard = () => {
     return new Date(date.getTime() + 19800000).toISOString().slice(0, 10);
   };
 
-  const todayEarnings = useMemo(() => {
-    const normal = completedTodayItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
-    const completedItemIds = new Set(completedTodayItems.map((item) => item.id));
+  const summarizeEarnings = useCallback((
+    items: ManufacturingItem[],
+    periodStart: string,
+    periodEnd?: string,
+    exactDay = false,
+  ) => {
+    const completedItemIds = new Set(items.map((item) => item.id));
+    const normal = items.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
     const cancelled = cancellationHistory
       .filter(n => !completedItemIds.has(n.itemId))
-      .filter(n => getKolkataDateFromIso(n.cancelledAt) === todayStampStr)
+      .filter(n => {
+        const d = getKolkataDateFromIso(n.cancelledAt);
+        if (!d) return false;
+        if (periodEnd) return d >= periodStart && d < periodEnd;
+        if (exactDay) return d === periodStart;
+        return d >= periodStart;
+      })
       .reduce((sum, n) => sum + n.compensationEarnings, 0);
     return normal + cancelled;
-  }, [completedTodayItems, cancellationHistory]);
+  }, [cancellationHistory]);
+
+  const todayEarnings = useMemo(() => {
+    const fromProfile = Number(myProfile?.earningsToday || 0);
+    const computed = summarizeEarnings(completedTodayItems, todayStampStr, undefined, true);
+    return Math.max(fromProfile, computed);
+  }, [completedTodayItems, myProfile?.earningsToday, summarizeEarnings, todayStampStr]);
 
   const weekEarnings = useMemo(() => {
-    const normal = completedWeekItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
-    const completedItemIds = new Set(completedWeekItems.map((item) => item.id));
-    const cancelled = cancellationHistory
-      .filter(n => !completedItemIds.has(n.itemId))
-      .filter(n => {
-        const d = getKolkataDateFromIso(n.cancelledAt);
-        return d && d >= startOfWeekStr;
-      })
-      .reduce((sum, n) => sum + n.compensationEarnings, 0);
-    return normal + cancelled;
-  }, [completedWeekItems, cancellationHistory]);
+    const fromProfile = Number(myProfile?.earningsWeek || 0);
+    const computed = summarizeEarnings(completedWeekItems, startOfWeekStr);
+    return Math.max(fromProfile, computed);
+  }, [completedWeekItems, myProfile?.earningsWeek, summarizeEarnings, startOfWeekStr]);
 
   const monthEarnings = useMemo(() => {
-    const normal = completedMonthItems.reduce((sum, item) => sum + getMobileItemEarning(item), 0);
-    const completedItemIds = new Set(completedMonthItems.map((item) => item.id));
-    const cancelled = cancellationHistory
-      .filter(n => !completedItemIds.has(n.itemId))
-      .filter(n => {
-        const d = getKolkataDateFromIso(n.cancelledAt);
-        return d && d >= startOfMonthStr;
-      })
-      .reduce((sum, n) => sum + n.compensationEarnings, 0);
-    return normal + cancelled;
-  }, [completedMonthItems, cancellationHistory]);
+    const fromProfile = Number(myProfile?.earningsMonth || 0);
+    const computed = summarizeEarnings(completedMonthItems, startOfMonthStr);
+    return Math.max(fromProfile, computed);
+  }, [completedMonthItems, myProfile?.earningsMonth, summarizeEarnings, startOfMonthStr]);
+
+  const prevMonthEarnings = useMemo(() => {
+    const fromProfile = Number(myProfile?.earningsPrevMonth || 0);
+    const computed = summarizeEarnings(completedPrevMonthItems, startOfPrevMonthStr, endOfPrevMonthStr);
+    return Math.max(fromProfile, computed);
+  }, [completedPrevMonthItems, myProfile?.earningsPrevMonth, summarizeEarnings, startOfPrevMonthStr, endOfPrevMonthStr]);
+
+  const productivityScore = useMemo(() => {
+    const fromProfile = Number(myProfile?.productivityScore || 0);
+    if (fromProfile > 0) return fromProfile;
+    const completed = completedMonthItems.length;
+    const active = visibleItems.length;
+    const base = completed + active;
+    return base ? Math.round((completed / base) * 100) : 0;
+  }, [myProfile?.productivityScore, completedMonthItems.length, visibleItems.length]);
 
   const activeCompletedPeriodItems = useMemo(() => {
     if (periodFilter === 'today') return completedTodayItems;
     if (periodFilter === 'week') return completedWeekItems;
+    if (periodFilter === 'prevMonth') return completedPrevMonthItems;
     return completedMonthItems;
-  }, [periodFilter, completedTodayItems, completedWeekItems, completedMonthItems]);
+  }, [periodFilter, completedTodayItems, completedWeekItems, completedMonthItems, completedPrevMonthItems]);
 
   const searchedCompletedItems = useMemo(() => {
     if (!completedSearch.trim()) return activeCompletedPeriodItems;
@@ -388,9 +435,10 @@ export const WorkerDashboard = () => {
       if (!noticeDate) return false;
       if (periodFilter === 'today') return noticeDate === todayStampStr;
       if (periodFilter === 'week') return noticeDate >= startOfWeekStr;
+      if (periodFilter === 'prevMonth') return noticeDate >= startOfPrevMonthStr && noticeDate < endOfPrevMonthStr;
       return noticeDate >= startOfMonthStr;
     });
-  }, [activeCompletedPeriodItems, cancellationHistory, periodFilter]);
+  }, [activeCompletedPeriodItems, cancellationHistory, periodFilter, todayStampStr, startOfWeekStr, startOfMonthStr, startOfPrevMonthStr, endOfPrevMonthStr]);
 
   const pagedCompleted = useMemo(() => {
     const startIndex = (completedPage - 1) * 10;
@@ -612,20 +660,32 @@ export const WorkerDashboard = () => {
         <View style={{ flex: 1 }}>
           {/* Earnings summary cards — hidden for handwork */}
           {showWages ? (
-            <View style={s.insightsSummaryRow}>
-              <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
-                <Text style={s.insightsSummaryCardLabel}>TODAY'S EARNINGS</Text>
-                <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
+            <>
+              <View style={s.insightsSummaryRow}>
+                <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
+                  <Text style={s.insightsSummaryCardLabel}>TODAY</Text>
+                  <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
+                </View>
+                <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
+                  <Text style={s.insightsSummaryCardLabel}>THIS WEEK</Text>
+                  <Text style={s.insightsSummaryCardValue}>₹{weekEarnings}</Text>
+                </View>
               </View>
-              <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
-                <Text style={s.insightsSummaryCardLabel}>THIS WEEK</Text>
-                <Text style={s.insightsSummaryCardValue}>₹{weekEarnings}</Text>
+              <View style={s.insightsSummaryRow}>
+                <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
+                  <Text style={s.insightsSummaryCardLabel}>{monthParts.currentMonthLabel}</Text>
+                  <Text style={s.insightsSummaryCardValue}>₹{monthEarnings}</Text>
+                </View>
+                <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
+                  <Text style={s.insightsSummaryCardLabel}>{monthParts.previousMonthLabel}</Text>
+                  <Text style={s.insightsSummaryCardValue}>₹{prevMonthEarnings}</Text>
+                </View>
               </View>
-              <View style={[s.insightsSummaryCard, s.insightsSummaryCardMonth]}>
-                <Text style={s.insightsSummaryCardLabel}>THIS MONTH</Text>
-                <Text style={s.insightsSummaryCardValue}>₹{monthEarnings}</Text>
+              <View style={s.productivityRow}>
+                <Text style={s.productivityLabel}>Productivity ({monthParts.currentMonthLabel})</Text>
+                <Text style={s.productivityValue}>{productivityScore}%</Text>
               </View>
-            </View>
+            </>
           ) : (
             <View style={[s.insightsSummaryRow, { justifyContent: 'center', paddingVertical: 12 }]}>
               <Text style={{ color: '#6b7280', fontSize: 13, textAlign: 'center' }}>Wages are managed separately for hand workers.</Text>
@@ -658,9 +718,19 @@ export const WorkerDashboard = () => {
               style={[s.periodBtn, periodFilter === 'month' && s.periodBtnActive]}
               onPress={() => { setPeriodFilter('month'); setCompletedPage(1); }}
             >
-              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>MONTH</Text>
+              <Text style={[s.periodBtnText, periodFilter === 'month' && s.periodBtnTextActive]}>{monthParts.currentMonthLabel.slice(0, 3)}</Text>
               <View style={[s.periodBadge, periodFilter === 'month' && s.periodBadgeActive]}>
                 <Text style={[s.periodBadgeText, periodFilter === 'month' && s.periodBadgeTextActive]}>{completedMonthItems.length}</Text>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[s.periodBtn, periodFilter === 'prevMonth' && s.periodBtnActive]}
+              onPress={() => { setPeriodFilter('prevMonth'); setCompletedPage(1); }}
+            >
+              <Text style={[s.periodBtnText, periodFilter === 'prevMonth' && s.periodBtnTextActive]}>{monthParts.previousMonthLabel.slice(0, 3)}</Text>
+              <View style={[s.periodBadge, periodFilter === 'prevMonth' && s.periodBadgeActive]}>
+                <Text style={[s.periodBadgeText, periodFilter === 'prevMonth' && s.periodBadgeTextActive]}>{completedPrevMonthItems.length}</Text>
               </View>
             </TouchableOpacity>
           </View>
@@ -829,8 +899,23 @@ const s = StyleSheet.create({
   insightsSummaryCardMonth: { backgroundColor: '#faf5ff', borderColor: '#e9d5ff' },
   insightsSummaryCardLabel: { ...Typography.xs, color: Colors.textSecondary, fontWeight: '800', lineHeight: 15, textTransform: 'uppercase' },
   insightsSummaryCardValue: { ...Typography.lg, color: Colors.textPrimary, fontWeight: '900', marginTop: 4 },
+  productivityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: Spacing.xl,
+    marginBottom: Spacing.md,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: Radius.lg,
+    backgroundColor: '#fff7ed',
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+  },
+  productivityLabel: { ...Typography.sm, color: '#9a3412', fontWeight: '700' },
+  productivityValue: { ...Typography.lg, color: '#c2410c', fontWeight: '900' },
 
-  periodSelectionRow: { flexDirection: 'row', gap: 8, marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
+  periodSelectionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginHorizontal: Spacing.xl, marginBottom: Spacing.md },
   periodBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, paddingHorizontal: 4, borderRadius: Radius.lg, backgroundColor: Colors.bg1, borderWidth: 1, borderColor: Colors.border, ...shadow },
   periodBtnActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
   periodBtnText: { fontSize: 10, color: Colors.textMuted, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.2 },

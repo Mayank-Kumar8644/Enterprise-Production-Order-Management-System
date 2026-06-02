@@ -559,6 +559,7 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number): Promise
       orderPaymentType: String(order.payment_type || raw.orderPaymentType || 'prepaid').trim() as any,
       orderPriority: undefined,
       ledgerEarnings: Math.max(0, Number(event.earnings || 0)),
+      ledgerWorkDate: String(event.work_date || '').slice(0, 10) || undefined,
     } as ManufacturingItem);
   });
 
@@ -777,7 +778,7 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
       candidateRows.push(...(data || []));
     }
 
-    const matched = candidateRows.find((row: any) => {
+    const tokenMatched = candidateRows.find((row: any) => {
       const raw = row?.raw && typeof row.raw === 'object' ? row.raw : {};
       const rowTokens = [
         row.id,
@@ -791,11 +792,12 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
         raw.childSku,
         raw.displaySku,
       ].map(normalizeLookupToken).filter(Boolean);
+      return rowTokens.some((token) => lookupTokens.has(token));
+    });
+    if (tokenMatched) return tokenMatched;
 
-      if (rowTokens.some((token) => lookupTokens.has(token))) {
-        return true;
-      }
-
+    const matched = candidateRows.find((row: any) => {
+      const raw = row?.raw && typeof row.raw === 'object' ? row.raw : {};
       const sourceSku = normalizeLookupToken(source?.parentSku || source?.product_code || source?.sku);
       const rowSku = normalizeLookupToken(row.product_code || row.sku || raw.product_code || raw.sku || raw.parentSku || raw.displaySku || raw.childSku);
       const sourceSize = normalizeSizeToken(source?.size);
