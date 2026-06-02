@@ -812,7 +812,7 @@ const syncMutationToPostgres = async (db: MockDatabase, pathname: string, data: 
       return false;
     });
 
-    return matched || candidateRows[0] || null;
+    return matched || null;
   };
 
   const updateOne = async (table: string, id: string, patch: Record<string, any>, source?: any) => {
