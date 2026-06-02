@@ -97,11 +97,18 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     const todayKey = wageKeys[wageKeys.length - 1] || dateKey(new Date());
     const weekKeys = new Set(wageKeys.slice(-7));
     const currentMonthPrefix = todayKey.slice(0, 7);
+    const prevMonthDate = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
+    const previousMonthPrefix = dateKey(prevMonthDate).slice(0, 7);
 
     const earningsToday = wageRowsByDate.get(todayKey)?.earnings || 0;
     const completedToday = wageRowsByDate.get(todayKey)?.completedItems || 0;
     const earningsWeek = dailySeries.reduce((sum, row) => weekKeys.has(row.date) ? sum + row.earnings : sum, 0);
     const earningsMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.earnings : sum, 0);
+    const earningsPrevMonth = dailySeries.reduce((sum, row) => row.date.startsWith(previousMonthPrefix) ? sum + row.earnings : sum, 0);
+    const completedMonth = dailySeries.reduce((sum, row) => row.date.startsWith(currentMonthPrefix) ? sum + row.completedItems : sum, 0);
+    const completedPrevMonth = dailySeries.reduce((sum, row) => row.date.startsWith(previousMonthPrefix) ? sum + row.completedItems : sum, 0);
+    const productivityBase = completedMonth + Math.max(0, assignedItems.length);
+    const productivityScore = productivityBase ? Math.round((completedMonth / productivityBase) * 100) : 0;
 
     const worker = {
       id: Number(teamUser.id),
@@ -116,6 +123,10 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       earningsToday,
       earningsWeek,
       earningsMonth,
+      earningsPrevMonth,
+      completedMonth,
+      completedPrevMonth,
+      productivityScore,
       dailySeries,
     };
 

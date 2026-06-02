@@ -2743,6 +2743,93 @@ export async function getItemFromDb(itemId: string) {
   return exact ? mapDbItem(exact) : null;
 }
 
+const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 1000) => {
+  getSupabase();
+  if (!supabase || !workerId) return [];
+
+  const { data: events, error: eventsError } = await supabase
+    .from('indubindu_worker_wage_events')
+    .select('item_id, order_id, order_number, worker_id, worker_name, stage, earnings, completed_at, work_date')
+    .eq('worker_id', workerId)
+    .order('completed_at', { ascending: false })
+    .limit(limit);
+
+  if (eventsError) {
+    if (okTableMissing(eventsError)) return [];
+    throw new Error(eventsError.message);
+  }
+
+  const wageEvents = events || [];
+  if (!wageEvents.length) return [];
+
+  const itemIds = wageEvents.map((event: any) => String(event.item_id || '').trim()).filter(Boolean);
+  const itemRows = await selectRowsByIds('indubindu_order_items', itemIds, '*');
+  const itemRowsById = new Map(itemRows.map((item: any) => [String(item.id || '').trim(), item]));
+
+  const orderIds = Array.from(new Set([
+    ...itemRows.map((item: any) => String(item.order_id || '').trim()),
+    ...wageEvents.map((event: any) => String(event.order_id || '').trim()),
+  ].filter(Boolean)));
+  const orderRows = await selectRowsByIds('indubindu_orders', orderIds, 'id, order_number, customer_name, customer_phone, customer_email, created_at, due_date, status, payment_type');
+  const orderRowsById = new Map(orderRows.map((order: any) => [String(order.id || '').trim(), order]));
+
+  const completedItemsById = new Map<string, ReturnType<typeof mapDbItem> & { ledgerEarnings?: number; ledgerWorkDate?: string }>();
+  wageEvents.forEach((event: any) => {
+    const eventItemId = String(event.item_id || '').trim();
+    if (!eventItemId || completedItemsById.has(eventItemId)) return;
+
+    const item = itemRowsById.get(eventItemId) || {};
+    const orderId = String(item.order_id || event.order_id || '').trim();
+    const order = orderRowsById.get(orderId) || {};
+    const raw = item?.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+    const resolvedStage = normalizeText(item.workflow_status || raw.currentStage || raw.workflowStatus || event.stage || 'confirmed') || 'confirmed';
+    const timeline = Array.isArray(raw.stageTimeline) ? [...raw.stageTimeline] : [];
+    const workerIdNum = Number(event.worker_id || workerId);
+    const hasLedgerCompletion = timeline.some((entry: any) => (
+      Number(entry?.workerId || 0) === workerIdNum
+      && String(entry?.stage || '') === String(event.stage || '')
+      && !!entry?.completedAt
+    ));
+    if (!hasLedgerCompletion) {
+      timeline.push({
+        stage: String(event.stage || resolvedStage),
+        workerId: workerIdNum,
+        workerName: String(event.worker_name || raw.assignedWorkerName || '').trim() || undefined,
+        completedAt: String(event.completed_at || ''),
+      });
+    }
+
+    const mapped = mapDbItem({
+      ...item,
+      order_number: item.order_number || event.order_number || order.order_number,
+      raw: {
+        ...raw,
+        stageTimeline: timeline,
+        currentStage: resolvedStage,
+        workflowStatus: resolvedStage,
+        customer: raw.customer || order.customer_name,
+        customerPhone: raw.customerPhone || order.customer_phone,
+        customerEmail: raw.customerEmail || order.customer_email,
+        orderStatus: raw.orderStatus || order.status,
+        orderPaymentType: raw.orderPaymentType || order.payment_type,
+      },
+    });
+    completedItemsById.set(eventItemId, {
+      ...mapped,
+      ledgerEarnings: Math.max(0, Number(event.earnings || 0)),
+      ledgerWorkDate: String(event.work_date || '').slice(0, 10) || undefined,
+    });
+  });
+
+  return Array.from(completedItemsById.values()).sort((a, b) => {
+    const latestCompletion = (item: typeof a) => {
+      const entry = [...(item.stageTimeline || [])].reverse().find((row: any) => Number(row.workerId || 0) === workerId && !!row.completedAt);
+      return Date.parse(String(entry?.completedAt || '')) || 0;
+    };
+    return latestCompletion(b) - latestCompletion(a);
+  });
+};
+
 export async function listItemsFromDb(options?: {
   stage?: string;
   assignedTo?: string | number;
@@ -2762,6 +2849,12 @@ export async function listItemsFromDb(options?: {
   if (barcode) {
     const item = await getItemFromDb(barcode);
     return item ? [item] : [];
+  }
+
+  const workerIdNum = Number(completedBy || 0);
+  if (workerIdNum > 0 && !stage && !assignedTo && !barcode) {
+    const ledgerItems = await fetchCompletedItemsForWorkerFromLedger(workerIdNum, limit);
+    return ledgerItems.slice(0, limit);
   }
 
   let query = supabase
@@ -2831,7 +2924,10 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const uniqueRows = Array.from(new Map(rows.map((row: any) => [normalizeText(row.id), row])).values());
     if (uniqueRows.length > 1) {
       const exact = uniqueRows.find((row: any) => normalizeText(row.id) === id || normalizeText(row.barcode) === id);
-      existing = exact || uniqueRows[0];
+      if (!exact) {
+        throw new Error(`Ambiguous item match for ${id}. Scan the exact item QR instead of an order-level token.`);
+      }
+      existing = exact;
     } else {
       existing = uniqueRows[0] || null;
     }
@@ -2883,7 +2979,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
         throw new Error(error.message);
       }
 
-      const matched = (rows || []).find((row: any) => {
+      const tokenMatched = (rows || []).find((row: any) => {
         const raw = row?.raw && typeof row.raw === 'object' ? row.raw as Record<string, any> : {};
         const rowTokens = [
           row.id,
@@ -2897,11 +2993,10 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
           raw.childSku,
           raw.displaySku,
         ].map((token) => normalizeText(token)).filter(Boolean);
-
-        if (rowTokens.some((token) => candidateTokens.includes(token))) {
-          return true;
-        }
-
+        return rowTokens.some((token) => candidateTokens.includes(token));
+      });
+      const matched = tokenMatched || (rows || []).find((row: any) => {
+        const raw = row?.raw && typeof row.raw === 'object' ? row.raw as Record<string, any> : {};
         const sourceSku = normalizeText(source.parentSku || source.product_code || source.sku);
         const rowSku = normalizeText(row.product_code || row.sku || raw.product_code || raw.sku || raw.parentSku || raw.displaySku || raw.childSku);
         const sourceSize = normalizeSize(source.size);
