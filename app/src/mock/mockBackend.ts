@@ -371,10 +371,10 @@ const loadNormalizedShopifyDb = async (): Promise<MockDatabase | null> => {
         sharedInstructions: String(raw.sharedInstructions || raw.adminNote || item.item_notes || '').trim() || undefined,
         productName: String(item.product_name || '').trim(),
         productType: String(raw.productType || item.product_type || '').trim() || undefined,
-        sku: String(raw.displaySku || item.sku || item.product_code || '').trim(),
-        displaySku: String(raw.displaySku || '').trim() || undefined,
-        parentSku: String(raw.parentSku || item.product_code || '').trim() || undefined,
-        childSku: String(raw.childSku || item.sku || '').trim() || undefined,
+        sku: String(item.sku || raw.displaySku || item.product_code || '').trim(),
+        displaySku: String(item.sku || raw.displaySku || '').trim() || undefined,
+        parentSku: String(item.product_code || raw.parentSku || '').trim() || undefined,
+        childSku: String(item.sku || raw.childSku || '').trim() || undefined,
         subItemLabel: String(raw.subItemLabel || '').trim() || subItemLabelForSku(raw.childSku || item.sku) || undefined,
         size: String(item.size || 'NA').trim() || 'NA',
         quantity: Math.max(1, Number(item.quantity || 1)),
@@ -525,10 +525,10 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number): Promise
       sharedInstructions: String(raw.sharedInstructions || raw.adminNote || item.item_notes || '').trim() || undefined,
       productName: String(item.product_name || '').trim() || 'Item',
       productType: String(raw.productType || item.product_type || '').trim() || undefined,
-      sku: String(raw.displaySku || item.sku || item.product_code || '').trim(),
-      displaySku: String(raw.displaySku || '').trim() || undefined,
-      parentSku: String(raw.parentSku || item.product_code || '').trim() || undefined,
-      childSku: String(raw.childSku || item.sku || '').trim() || undefined,
+      sku: String(item.sku || raw.displaySku || item.product_code || '').trim(),
+      displaySku: String(item.sku || raw.displaySku || '').trim() || undefined,
+      parentSku: String(item.product_code || raw.parentSku || '').trim() || undefined,
+      childSku: String(item.sku || raw.childSku || '').trim() || undefined,
       subItemLabel: String(raw.subItemLabel || '').trim() || subItemLabelForSku(raw.childSku || item.sku) || undefined,
       size: String(item.size || 'NA').trim() || 'NA',
       quantity: Math.max(1, Number(item.quantity || 1)),
@@ -1283,7 +1283,7 @@ export const fetchWorkerCancellationNotices = async (workerId: number, includeDi
       const item = itemById.get(notice.itemId) || {};
       const raw = item?.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
       const imageUrl = String(item.image_url || raw.productImage || '').trim();
-      const sku = String(raw.displaySku || item.sku || item.product_code || '').trim();
+      const sku = String(item.sku || raw.displaySku || item.product_code || '').trim();
       const size = String(item.size || raw.size || 'NA').trim();
       return {
         ...notice,
