@@ -6,6 +6,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
+import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
 
 type StageTimelineEntry = {
   stage: string;
@@ -226,10 +227,11 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
       ...entry,
       stageLabel: formatStageLabel(entry.stage),
       timeLabel: formatTimelineStamp(entry),
-      actorLabel: entry.workerName
-        || (entry.workerId && workerNames?.get(Number(entry.workerId)))
-        || (entry.workerId && Number(entry.workerId) === Number(item.assignedWorkerId || 0) ? item.assignedWorkerName : '')
-        || (entry.workerId ? `Worker #${entry.workerId}` : 'System'),
+      actorLabel: formatTimelineActorLabel(entry, {
+        workerNames,
+        assignedWorkerId: item.assignedWorkerId,
+        assignedWorkerName: item.assignedWorkerName,
+      }),
     }));
 };
 

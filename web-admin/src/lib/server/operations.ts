@@ -245,11 +245,12 @@ const pushStageTimeline = (item: OrderItem, stage: string) => {
   const last = item.stageTimeline[item.stageTimeline.length - 1];
   if (last?.stage === stage && !last.completedAt) return;
 
+  const queueStage = String(stage || '').startsWith('readyFor');
   item.stageTimeline.push({
     stage: stage as any,
     startedAt: new Date().toISOString(),
-    workerId: item.assignedWorkerId,
-    workerName: item.assignedWorkerName,
+    workerId: queueStage ? undefined : item.assignedWorkerId,
+    workerName: queueStage ? undefined : item.assignedWorkerName,
   });
 };
 
@@ -689,11 +690,12 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
       item.assignedWorkerName = undefined;
     }
 
+    const queueStage = String(nextStage || '').startsWith('readyFor');
     item.stageTimeline.push({
       stage: nextStage as any,
       startedAt: new Date().toISOString(),
-      workerId: item.assignedWorkerId,
-      workerName: item.assignedWorkerName,
+      workerId: queueStage ? undefined : item.assignedWorkerId,
+      workerName: queueStage ? undefined : item.assignedWorkerName,
     });
   }
 

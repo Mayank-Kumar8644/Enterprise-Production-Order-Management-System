@@ -8,6 +8,7 @@ import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
 import { displayCatalogCode, displaySizeLabel, sortSizes } from '@/lib/client/catalog';
+import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
 import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
@@ -5811,7 +5812,7 @@ function DashboardPageContent() {
                           <span className="item-history-stage">{entry.stage}</span>
                           <span className="item-history-time">{formatTimelineEntry(entry)}</span>
                           <span className="item-history-separator" style={{ margin: '0 6px', color: '#9ca3af' }}> - </span>
-                          <span className="item-history-actor">{entry.workerName || (entry.workerId ? `Worker #${entry.workerId}` : 'System')}</span>
+                          <span className="item-history-actor">{formatTimelineActorLabel(entry, { assignedWorkerId: item.assignedWorkerId, assignedWorkerName: item.assignedWorkerName })}</span>
                         </div>
                       ))}
                     </div>

@@ -6,6 +6,7 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 import { displayCatalogCode, displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
+import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
 
 type StageTimelineEntry = {
   stage: string;
@@ -244,7 +245,7 @@ export default function GenericItemDetailsPage() {
         rows.push({
           label: String(entry.stage || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (ch) => ch.toUpperCase()),
           at: String(entry.completedAt || entry.startedAt || ''),
-          worker: String(entry.workerName || ''),
+          worker: formatTimelineActorLabel(entry),
         });
       });
 
