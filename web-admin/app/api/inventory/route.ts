@@ -9,7 +9,7 @@ const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 const supabase = SUPABASE_URL && supabaseKey ? createClient(SUPABASE_URL, supabaseKey, { auth: { persistSession: false } }) : null;
 
 export async function GET(request: Request) {
-  const auth = await requireRoles(request, ['admin', 'manager']);
+  const auth = await requireRoles(request, ['admin', 'manager', 'cutting', 'tailor', 'handwork', 'qc', 'packing']);
   if (!auth.ok) return auth.response;
 
   try {

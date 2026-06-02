@@ -9,7 +9,7 @@ export async function GET(
   request: Request,
   context: { params: { orderId: string } }
 ) {
-  const auth = await requireRoles(request, ['admin', 'manager']);
+  const auth = await requireRoles(request, ['admin', 'manager', 'cutting', 'tailor', 'handwork', 'qc', 'packing']);
   if (!auth.ok) return auth.response;
 
   try {

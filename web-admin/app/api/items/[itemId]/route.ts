@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { updateItemInDb } from '@/lib/server/normalizedDb';
+import { getItemFromDb, updateItemInDb } from '@/lib/server/normalizedDb';
 import { updateItem } from '@/lib/server/operations';
 import { getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { normalizeScannedItemToken, stripPieceSuffix } from '@/lib/shared/itemIdentity';
@@ -82,6 +82,11 @@ export async function GET(
     const itemId = identity.canonical;
     if (!itemId) {
       return fail('itemId is required.', 400);
+    }
+
+    const normalizedItem = await getItemFromDb(itemId);
+    if (normalizedItem) {
+      return ok({ item: normalizedItem });
     }
 
     const stateId = getStateIdFromRequest(request);

@@ -13,19 +13,24 @@ const rawApiUrl = cleanEnv(process.env.EXPO_PUBLIC_API_URL || '');
 const isLocalHostUrl = /localhost|127\.0\.0\.1/.test(rawApiUrl);
 const enableLocalAdapter = String(process.env.EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER || '').trim() === '1';
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
-const useRemoteApi = forceRemoteApi && !!rawApiUrl && !isLocalHostUrl;
-const useLocalAdapter = !useRemoteApi;
+const explicitlyDisableRemote = String(process.env.EXPO_PUBLIC_DISABLE_REMOTE_API || '').trim() === '1';
+const useRemoteApi = !!rawApiUrl && !isLocalHostUrl && !explicitlyDisableRemote;
+const useLocalAdapter = !useRemoteApi && enableLocalAdapter;
 const localAdapterBaseUrl = 'http://local-adapter';
 const apiBaseUrl = rawApiUrl
   ? (rawApiUrl.endsWith('/api') ? rawApiUrl : `${rawApiUrl.replace(/\/+$/, '')}/api`)
   : localAdapterBaseUrl;
 
-if (!useRemoteApi) {
-  if (rawApiUrl && !enableLocalAdapter) {
-    console.warn('Remote API disabled by default. Using local adapter mode instead of EXPO_PUBLIC_API_URL.');
-  } else if (!rawApiUrl) {
-    console.warn('EXPO_PUBLIC_API_URL is empty. Falling back to local adapter mode.');
-  }
+if (!useRemoteApi && !useLocalAdapter) {
+  console.error('Production API is not configured. Set EXPO_PUBLIC_API_URL to the web-admin URL.');
+}
+
+if (forceRemoteApi && !useRemoteApi) {
+  console.warn('EXPO_PUBLIC_FORCE_REMOTE_API was set, but the remote API URL is missing, localhost, or explicitly disabled.');
+}
+
+if (useLocalAdapter) {
+  console.warn('Local adapter mode is explicitly enabled. Do not ship this configuration to production.');
 }
 
 export const apiClient = axios.create({

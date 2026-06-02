@@ -11,6 +11,7 @@ import {
   WEB_ADMIN_DEFAULT_ROLE,
   WEB_ADMIN_DEV_ROLE_HEADER,
 } from './env';
+import { verifyFirebaseIdToken } from './firebaseAdmin';
 import { fail } from './http';
 import { getSessionFromRequest } from './session';
 
@@ -79,6 +80,46 @@ function resolveDefaultRole(): UserRole {
   return toRole(WEB_ADMIN_DEFAULT_ROLE) || 'manager';
 }
 
+async function actorFromFirebaseToken(token: string): Promise<Actor | null> {
+  if (!authClient) return null;
+
+  const identity = await verifyFirebaseIdToken(token).catch(() => null);
+  if (!identity) return null;
+
+  const email = String(identity.email || '').trim().toLowerCase();
+  const phone = String(identity.phone_number || '').replace(/\D/g, '').slice(-10);
+  if (!email && !phone) return null;
+
+  let query = authClient
+    .from('indubindu_team_users')
+    .select('id, email, phone, role, is_active')
+    .limit(1);
+
+  if (email && phone) {
+    query = query.or(`email.eq.${email},phone.ilike.%${phone}`);
+  } else if (email) {
+    query = query.eq('email', email);
+  } else {
+    query = query.ilike('phone', `%${phone}`);
+  }
+
+  const { data, error } = await query;
+  if (error) return null;
+
+  const row = data?.[0];
+  if (!row || row.is_active === false) return null;
+
+  const role = toRole(row.role);
+  if (!role) return null;
+
+  return {
+    userId: String(row.id || identity.uid),
+    email: email || String(row.email || '').trim().toLowerCase() || undefined,
+    role,
+    source: 'supabase-token',
+  };
+}
+
 export async function requireRoles(request: Request, allowedRoles: UserRole[]): Promise<AuthResult> {
   if (!allowedRoles.length) {
     return {
@@ -138,10 +179,12 @@ export async function requireRoles(request: Request, allowedRoles: UserRole[]): 
 
     const { data, error } = await authClient.auth.getUser(token);
     if (error || !data.user) {
-      return {
-        ok: false,
-        response: fail('Unauthorized.', 401),
-      };
+      const firebaseActor = await actorFromFirebaseToken(token);
+      if (firebaseActor && hasAnyRole(firebaseActor.role, allowedRoles)) {
+        return { ok: true, actor: firebaseActor };
+      }
+
+      return { ok: false, response: fail('Unauthorized.', 401) };
     }
 
     const role = roleFromUser(data.user);

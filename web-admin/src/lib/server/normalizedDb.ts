@@ -170,6 +170,79 @@ const normalizeEmail = (value: unknown) => normalizeText(value).toLowerCase();
 
 const escapePostgrestFilter = (value: string) => value.replace(/["'(),]/g, ' ').replace(/\s+/g, ' ').trim();
 
+const orderLookupTokens = (value: unknown) => {
+  const id = normalizeText(value);
+  const cleanHashNumber = id.replace(/^#/, '').trim();
+  const cleanShopifyId = id.replace(/^(O-shopify-|O-|gid:\/\/shopify\/Order\/)/, '').trim();
+  const idCandidates = Array.from(new Set([
+    id,
+    cleanShopifyId ? `O-${cleanShopifyId}` : '',
+  ].filter(Boolean)));
+  const shopifyCandidates = Array.from(new Set([
+    cleanShopifyId,
+    id.replace(/^gid:\/\/shopify\/Order\//, '').trim(),
+  ].filter(Boolean)));
+  const numberCandidates = Array.from(new Set([
+    cleanHashNumber,
+    id.startsWith('O-') ? '' : cleanShopifyId,
+  ].filter(Boolean)));
+  return { id, idCandidates, shopifyCandidates, numberCandidates };
+};
+
+const lookupOrderRow = async (value: unknown) => {
+  getSupabase();
+  if (!supabase) return null;
+
+  const tokens = orderLookupTokens(value);
+  if (!tokens.id) return null;
+
+  const queries: Array<() => PromiseLike<{ data: any[] | null; error: any }>> = [];
+  const rawDigits = digits(tokens.id);
+  const looksLikeOrderNumber = /^#?\d{6,10}$/.test(tokens.id);
+  const looksLikeShopifyId = rawDigits.length >= 12;
+
+  const addIdQueries = () => {
+    if (tokens.idCandidates.length) {
+      queries.push(() => supabase!.from('indubindu_orders').select('*').in('id', tokens.idCandidates).limit(1));
+    }
+  };
+  const addShopifyQueries = () => {
+    for (const shopifyId of tokens.shopifyCandidates) {
+      queries.push(() => supabase!.from('indubindu_orders').select('*').eq('shopify_order_id', shopifyId).limit(1));
+    }
+  };
+  const addOrderNumberQueries = () => {
+    for (const orderNumber of tokens.numberCandidates) {
+      queries.push(() => supabase!.from('indubindu_orders').select('*').eq('order_number', orderNumber).limit(1));
+    }
+  };
+
+  if (looksLikeOrderNumber) {
+    addOrderNumberQueries();
+    addIdQueries();
+    addShopifyQueries();
+  } else if (looksLikeShopifyId) {
+    addShopifyQueries();
+    addIdQueries();
+    addOrderNumberQueries();
+  } else {
+    addIdQueries();
+    addShopifyQueries();
+    addOrderNumberQueries();
+  }
+
+  for (const runQuery of queries) {
+    const { data, error } = await runQuery();
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+    if (data?.[0]) return data[0];
+  }
+
+  return null;
+};
+
 const mergeRaw = (raw: unknown, patch: Record<string, any>) => ({
   ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, any> : {}),
   ...patch,
@@ -1304,27 +1377,7 @@ export async function getOrderDetailsFromDb(orderId: string) {
   const id = normalizeText(orderId);
   if (!id) return null;
 
-  const cleanNumber = id.replace(/^#/, '').trim();
-  const cleanShopifyId = id.replace(/^(O-shopify-|O-|gid:\/\/shopify\/Order\/)/, '').trim();
-  const dbId = `O-${cleanShopifyId}`;
-
-  const orParts = [];
-  if (id) orParts.push(`id.eq.${id}`);
-  if (dbId) orParts.push(`id.eq.${dbId}`);
-  if (cleanShopifyId) orParts.push(`shopify_order_id.eq.${cleanShopifyId}`);
-  if (cleanNumber) orParts.push(`order_number.eq.${cleanNumber}`);
-
-  const { data: orderRows, error: orderError } = await supabase
-    .from('indubindu_orders')
-    .select('*')
-    .or(orParts.join(','))
-    .limit(1);
-
-  if (orderError) {
-    if (okTableMissing(orderError)) return null;
-    throw new Error(orderError.message);
-  }
-  const order = orderRows?.[0] || null;
+  const order = await lookupOrderRow(id);
   if (!order) return null;
   const resolvedOrderId = normalizeText(order.id) || id;
 
@@ -1863,14 +1916,19 @@ const dedupeDbItems = (items: any[] = []) => {
     ...Array.from(mergedDualGroups.values()).map((rows) => mergeLegacyDualSetRows(rows)).filter(Boolean),
   ];
   const bestByKey = new Map<string, any>();
+  const authoritativeItems: any[] = [];
   for (const item of collapsedItems) {
+    if (normalizeText(item.id).startsWith('MI-SH-')) {
+      authoritativeItems.push(item);
+      continue;
+    }
     const key = lineItemDedupeKey(item);
     const existing = bestByKey.get(key);
     if (!existing || itemRank(item) > itemRank(existing)) {
       bestByKey.set(key, item);
     }
   }
-  return Array.from(bestByKey.values()).sort((a, b) => {
+  return [...authoritativeItems, ...Array.from(bestByKey.values())].sort((a, b) => {
     const timeDiff = (Date.parse(normalizeText(a.created_at)) || 0) - (Date.parse(normalizeText(b.created_at)) || 0);
     if (timeDiff) return timeDiff;
     return normalizeText(a.id).localeCompare(normalizeText(b.id));
@@ -2226,27 +2284,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   const now = new Date().toISOString();
   let existingOrder: any = null;
 
-  const cleanNumber = id.replace(/^#/, '').trim();
-  const cleanShopifyId = id.replace(/^(O-shopify-|O-|gid:\/\/shopify\/Order\/)/, '').trim();
-  const dbId = `O-${cleanShopifyId}`;
-
-  const orParts = [];
-  if (id) orParts.push(`id.eq.${id}`);
-  if (dbId) orParts.push(`id.eq.${dbId}`);
-  if (cleanShopifyId) orParts.push(`shopify_order_id.eq.${cleanShopifyId}`);
-  if (cleanNumber) orParts.push(`order_number.eq.${cleanNumber}`);
-
-  const orderLookup = await supabase
-    .from('indubindu_orders')
-    .select('*')
-    .or(orParts.join(','))
-    .limit(1);
-
-  if (orderLookup.error) {
-    if (okTableMissing(orderLookup.error)) return null;
-    throw new Error(orderLookup.error.message);
-  }
-  existingOrder = orderLookup.data?.[0] || null;
+  existingOrder = await lookupOrderRow(id);
   const resolvedOrderId = normalizeText(existingOrder?.id) || id;
   const orderPatch: Record<string, any> = { updated_at: now };
   let itemPatch: Record<string, any> | null = null;
@@ -2539,7 +2577,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       }
     } else {
       let query = supabase.from('indubindu_order_items').update(itemPatch).eq('order_id', resolvedOrderId);
-      if (action === 'confirm') query = query.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
+      if (action === 'confirm') query = query.in('workflow_status', ['pendingConfirmation', 'pending_confirmation']);
       const { error } = await query;
       if (error) {
         const message = String(error.message || '');
@@ -2547,7 +2585,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
           const retryPatch = { ...itemPatch };
           delete retryPatch.inventory_status;
           let retryQuery = supabase.from('indubindu_order_items').update(retryPatch).eq('order_id', resolvedOrderId);
-          if (action === 'confirm') retryQuery = retryQuery.not('workflow_status', 'in', '(cancelled,shipped,delivered)');
+          if (action === 'confirm') retryQuery = retryQuery.in('workflow_status', ['pendingConfirmation', 'pending_confirmation']);
           const retry = await retryQuery;
           if (!retry.error) {
             const updatedDetails = await getOrderDetailsFromDb(resolvedOrderId);
@@ -2599,21 +2637,29 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
   );
   const resolvedUnitPrice = Number(item.unit_price || 0) || previewLineItemUnitPrice(raw) || Number(fallbackUnitPrice || 0);
   const resolvedLinePrice = Number(item.line_price || 0) || previewLineItemLinePrice(raw) || (resolvedUnitPrice * Math.max(1, Number(item.quantity || 1))) || (Number(fallbackUnitPrice || 0) * Math.max(1, Number(item.quantity || 1)));
-  const parentSku = normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined;
+  const stableShopifyItem = normalizeText(item.id).startsWith('MI-SH-');
+  const parentSku = stableShopifyItem
+    ? (normalizeText(item.product_code) || normalizeText(raw.parentSku) || undefined)
+    : (normalizeText(raw.parentSku) || normalizeText(item.product_code) || undefined);
   const isDualSet = isDualSetSku(parentSku);
+  const columnSku = normalizeText(item.sku) || normalizeText(item.product_code);
+  const rawDisplaySku = normalizeText(raw.displaySku);
+  const rawChildSku = normalizeText(raw.childSku);
   const normalizedSku = isDualSet
     ? parentSku
-    : (normalizeText(raw.displaySku) || normalizeText(item.sku) || normalizeText(item.product_code) || extractCatalogCode(item.product_name));
+    : (stableShopifyItem
+      ? (columnSku || rawDisplaySku || extractCatalogCode(item.product_name))
+      : (rawDisplaySku || columnSku || extractCatalogCode(item.product_name)));
   return {
     id: String(item.id || ''),
     orderId: String(item.order_id || fallbackOrderId),
     orderNumber: normalizeText(item.order_number),
     productName: normalizeText(item.product_name),
     sku: normalizedSku || 'UNKNOWN-SKU',
-    displaySku: isDualSet ? parentSku : (normalizeText(raw.displaySku) || undefined),
+    displaySku: isDualSet ? parentSku : (stableShopifyItem ? (columnSku || rawDisplaySku || undefined) : (rawDisplaySku || undefined)),
     parentSku,
-    childSku: isDualSet ? parentSku : (normalizeText(raw.childSku) || normalizeText(item.sku) || undefined),
-    subItemLabel: isDualSet ? undefined : (normalizeText(raw.subItemLabel) || subItemLabelForSku(raw.childSku || item.sku) || undefined),
+    childSku: isDualSet ? parentSku : (stableShopifyItem ? (columnSku || rawChildSku || undefined) : (rawChildSku || columnSku || undefined)),
+    subItemLabel: isDualSet ? undefined : (normalizeText(raw.subItemLabel) || subItemLabelForSku((stableShopifyItem ? columnSku : rawChildSku) || item.sku) || undefined),
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),
@@ -2645,6 +2691,76 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     productType: normalizeText(item.product_type) || normalizeText(raw.productType) || undefined,
   };
 };
+
+export async function getItemFromDb(itemId: string) {
+  getSupabase();
+  if (!supabase) return null;
+
+  const identity = normalizeScannedItemToken(itemId);
+  const variants = Array.from(new Set([identity.canonical, ...identity.variants].map(normalizeText).filter(Boolean)));
+  if (!variants.length) return null;
+
+  const [idLookup, barcodeLookup] = await Promise.all([
+    supabase.from('indubindu_order_items').select('*').in('id', variants).limit(5),
+    supabase.from('indubindu_order_items').select('*').in('barcode', variants).limit(5),
+  ]);
+
+  const firstError = idLookup.error || barcodeLookup.error;
+  if (firstError && !okTableMissing(firstError)) throw new Error(firstError.message);
+
+  const rows = [...(idLookup.data || []), ...(barcodeLookup.data || [])];
+  const unique = Array.from(new Map(rows.map((row: any) => [normalizeText(row.id), row])).values());
+  const exact = unique.find((row: any) => variants.includes(normalizeText(row.id)) || variants.includes(normalizeText(row.barcode))) || unique[0];
+  return exact ? mapDbItem(exact) : null;
+}
+
+export async function listItemsFromDb(options?: {
+  stage?: string;
+  assignedTo?: string | number;
+  completedBy?: string | number;
+  barcode?: string;
+  limit?: number;
+}) {
+  getSupabase();
+  if (!supabase) return null;
+
+  const stage = normalizeText(options?.stage);
+  const assignedTo = normalizeText(options?.assignedTo);
+  const completedBy = normalizeText(options?.completedBy);
+  const barcode = normalizeText(options?.barcode);
+  const limit = Math.min(500, Math.max(1, Number(options?.limit || 200)));
+
+  if (barcode) {
+    const item = await getItemFromDb(barcode);
+    return item ? [item] : [];
+  }
+
+  let query = supabase
+    .from('indubindu_order_items')
+    .select('*')
+    .order('updated_at', { ascending: false })
+    .limit(limit);
+
+  if (stage) query = query.eq('workflow_status', stage);
+  if (assignedTo) query = query.eq('raw->>assignedWorkerId', assignedTo);
+
+  const { data, error } = await query;
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+
+  let rows = data || [];
+  if (completedBy) {
+    rows = rows.filter((row: any) => {
+      const raw = row.raw && typeof row.raw === 'object' && !Array.isArray(row.raw) ? row.raw : {};
+      const timeline = Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [];
+      return timeline.some((entry: any) => String(entry?.workerId || '') === completedBy && !!entry?.completedAt);
+    });
+  }
+
+  return rows.map((row: any) => mapDbItem(row));
+}
 
 export async function updateItemInDb(itemId: string, payload: Record<string, any>) {
   getSupabase();
@@ -2823,11 +2939,35 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     patch.workflow_status = normalizedResolvedStage;
     rawPatch.currentStage = normalizedResolvedStage;
     rawPatch.workflowStatus = normalizedResolvedStage;
-    rawPatch.stageTimeline = [
-      ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
-      { stage: normalizedResolvedStage, startedAt: now },
-    ];
-    if (normalizedResolvedStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(normalizedResolvedStage)) {
+    const timeline = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+    const workerId = payload.workerId ? Number(payload.workerId) : (currentRaw.assignedWorkerId ? Number(currentRaw.assignedWorkerId) : undefined);
+    const workerName = normalizeText(payload.workerName) || normalizeText(currentRaw.assignedWorkerName) || undefined;
+
+    if (currentStage.startsWith('in') && (normalizedResolvedStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(normalizedResolvedStage))) {
+      const activeEntry = [...timeline].reverse().find((entry: any) => normalizeText(entry?.stage) === currentStage && !entry?.completedAt)
+        || [...timeline].reverse().find((entry: any) => normalizeText(entry?.stage) === currentStage);
+      if (activeEntry && !activeEntry.completedAt) {
+        activeEntry.completedAt = now;
+        if (workerId && !activeEntry.workerId) activeEntry.workerId = workerId;
+        if (workerName && !activeEntry.workerName) activeEntry.workerName = workerName;
+      }
+    }
+
+    const latestSameOpen = [...timeline].reverse().find((entry: any) => normalizeText(entry?.stage) === normalizedResolvedStage && !entry?.completedAt);
+    if (!latestSameOpen) {
+      timeline.push({
+        stage: normalizedResolvedStage,
+        startedAt: now,
+        workerId: normalizedResolvedStage.startsWith('in') ? workerId : undefined,
+        workerName: normalizedResolvedStage.startsWith('in') ? workerName : undefined,
+      });
+    }
+    rawPatch.stageTimeline = timeline;
+
+    if (normalizedResolvedStage.startsWith('in') && workerId) {
+      rawPatch.assignedWorkerId = workerId;
+      rawPatch.assignedWorkerName = workerName;
+    } else if (normalizedResolvedStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(normalizedResolvedStage)) {
       rawPatch.assignedWorkerId = null;
       rawPatch.assignedWorkerName = null;
     }
