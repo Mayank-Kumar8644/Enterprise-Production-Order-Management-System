@@ -2909,26 +2909,42 @@ function DashboardPageContent() {
 
           pdf.setFont('helvetica', 'bold');
           pdf.setFontSize(10);
-          pdf.text(pdf.splitTextToSize(row.label, cardWidth - 8), x + 4, y + 7);
+          const maxLines = exportMode === 'barcode' ? 1 : 2;
+          let displayLines: string[] = pdf.splitTextToSize(row.label, cardWidth - 8);
+          if (displayLines.length > maxLines) {
+            displayLines = displayLines.slice(0, maxLines);
+            if (displayLines.length > 0) {
+              const lastIdx = displayLines.length - 1;
+              displayLines[lastIdx] = displayLines[lastIdx].trim();
+              if (displayLines[lastIdx].length > 3) {
+                displayLines[lastIdx] = displayLines[lastIdx].slice(0, displayLines[lastIdx].length - 3) + '...';
+              } else {
+                displayLines[lastIdx] = displayLines[lastIdx] + '...';
+              }
+            }
+          }
+          pdf.text(displayLines, x + 4, y + 7);
+
+          const lineShift = (displayLines.length - 1) * 3.5;
 
           pdf.setFont('helvetica', 'normal');
           pdf.setFontSize(8);
-          pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14);
-          pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19);
+          pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14 + lineShift);
+          pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19 + lineShift);
           
           pdf.setFont('helvetica', 'bold');
           const sizeLine = row.customSize || '--';
-          pdf.text(pdf.splitTextToSize(sizeLine, cardWidth - 8), x + 4, y + 24);
+          pdf.text(pdf.splitTextToSize(sizeLine, cardWidth - 8), x + 4, y + 24 + lineShift);
 
           const productionLine = row.productionCodes.length ? `Prod ${row.productionCodes.join(' / ')}` : '';
           if (productionLine) {
             pdf.setFont('helvetica', 'normal');
-            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 31);
+            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 31 + lineShift);
           }
 
           const imageWidth = exportMode === 'barcode' ? (cardWidth - 8) : imageHeight;
           const imageX = x + (cardWidth - imageWidth) / 2;
-          const imageY = y + (productionLine ? 36 : 31);
+          const imageY = y + (productionLine ? 36 : 31) + lineShift;
           pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
 
           if (row.customerName) {

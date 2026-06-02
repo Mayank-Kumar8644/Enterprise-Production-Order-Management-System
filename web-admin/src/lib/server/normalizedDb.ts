@@ -2662,21 +2662,33 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
   const columnSku = normalizeText(item.sku) || normalizeText(item.product_code);
   const rawDisplaySku = normalizeText(raw.displaySku);
   const rawChildSku = normalizeText(raw.childSku);
-  const normalizedSku = isDualSet
-    ? parentSku
+
+  // Harden fallback chain to demote purely numeric SKU options
+  const isNumeric = (str?: string) => str ? /^\d+$/.test(str) : false;
+  const cleanParentSku = isNumeric(parentSku) ? undefined : parentSku;
+  const cleanColumnSku = isNumeric(columnSku) ? undefined : columnSku;
+  const cleanRawDisplaySku = isNumeric(rawDisplaySku) ? undefined : rawDisplaySku;
+  const cleanRawChildSku = isNumeric(rawChildSku) ? undefined : rawChildSku;
+  const cleanExtractedSku = isNumeric(extractCatalogCode(item.product_name)) ? undefined : extractCatalogCode(item.product_name);
+
+  const finalParentSku = cleanParentSku || cleanRawDisplaySku || cleanColumnSku || cleanRawChildSku || cleanExtractedSku || parentSku;
+  const finalIsDualSet = isDualSetSku(finalParentSku);
+
+  const normalizedSku = finalIsDualSet
+    ? finalParentSku
     : (stableShopifyItem
-      ? (columnSku || rawDisplaySku || extractCatalogCode(item.product_name))
-      : (rawDisplaySku || columnSku || extractCatalogCode(item.product_name)));
+      ? (cleanColumnSku || cleanRawDisplaySku || cleanExtractedSku || columnSku || rawDisplaySku || extractCatalogCode(item.product_name))
+      : (cleanRawDisplaySku || cleanColumnSku || cleanExtractedSku || rawDisplaySku || columnSku || extractCatalogCode(item.product_name)));
   return {
     id: String(item.id || ''),
     orderId: String(item.order_id || fallbackOrderId),
     orderNumber: normalizeText(item.order_number),
     productName: normalizeText(item.product_name),
     sku: normalizedSku || 'UNKNOWN-SKU',
-    displaySku: isDualSet ? parentSku : (stableShopifyItem ? (columnSku || rawDisplaySku || undefined) : (rawDisplaySku || undefined)),
-    parentSku,
-    childSku: isDualSet ? parentSku : (stableShopifyItem ? (columnSku || rawChildSku || undefined) : (rawChildSku || columnSku || undefined)),
-    subItemLabel: isDualSet ? undefined : (normalizeText(raw.subItemLabel) || subItemLabelForSku((stableShopifyItem ? columnSku : rawChildSku) || item.sku) || undefined),
+    displaySku: finalIsDualSet ? finalParentSku : (stableShopifyItem ? (cleanColumnSku || cleanRawDisplaySku || columnSku || rawDisplaySku || undefined) : (cleanRawDisplaySku || rawDisplaySku || undefined)),
+    parentSku: finalParentSku,
+    childSku: finalIsDualSet ? finalParentSku : (stableShopifyItem ? (cleanColumnSku || cleanRawChildSku || columnSku || rawChildSku || undefined) : (cleanRawChildSku || cleanColumnSku || rawChildSku || columnSku || undefined)),
+    subItemLabel: finalIsDualSet ? undefined : (normalizeText(raw.subItemLabel) || subItemLabelForSku((stableShopifyItem ? (cleanColumnSku || columnSku) : (cleanRawChildSku || rawChildSku || cleanColumnSku || columnSku)) || item.sku) || undefined),
     size: normalizeText(item.size) || 'NA',
     quantity: Math.max(1, Number(item.quantity || 1)),
     barcode: normalizeText(item.barcode),
