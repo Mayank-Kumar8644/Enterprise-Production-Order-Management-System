@@ -176,13 +176,19 @@ const getQcRateCategory = (item: any): string => {
   return stitchCat ? `qc_${stitchCat}` : '';
 };
 
-const normalizeWageCategoryKey = (value: unknown) => String(value || '')
-  .trim()
-  .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-  .replace(/[\s-]+/g, '_')
-  .replace(/_+/g, '_')
-  .replace(/^_+|_+$/g, '')
-  .toLowerCase();
+const normalizeWageCategoryKey = (value: unknown) => {
+  const token = String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (token === 'misc' || token === '__misc__') {
+    return '__misc__';
+  }
+  return String(value || '')
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[\s-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase();
+};
 
 const getStitchingRateCategory = (item: any): string => {
   const sku = String(item.sku || '').trim().toUpperCase();

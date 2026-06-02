@@ -12,13 +12,62 @@ const getSupabase = () => {
 const ROLES = ['stitching', 'cutting', 'qc'] as const;
 type WageRole = typeof ROLES[number];
 
-const canonicalProductType = (value: unknown) => String(value || '')
-  .trim()
-  .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-  .replace(/[\s-]+/g, '_')
-  .replace(/_+/g, '_')
-  .replace(/^_+|_+$/g, '')
-  .toLowerCase() || '__misc__';
+const canonicalProductType = (value: unknown, pName = ''): string => {
+  const token = String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  const pNameLower = String(pName || '').trim().toLowerCase();
+  
+  if (token === 'misc' || token === '__misc__') {
+    return '__misc__';
+  }
+
+  if (!token || token === 'none' || token === 'null' || token === 'undefined') {
+    if (pNameLower.includes('kurta set') || pNameLower.includes('set of')) return 'kurta_set';
+    if (pNameLower.includes('saree') || pNameLower.includes('sari')) return 'saree_dress';
+    if (pNameLower.includes('jacket')) return pNameLower.includes('half') || pNameLower.includes('nehru') ? 'jackets_half' : 'jackets_full';
+    if (pNameLower.includes('kurta') || pNameLower.includes('kaftan')) return 'kurta';
+    if (pNameLower.includes('pants') || pNameLower.includes('pant') || pNameLower.includes('palazzo') || pNameLower.includes('salwar') || pNameLower.includes('plazo')) return 'pants';
+    if (pNameLower.includes('top') || pNameLower.includes('shirt') || pNameLower.includes('blouse')) return 'top';
+    if (pNameLower.includes('dress') || pNameLower.includes('anarkali')) return 'dress';
+    return '__misc__';
+  }
+
+  if (token.includes('kurtaset') || token.includes('kurtapants') || token.includes('kurtapalazzo') || token.includes('kurtasalwar') || token.includes('kurtaplazo')) {
+    return 'kurta_set';
+  }
+  if (token.includes('saree') || token.includes('sari')) {
+    return 'saree_dress';
+  }
+  if (token.includes('jacket') || token.includes('blazer') || token.includes('nehru') || token.includes('bandhgala') || token.includes('sherwani')) {
+    const isHalf = pNameLower.includes('half') || pNameLower.includes('nehru') || pNameLower.includes('sleeveless') || pNameLower.includes(' sleeveless') || pNameLower.includes('half sleeves') || pNameLower.includes('half sleeve');
+    return isHalf ? 'jackets_half' : 'jackets_full';
+  }
+  if (token.includes('kurta') || token.includes('kaftan')) {
+    return 'kurta';
+  }
+  if (token.includes('pants') || token.includes('pant') || token.includes('trouser') || token.includes('pajama') || token.includes('palazzo') || token.includes('salwar') || token.includes('plazo')) {
+    return 'pants';
+  }
+  if (token.includes('top') || token.includes('shirt') || token.includes('blouse')) {
+    return 'top';
+  }
+  if (token.includes('dress') || token.includes('anarkali')) {
+    return 'dress';
+  }
+  if (token.includes('dupatta')) {
+    return 'dupattas';
+  }
+  if (token.includes('suit')) {
+    return 'suits';
+  }
+
+  return String(value || '')
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[\s-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase() || '__misc__';
+};
 
 /** Encode a (role, productType) pair into the item_category column value */
 const encodeKey = (role: WageRole, productType: string) => `${role}__${canonicalProductType(productType)}`;
@@ -166,6 +215,12 @@ export async function POST(request: Request) {
       .upsert(upsertRows, { onConflict: 'item_category' });
 
     if (error) throw error;
+
+    // Trigger rebuild of worker wages to propagate the new rates
+    const { error: rebuildError } = await supabase.rpc('indubindu_rebuild_worker_wages');
+    if (rebuildError) {
+      console.error('Failed to trigger indubindu_rebuild_worker_wages:', rebuildError);
+    }
 
     return ok({ success: true, message: 'Wages rates updated successfully.' });
   } catch (error) {
