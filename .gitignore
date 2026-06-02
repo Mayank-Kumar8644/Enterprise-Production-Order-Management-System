@@ -27,3 +27,11 @@ mock-server/.env.test
 .vercel
 .env*.local
 bulk-exports/
+**/*.mjs
+**/*.env
+**/*.env.*
+**/scripts/*.mjs
+**/scratch/*.mjs
+jules*.md
+
+

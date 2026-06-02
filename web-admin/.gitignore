@@ -8,3 +8,8 @@ scratch/
 antigravity_summary.md
 backfill-local.log
 tsconfig.tsbuildinfo
+*.mjs
+scripts/*.mjs
+.env
+.env.*
+

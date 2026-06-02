@@ -2635,6 +2635,23 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
   const resolvedStage = normalizeShipmentStage(
     normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation'
   );
+  const isQueueOrTerminal = [
+    'pendingConfirmation',
+    'readyForCutting',
+    'readyForStitching',
+    'readyForHandwork',
+    'readyForQc',
+    'readyForShipping',
+    'readyForRework',
+    'shipped',
+    'delivered',
+    'cancelled'
+  ].includes(resolvedStage);
+
+  if (isQueueOrTerminal && raw.assignedWorkerId !== undefined && raw.assignedWorkerId !== null) {
+    console.error(`[DATA DISCREPANCY] Item ${item.id} is in queue/terminal stage ${resolvedStage} but has worker ${raw.assignedWorkerName} (ID: ${raw.assignedWorkerId}) assigned in raw.`);
+  }
+
   const resolvedUnitPrice = Number(item.unit_price || 0) || previewLineItemUnitPrice(raw) || Number(fallbackUnitPrice || 0);
   const resolvedLinePrice = Number(item.line_price || 0) || previewLineItemLinePrice(raw) || (resolvedUnitPrice * Math.max(1, Number(item.quantity || 1))) || (Number(fallbackUnitPrice || 0) * Math.max(1, Number(item.quantity || 1)));
   const stableShopifyItem = normalizeText(item.id).startsWith('MI-SH-');
@@ -2679,8 +2696,8 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     productionCodes: Array.isArray(item.production_codes) ? item.production_codes : (Array.isArray(raw.productionCodes) ? raw.productionCodes : []),
     productImage: normalizeText(item.image_url) || undefined,
     variantId: normalizeText(item.variant_id) || undefined,
-    assignedWorkerId: raw.assignedWorkerId ? Number(raw.assignedWorkerId) : undefined,
-    assignedWorkerName: normalizeText(raw.assignedWorkerName) || undefined,
+    assignedWorkerId: isQueueOrTerminal ? undefined : (raw.assignedWorkerId ? Number(raw.assignedWorkerId) : undefined),
+    assignedWorkerName: isQueueOrTerminal ? undefined : (normalizeText(raw.assignedWorkerName) || undefined),
     qrGeneratedAt: normalizeText(raw.qrGeneratedAt) || undefined,
     qrGeneratedBy: raw.qrGeneratedBy ? Number(raw.qrGeneratedBy) : undefined,
     qrDownloadedAt: normalizeText(raw.qrDownloadedAt) || undefined,
