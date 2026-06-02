@@ -158,7 +158,7 @@ export const WorkerDashboard = () => {
 
       // Fetch cancellation notices and show popup alerts for any new ones
       if (activeWorkerId) {
-        const notices = await fetchWorkerCancellationNotices(activeWorkerId, false).catch(() => [] as WorkerCancellationNotice[]);
+        const notices = await fetchWorkerCancellationNotices(activeWorkerId, false, workerRow?.role || user?.role).catch(() => [] as WorkerCancellationNotice[]);
         if (notices.length > 0) {
           setCancellationNotices(notices);
           // Show alert for each notice sequentially
@@ -187,7 +187,7 @@ export const WorkerDashboard = () => {
         }
 
         // Fetch cancellation history (including dismissed ones) for display in insights tab
-        const history = await fetchWorkerCancellationNotices(activeWorkerId, true).catch(() => [] as WorkerCancellationNotice[]);
+        const history = await fetchWorkerCancellationNotices(activeWorkerId, true, workerRow?.role || user?.role).catch(() => [] as WorkerCancellationNotice[]);
         setCancellationHistory(history);
       }
     } catch (e) {

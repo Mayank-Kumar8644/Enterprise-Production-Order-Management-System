@@ -2751,6 +2751,17 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     barcode: normalizeText(item.barcode),
     currentStage: resolvedStage as any,
     workflowStatus: resolvedStage as any,
+    // Required ManufacturingItem fields with safe defaults (may be enriched by caller with order data)
+    priority: (normalizeText(raw.priority || raw.orderPriority) as any) || 'medium',
+    customer: normalizeText(raw.customer || raw.customerName) || '',
+    handworkRequired: !!(raw.handworkRequired),
+    inventoryAvailable: !!(raw.inventoryAvailable),
+    customerNote: normalizeText(raw.customerNote || raw.note) || undefined,
+    customerPhone: normalizeText(raw.customerPhone) || undefined,
+    customerEmail: normalizeText(raw.customerEmail) || undefined,
+    orderStatus: normalizeText(raw.orderStatus) as any || undefined,
+    legacyBarcodes: Array.isArray(raw.legacyBarcodes) ? raw.legacyBarcodes : [],
+    // Inventory
     inventoryUsed: typeof item.inventory_used === 'boolean' ? item.inventory_used : raw.inventoryUsed,
     inventoryQuantityUsed: Math.max(0, Number(item.inventory_quantity_used ?? raw.inventoryQuantityUsed ?? 0)),
     inventoryStatus: normalizeText(item.inventory_status) as any || raw.inventoryStatus || undefined,
@@ -2797,7 +2808,25 @@ export async function getItemFromDb(itemId: string) {
   const rows = [...(idLookup.data || []), ...(barcodeLookup.data || [])];
   const unique = Array.from(new Map(rows.map((row: any) => [normalizeText(row.id), row])).values());
   const exact = unique.find((row: any) => variants.includes(normalizeText(row.id)) || variants.includes(normalizeText(row.barcode))) || unique[0];
-  return exact ? mapDbItem(exact) : null;
+  if (!exact) return null;
+
+  // Enrich with order-level data (customer name, phone, status) in a parallel lookup
+  const orderId = normalizeText(exact.order_id);
+  const [mapped, orderResult] = await Promise.all([
+    Promise.resolve(mapDbItem(exact)),
+    orderId && supabase
+      ? supabase.from('indubindu_orders').select('customer_name, customer_phone, status, payment_type').eq('id', orderId).maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+  const orderRow = (orderResult as any)?.data;
+  if (!orderRow) return mapped;
+  const raw = exact?.raw && typeof exact.raw === 'object' ? exact.raw as Record<string, any> : {};
+  return {
+    ...mapped,
+    customer: normalizeText(raw.customer || raw.customerName || orderRow.customer_name) || '',
+    customerPhone: normalizeText(raw.customerPhone || orderRow.customer_phone) || undefined,
+    orderStatus: normalizeText(orderRow.status) as any || mapped.orderStatus,
+  };
 }
 
 const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 1000) => {

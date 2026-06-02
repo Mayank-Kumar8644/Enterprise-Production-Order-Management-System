@@ -1241,8 +1241,10 @@ export type WorkerCancellationNotice = {
  * Fetches undismissed cancellation notices for the given worker from Supabase.
  * Returns an empty array if the table doesn't exist or the worker has no notices.
  * Lightweight: hits only the small notices table filtered by worker_id + dismissed_at IS NULL.
+ * compensationEarnings is computed dynamically from current wage rates (not the stored DB value)
+ * so changes to wage prices are immediately reflected.
  */
-export const fetchWorkerCancellationNotices = async (workerId: number, includeDismissed = false): Promise<WorkerCancellationNotice[]> => {
+export const fetchWorkerCancellationNotices = async (workerId: number, includeDismissed = false, workerRole?: User['role']): Promise<WorkerCancellationNotice[]> => {
   const client = supabaseWriteClient || supabaseClient;
   if (!client || !workerId) return [];
   try {
@@ -1285,8 +1287,19 @@ export const fetchWorkerCancellationNotices = async (workerId: number, includeDi
       const imageUrl = String(item.image_url || raw.productImage || '').trim();
       const sku = String(item.sku || raw.displaySku || item.product_code || '').trim();
       const size = String(item.size || raw.size || 'NA').trim();
+
+      // Dynamically recompute earnings from current wage rates so admin price changes are reflected
+      let computedEarnings = notice.compensationEarnings;
+      if (workerRole && workerRole !== 'handwork') {
+        const productType = String(item.product_type || raw.productType || '').trim();
+        const fakeItem = { productType } as ManufacturingItem;
+        const dynamic = getWorkerItemEarningRate(workerRole, fakeItem);
+        if (dynamic >= 0) computedEarnings = dynamic;
+      }
+
       return {
         ...notice,
+        compensationEarnings: computedEarnings,
         productImage: imageUrl || undefined,
         sku: sku || undefined,
         size: size || undefined,
