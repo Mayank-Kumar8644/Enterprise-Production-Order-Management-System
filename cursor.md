@@ -240,6 +240,21 @@ GitHub: `YashMahawa/InduBindu` branch `main`
 | `411f635` | App: month labels, prev month, ledger completion dates |
 | `e06681a` | App: merged cancellations list, no productivity % |
 | `5635a71` | App: cancellation notice product images |
-| `c65f047` | Web: timeline queue-stage display + context §53 |
-| `b6cd4aa` | Web/App: wages rates normalization standardization, auto-rebuild cancellation compensation |
 | `9fde96c` | Web/App: unified lookup service and synchronous scanner ref lock |
+| `d95c033` | Docs: update fresh context md with Section 55 |
+
+---
+
+## Prompt 8 — Build, Install APK, and Context MD Updates
+
+**What you asked**
+
+- Build and install APK on phone.
+- Confirm whether the fresh context md was updated.
+
+**What was done**
+
+- Updated `INDUBINDU_FRESH_SESSION_CONTEXT_2026-05-27.md` with Section 55 (committed and pushed).
+- Built the production release APK with `gradlew assembleRelease` using Node 20.19.4.
+- Installed `app-arm64-v8a-release.apk` directly onto the connected ADB device (`10BDAR0PAZ000MB`).
+- Shared the same APK to the `T2 5G` phone via KDE Connect (`6912021b22be4c978defc02c31c72ec5`).
