@@ -1223,6 +1223,9 @@ export type WorkerCancellationNotice = {
   orderId: string;
   orderNumber: string;
   productName: string;
+  productImage?: string;
+  sku?: string;
+  size?: string;
   compensationEarnings: number;
   stageAtCancel: string;
   cancelledAt: string;
@@ -1251,7 +1254,7 @@ export const fetchWorkerCancellationNotices = async (workerId: number, includeDi
       if (error.code === '42P01' || /does not exist|schema cache/i.test(String(error.message || ''))) return [];
       throw error;
     }
-    return (data || []).map((row: any): WorkerCancellationNotice => ({
+    const notices = (data || []).map((row: any): WorkerCancellationNotice => ({
       id: String(row.id || ''),
       itemId: String(row.item_id || ''),
       orderId: String(row.order_id || ''),
@@ -1261,6 +1264,29 @@ export const fetchWorkerCancellationNotices = async (workerId: number, includeDi
       stageAtCancel: String(row.stage_at_cancel || ''),
       cancelledAt: String(row.cancelled_at || ''),
     }));
+    const itemIds = notices.map((notice) => notice.itemId).filter(Boolean);
+    if (!itemIds.length) return notices;
+
+    const itemRows = await fetchSupabaseRowsByIds('indubindu_order_items', 'id', itemIds);
+    const itemById = new Map(itemRows.map((item: any) => {
+      const raw = item?.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+      return [String(item.id || '').trim(), item];
+    }));
+
+    return notices.map((notice) => {
+      const item = itemById.get(notice.itemId) || {};
+      const raw = item?.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+      const imageUrl = String(item.image_url || raw.productImage || '').trim();
+      const sku = String(raw.displaySku || item.sku || item.product_code || '').trim();
+      const size = String(item.size || raw.size || 'NA').trim();
+      return {
+        ...notice,
+        productImage: imageUrl || undefined,
+        sku: sku || undefined,
+        size: size || undefined,
+        productName: notice.productName || String(item.product_name || '').trim() || 'Item',
+      };
+    });
   } catch (err) {
     console.warn('[cancel-notice] Failed to fetch cancellation notices:', err);
     return [];

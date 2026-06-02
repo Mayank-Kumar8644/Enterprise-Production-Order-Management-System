@@ -512,6 +512,7 @@ export const WorkerDashboard = () => {
     if (entry.kind === 'cancelled') {
       const notice = entry.notice;
       const earningAmount = Math.max(0, Number(notice.compensationEarnings || 0));
+      const cancelImage = String(notice.productImage || '').trim();
       const cancelDateStr = notice.cancelledAt
         ? new Date(notice.cancelledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
         : '';
@@ -522,14 +523,22 @@ export const WorkerDashboard = () => {
         <View style={s.card}>
           <View style={[s.priorityBar, { backgroundColor: '#10b981' }]} />
           <View style={s.cardInner}>
-            <View style={[s.thumb, s.thumbEmpty]}>
-              <Text style={s.thumbEmptyText}>No image</Text>
-            </View>
+            {cancelImage ? (
+              <Image source={{ uri: cancelImage }} style={s.thumb} resizeMode="cover" />
+            ) : (
+              <View style={[s.thumb, s.thumbEmpty]}>
+                <Text style={s.thumbEmptyText}>No image</Text>
+              </View>
+            )}
             <View style={s.info}>
               <View style={s.infoTop}>
                 <View style={{ flex: 1, marginRight: 8 }}>
                   <Text style={s.productName} numberOfLines={1}>{notice.productName || 'Item'}</Text>
-                  <Text style={s.orderId}>{notice.orderNumber || notice.orderId}</Text>
+                  <Text style={s.orderId}>
+                    {notice.orderNumber || notice.orderId}
+                    {notice.sku ? ` · ${formatDualSku(notice.sku)}` : ''}
+                    {notice.size ? ` · ${notice.size}` : ''}
+                  </Text>
                 </View>
                 <View style={[s.stageBadge, { backgroundColor: '#fef2f2', borderColor: '#fca5a5' }]}>
                   <Text style={[s.stageBadgeText, { color: '#dc2626' }]}>CANCELLED</Text>
