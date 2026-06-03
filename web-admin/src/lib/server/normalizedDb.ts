@@ -2711,6 +2711,8 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
   const resolvedStage = normalizeShipmentStage(
     normalizeText(item.workflow_status) || normalizeText(raw.currentStage) || normalizeText(raw.workflowStatus) || 'pendingConfirmation'
   );
+  // readyForRework is intentionally excluded: it carries assignedWorkerId (the original tailor)
+  // so the scanner can gate rework pickup to that worker only.
   const isQueueOrTerminal = [
     'pendingConfirmation',
     'readyForCutting',
@@ -2718,7 +2720,6 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     'readyForHandwork',
     'readyForQc',
     'readyForShipping',
-    'readyForRework',
     'shipped',
     'delivered',
     'cancelled'
