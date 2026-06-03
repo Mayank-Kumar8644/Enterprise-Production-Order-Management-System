@@ -1942,11 +1942,9 @@ function DashboardPageContent() {
     // Optimistic Update
     const currentOrder = payload?.allOrders.find(o => o.id === orderId);
     const previousStatus = currentOrder?.status;
-    let cancelReason = '';
-    
+
     if (action === 'cancel') {
-      cancelReason = window.prompt('Cancellation reason is required', 'Customer requested cancellation') || '';
-      if (!cancelReason.trim()) {
+      if (typeof window !== 'undefined' && !window.confirm('Cancel this order? Any worker actively working on it will be notified.')) {
         setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
         return;
       }
@@ -1959,7 +1957,6 @@ function DashboardPageContent() {
       else if (action === 'confirm') optimisticOrder.status = 'confirmed';
       else if (action === 'cancel') {
         optimisticOrder.status = 'cancelled';
-        optimisticOrder.cancelReason = cancelReason.trim();
       }
       else if (action === 'restore') optimisticOrder.status = 'pendingConfirmation';
       
@@ -1980,10 +1977,6 @@ function DashboardPageContent() {
       if (action === 'ship') {
         apiPayload.shippingMethod = shippingMethod || activeOrder?.shippingMethod || undefined;
         apiPayload.awbNumber = awbNumber || activeOrder?.awbNumber || undefined;
-      }
-
-      if (action === 'cancel') {
-        apiPayload.cancelReason = cancelReason.trim();
       }
 
       const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${orderId}`, apiPayload, stateId);

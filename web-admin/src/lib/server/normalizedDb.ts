@@ -2353,11 +2353,11 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       inventory_status: 'pending',
     };
   } else if (action === 'cancel') {
+    // Cancellation no longer requires a reason — managers cancel directly from the web with a confirm.
     const cancelReason = normalizeText(payload.cancelReason);
-    if (!cancelReason) throw new Error('Cancel reason is required.');
     orderPatch.status = 'cancelled';
     orderPatch.cancelled_at = now;
-    orderPatch.raw = mergeRaw(existingOrder?.raw, { cancelReason });
+    orderPatch.raw = mergeRaw(existingOrder?.raw, cancelReason ? { cancelReason } : {});
     itemPatch = {
       workflow_status: 'cancelled',
     };

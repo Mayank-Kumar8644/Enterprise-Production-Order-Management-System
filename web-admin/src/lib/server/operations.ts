@@ -378,11 +378,8 @@ export function updateOrder(state: AppState, orderId: string, payload: Record<st
     });
   } else if (action === 'cancel') {
     const cancelReason = String(payload.cancelReason || '').trim();
-    if (!cancelReason) {
-      throw new Error('Cancel reason is required.');
-    }
     order.status = 'cancelled';
-    order.cancelReason = cancelReason;
+    order.cancelReason = cancelReason || undefined;
     order.cancelledAt = now;
     relatedItems.forEach((item) => {
       item.currentStage = 'cancelled';

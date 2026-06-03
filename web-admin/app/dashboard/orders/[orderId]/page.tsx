@@ -677,9 +677,7 @@ export default function OrderDetailsPage() {
 
   const cancelOrder = useCallback(async () => {
     if (!order || order.status === 'cancelled') return;
-    const cancelReason = String(window.prompt('Cancellation reason') || '').trim();
-    if (!cancelReason) {
-      showNotice('info', 'Cancellation was not submitted. A reason is required.');
+    if (typeof window !== 'undefined' && !window.confirm('Cancel this order? Any worker actively working on it will be notified.')) {
       return;
     }
 
@@ -692,7 +690,6 @@ export default function OrderDetailsPage() {
       ...prev,
       status: 'cancelled',
       fulfillmentStatus: 'cancelled',
-      cancelReason,
       cancelledAt: now,
       items: prev.items.map((item) => ({ ...item, currentStage: 'cancelled', workflowStatus: 'cancelled' })),
     } : prev);
@@ -701,7 +698,6 @@ export default function OrderDetailsPage() {
     try {
       const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, {
         action: 'cancel',
-        cancelReason,
       }, stateId);
       setActionStates((prev) => ({ ...prev, [actionKey]: 'success' }));
       setTimeout(() => {
