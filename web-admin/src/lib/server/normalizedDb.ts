@@ -2563,7 +2563,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       }
     }
     itemPatch.updated_at = now;
-    if (['cancel', 'ship', 'deliver'].includes(action)) {
+    if (['cancel', 'ship', 'deliver', 'confirm'].includes(action)) {
       const { data: existingItems } = await supabase
         .from('indubindu_order_items')
         .select('id, raw, workflow_status')
@@ -2628,6 +2628,25 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
                   raw: updatedRaw
                 })
                 .eq('id', item.id);
+            } else if (action === 'confirm' && (itemStatus === 'pendingConfirmation' || itemStatus === 'pending_confirmation' || itemStatus === '')) {
+              // Keep tag + raw mirror + history in lockstep on confirm (the old bulk update set only
+              // the workflow_status column, leaving raw.currentStage/history at pendingConfirmation).
+              const hasConfirmed = timeline.some((e: any) => normalizeText(e?.stage) === 'confirmed');
+              if (!hasConfirmed) timeline.push({ stage: 'confirmed', startedAt: now });
+              const updatedRaw = mergeRaw(currentRaw, {
+                stageTimeline: timeline,
+                currentStage: 'confirmed',
+                workflowStatus: 'confirmed',
+              });
+              const confirmBase = { workflow_status: 'confirmed', updated_at: now, raw: updatedRaw };
+              const { error: confirmErr } = await supabase
+                .from('indubindu_order_items')
+                .update({ ...confirmBase, inventory_status: 'pending' })
+                .eq('id', item.id);
+              if (confirmErr && /inventory_status|schema cache/i.test(String(confirmErr.message || ''))) {
+                // Deployment without the inventory_status column — retry without it.
+                await supabase.from('indubindu_order_items').update(confirmBase).eq('id', item.id);
+              }
             }
           }
         }
@@ -3138,6 +3157,83 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   const currentRaw = existing.raw && typeof existing.raw === 'object' ? existing.raw as Record<string, any> : {};
   let inventoryDeduction: { id: string; quantity: number } | null = null;
 
+  // ---- Single-pass stage + timeline accumulator ----------------------------------------------
+  // Every stage-changing block (workflow move, inventory routing, QC) advances state through the
+  // SAME pending model below instead of independently rebuilding `rawPatch.stageTimeline` from the
+  // original row. That independent rebuild was the root cause of (a) lost/duplicate history entries
+  // and (b) the status tag (workflow_status) drifting out of sync with the Product Status History.
+  // The authoritative current stage is the workflow_status column (what mapDbItem surfaces as the
+  // tag); raw is only a fallback for legacy rows where the column is empty.
+  const isManagerOrAdmin = ['manager', 'admin'].includes(normalizeText(payload.actorRole));
+  let pendingStage = normalizeShipmentStage(
+    normalizeText(existing.workflow_status)
+    || normalizeText(currentRaw.currentStage)
+    || normalizeText(currentRaw.workflowStatus)
+    || '',
+  );
+  // Seeded ONCE from the original row, then only mutated in place so later blocks build on earlier ones.
+  const pendingTimeline: any[] = Array.isArray(currentRaw.stageTimeline)
+    ? currentRaw.stageTimeline.map((entry: any) => ({ ...entry }))
+    : [];
+  let stageChanged = false;
+
+  // Advance the pending stage and append a timeline entry, closing the previous open active (`in*`)
+  // entry and de-duping. `force` bypasses the forward-only DAG for routing/QC transitions that are
+  // legitimate but not plain workflow steps (those callers gate the source stage themselves).
+  const advanceStage = (
+    targetStageRaw: string,
+    opts: { workerId?: number; workerName?: string; force?: boolean } = {},
+  ) => {
+    const targetStage = normalizeShipmentStage(normalizeText(targetStageRaw));
+    if (!targetStage) return;
+    const fromStage = pendingStage;
+
+    if (!isManagerOrAdmin && !opts.force && fromStage && targetStage !== fromStage) {
+      const allowed = WORKFLOW_ALLOWED_TRANSITIONS[fromStage];
+      if (allowed !== undefined && !allowed.has(targetStage)) {
+        throw new Error(
+          `Invalid transition: '${fromStage}' → '${targetStage}' is not a valid workflow step.`,
+        );
+      }
+    }
+
+    const workerId = opts.workerId ?? undefined;
+    const workerName = opts.workerName ?? undefined;
+
+    // Close the previously open active entry when we leave it.
+    if (fromStage && fromStage !== targetStage && fromStage.startsWith('in')) {
+      const openPrev = [...pendingTimeline].reverse().find((entry: any) =>
+        normalizeText(entry?.stage) === fromStage && !entry?.completedAt)
+        || [...pendingTimeline].reverse().find((entry: any) => normalizeText(entry?.stage) === fromStage);
+      if (openPrev && !openPrev.completedAt) {
+        openPrev.completedAt = now;
+        if (workerId && !openPrev.workerId) openPrev.workerId = workerId;
+        if (workerName && !openPrev.workerName) openPrev.workerName = workerName;
+      }
+    }
+
+    // De-dupe: never append a second still-open entry for the target stage.
+    const alreadyOpen = [...pendingTimeline].reverse().find((entry: any) =>
+      normalizeText(entry?.stage) === targetStage && !entry?.completedAt);
+    if (!alreadyOpen) {
+      pendingTimeline.push({
+        stage: targetStage,
+        startedAt: now,
+        // Only active (`in*`) stages carry a worker; queue stages stay unassigned (see section 53).
+        workerId: targetStage.startsWith('in') ? workerId : undefined,
+        workerName: targetStage.startsWith('in') ? workerName : undefined,
+      });
+    }
+
+    pendingStage = targetStage;
+    stageChanged = true;
+  };
+
+  // Stages at which an inventory routing decision is legitimately made. Routing an item that has
+  // already advanced past this point (e.g. an item already in QC) is a backward rewind and must be
+  // rejected for non-privileged actors — this is what was silently sending QC items back to cutting.
+  const INVENTORY_ROUTABLE_STAGES = new Set(['', 'confirmed', 'readyForCutting', 'inCutting']);
+
   if (source.size !== undefined) patch.size = normalizeSize(source.size);
   if (source.itemNotes !== undefined) {
     const nextItemNote = normalizeText(source.itemNotes) || null;
@@ -3152,46 +3248,11 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     : nextStage;
   if (resolvedNextStage) {
     const normalizedResolvedStage = normalizeShipmentStage(resolvedNextStage);
-    const currentStage = normalizeText(currentRaw.currentStage || existing.workflow_status);
-    const isManagerOrAdmin = ['manager', 'admin'].includes(normalizeText(payload.actorRole));
-
-    // Enforce forward-only DAG for non-manager actors.
-    if (!isManagerOrAdmin && currentStage) {
-      const allowed = WORKFLOW_ALLOWED_TRANSITIONS[currentStage];
-      if (allowed !== undefined && !allowed.has(normalizedResolvedStage)) {
-        throw new Error(
-          `Invalid transition: '${currentStage}' → '${normalizedResolvedStage}' is not a valid workflow step.`,
-        );
-      }
-    }
-
-    patch.workflow_status = normalizedResolvedStage;
-    rawPatch.currentStage = normalizedResolvedStage;
-    rawPatch.workflowStatus = normalizedResolvedStage;
-    const timeline = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
     const workerId = payload.workerId ? Number(payload.workerId) : (currentRaw.assignedWorkerId ? Number(currentRaw.assignedWorkerId) : undefined);
     const workerName = normalizeText(payload.workerName) || normalizeText(currentRaw.assignedWorkerName) || undefined;
 
-    if (currentStage.startsWith('in') && (normalizedResolvedStage.startsWith('readyFor') || ['shipped', 'delivered'].includes(normalizedResolvedStage))) {
-      const activeEntry = [...timeline].reverse().find((entry: any) => normalizeText(entry?.stage) === currentStage && !entry?.completedAt)
-        || [...timeline].reverse().find((entry: any) => normalizeText(entry?.stage) === currentStage);
-      if (activeEntry && !activeEntry.completedAt) {
-        activeEntry.completedAt = now;
-        if (workerId && !activeEntry.workerId) activeEntry.workerId = workerId;
-        if (workerName && !activeEntry.workerName) activeEntry.workerName = workerName;
-      }
-    }
-
-    const latestSameOpen = [...timeline].reverse().find((entry: any) => normalizeText(entry?.stage) === normalizedResolvedStage && !entry?.completedAt);
-    if (!latestSameOpen) {
-      timeline.push({
-        stage: normalizedResolvedStage,
-        startedAt: now,
-        workerId: normalizedResolvedStage.startsWith('in') ? workerId : undefined,
-        workerName: normalizedResolvedStage.startsWith('in') ? workerName : undefined,
-      });
-    }
-    rawPatch.stageTimeline = timeline;
+    // DAG enforcement + timeline accumulation happen inside advanceStage (single source of truth).
+    advanceStage(normalizedResolvedStage, { workerId, workerName });
 
     if (normalizedResolvedStage.startsWith('in') && workerId) {
       rawPatch.assignedWorkerId = workerId;
@@ -3220,6 +3281,14 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   if (action === 'inventory-decision' || (action === 'generate-qr' && payload.inventoryDecision === true)) {
     const useInventory = !!payload.useInventory;
     const requestedNextStage = normalizeText(payload.nextStage);
+    // Guard against re-routing an item that already advanced past the cutting/QC decision point.
+    // Without this, an inventory-decision firing on an item already in QC silently rewound its
+    // workflow_status back to readyForCutting (the "QC went back to cutting" report).
+    if (!isManagerOrAdmin && !INVENTORY_ROUTABLE_STAGES.has(pendingStage)) {
+      throw new Error(
+        `Inventory routing is not allowed for an item already at stage '${pendingStage}'.`,
+      );
+    }
     if (useInventory) {
       const alreadyUsedInventory = existing.inventory_used === true
         && Math.max(0, Number(existing.inventory_quantity_used || 0)) > 0;
@@ -3262,26 +3331,20 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       rawPatch.inventorySource = alreadyUsedInventory
         ? normalizeText(currentRaw.inventorySource) || undefined
         : normalizeText(inventoryRow.source) || normalizeText(payload.inventoryId) || undefined;
-      patch.workflow_status = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
-        ? requestedNextStage
-        : 'readyForQc';
-      rawPatch.currentStage = patch.workflow_status;
-      rawPatch.workflowStatus = patch.workflow_status;
     } else {
       patch.inventory_used = false;
       patch.inventory_status = 'out_of_stock';
       patch.inventory_quantity_used = 0;
-      patch.workflow_status = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
-        ? requestedNextStage
-        : 'readyForCutting';
-      rawPatch.currentStage = 'readyForCutting';
-      rawPatch.workflowStatus = patch.workflow_status;
     }
-    rawPatch.currentStage = patch.workflow_status;
-    rawPatch.stageTimeline = [
-      ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
-      { stage: patch.workflow_status, startedAt: now },
-    ];
+    // Inventory routing: use stock → skip straight to readyForQc; otherwise make → readyForCutting.
+    const routedStage = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
+      ? requestedNextStage
+      : (useInventory ? 'readyForQc' : 'readyForCutting');
+    // force: routing readyForCutting → readyForQc (inventory skip) is legitimate but not a plain DAG
+    // step; the backward-rewind case is already blocked by the INVENTORY_ROUTABLE_STAGES gate above.
+    advanceStage(routedStage, { force: true });
+    rawPatch.assignedWorkerId = null;
+    rawPatch.assignedWorkerName = null;
   }
 
   if (action === 'generate-qr') {
@@ -3305,17 +3368,22 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const approved = !!payload.approved;
     const rejectionReason = normalizeText(payload.rejectionReason);
     if (!approved && !rejectionReason) throw new Error('Rejection reason is required for QC rejection.');
+    // QC can only be acted on from the ready-for-QC or in-Quality-Check stage (mirrors the app guard).
+    if (!isManagerOrAdmin && !['readyForQc', 'inQualityCheck'].includes(pendingStage)) {
+      throw new Error(
+        `QC can only be performed from the ready-for-QC or in-Quality-Check stage (item is at '${pendingStage}').`,
+      );
+    }
     const next = approved ? 'readyForShipping' : 'readyForRework';
-    patch.workflow_status = next;
-    rawPatch.currentStage = next;
-    rawPatch.workflowStatus = next;
+    const inspectorId = payload.inspectorId ? Number(payload.inspectorId) : undefined;
+    const inspectorName = normalizeText(payload.inspectorName) || normalizeText(currentRaw.assignedWorkerName) || undefined;
 
     if (approved) {
       rawPatch.assignedWorkerId = null;
       rawPatch.assignedWorkerName = null;
     } else {
-      // Auto-assign to original tailor
-      const timeline = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline].reverse() : [];
+      // Auto-assign rejected item back to its original tailor.
+      const timeline = [...pendingTimeline].reverse();
       let originalTailor: { id: number; name: string } | null = null;
       for (const event of timeline) {
         if (['inStitching', 'readyForStitching'].includes(String(event.stage || '')) && event.workerId) {
@@ -3336,17 +3404,21 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       approved,
       rejectionReason: approved ? undefined : rejectionReason,
       inspectedAt: now,
-      inspectorId: payload.inspectorId ? Number(payload.inspectorId) : undefined,
+      inspectorId,
     };
-    rawPatch.stageTimeline = [
-      ...(Array.isArray(currentRaw.stageTimeline) ? currentRaw.stageTimeline : []),
-      { 
-        stage: next, 
-        startedAt: now,
-        workerId: rawPatch.assignedWorkerId || undefined,
-        workerName: rawPatch.assignedWorkerName || undefined
-      },
-    ];
+    // force: readyForQc → readyForShipping/readyForRework is a legitimate QC outcome, gated above.
+    // Passing the inspector backfills the closing inQualityCheck entry so QC wages stay correct.
+    advanceStage(next, { workerId: inspectorId, workerName: inspectorName, force: true });
+  }
+
+  // Single-pass commit of the final computed state. workflow_status (the tag), raw.currentStage,
+  // raw.workflowStatus, and raw.stageTimeline (the Product Status History) are all derived from the
+  // SAME pending model, so they can no longer drift apart.
+  if (stageChanged) {
+    patch.workflow_status = pendingStage;
+    rawPatch.currentStage = pendingStage;
+    rawPatch.workflowStatus = pendingStage;
+    rawPatch.stageTimeline = pendingTimeline;
   }
 
   patch.updated_at = now;

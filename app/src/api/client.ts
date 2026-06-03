@@ -15,7 +15,10 @@ const enableLocalAdapter = String(process.env.EXPO_PUBLIC_ENABLE_LOCAL_ADAPTER |
 const forceRemoteApi = String(process.env.EXPO_PUBLIC_FORCE_REMOTE_API || '').trim() === '1';
 const explicitlyDisableRemote = String(process.env.EXPO_PUBLIC_DISABLE_REMOTE_API || '').trim() === '1';
 const useRemoteApi = !!rawApiUrl && !isLocalHostUrl && !explicitlyDisableRemote;
-const allowLocalAdapter = enableLocalAdapter && (__DEV__ || String(process.env.EXPO_PUBLIC_ALLOW_MOCK_IN_RELEASE || '').trim() === '1');
+// Hard guard: the local/mock adapter can ONLY ever attach in a dev build. There is deliberately no
+// release escape hatch — a production APK must never be able to write to a mock backend, so it can
+// never desync from Supabase (the single source of truth) or silently swallow workflow writes.
+const allowLocalAdapter = enableLocalAdapter && __DEV__;
 const useLocalAdapter = !useRemoteApi && allowLocalAdapter && !forceRemoteApi;
 const localAdapterBaseUrl = 'http://local-adapter';
 const apiBaseUrl = rawApiUrl
