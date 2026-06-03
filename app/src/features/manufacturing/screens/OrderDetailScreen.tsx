@@ -1,10 +1,10 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity, ActivityIndicator,
-  Image, StyleSheet, Alert, RefreshControl, Platform, Modal, TextInput, Linking, KeyboardAvoidingView
+  Image, StyleSheet, Alert, RefreshControl, Platform, Modal, TextInput, Linking, KeyboardAvoidingView, BackHandler
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { apiClient } from '../../../api/client';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
@@ -139,6 +139,26 @@ export const OrderDetailScreen = () => {
     await refreshActiveDatabase().catch(() => undefined);
     await fetchOrder();
   };
+
+  // Single source of truth for leaving this screen. Close the edit modal first if open, otherwise
+  // pop back to the queue (with an explicit DashboardRoot fallback so the user can always get home).
+  const leaveScreen = useCallback(() => {
+    if (editingItem) { setEditingItem(null); return true; }
+    if (navigation.canGoBack?.()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('DashboardRoot');
+    }
+    return true;
+  }, [navigation, editingItem]);
+
+  // Android hardware back button — guarantees the screen never feels "locked".
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', leaveScreen);
+      return () => sub.remove();
+    }, [leaveScreen])
+  );
 
   const canEditItemDetails = false;
 
@@ -286,7 +306,7 @@ const formatOrderDate = (value?: string) => {
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       {/* Header */}
       <View style={s.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}>
+        <TouchableOpacity onPress={leaveScreen} style={s.backBtn} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
           <Text style={s.backText}>←  Order {order.orderNumber}</Text>
         </TouchableOpacity>
         <View style={[s.statusChip, { backgroundColor: order.status === 'inManufacturing' ? Colors.infoDim : Colors.successDim }]}>

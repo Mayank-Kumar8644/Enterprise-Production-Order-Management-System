@@ -3376,7 +3376,19 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     }
     const next = approved ? 'readyForShipping' : 'readyForRework';
     const inspectorId = payload.inspectorId ? Number(payload.inspectorId) : undefined;
-    const inspectorName = normalizeText(payload.inspectorName) || normalizeText(currentRaw.assignedWorkerName) || undefined;
+    let inspectorName = normalizeText(payload.inspectorName) || normalizeText(currentRaw.assignedWorkerName) || undefined;
+    // The QC stage entry must always carry the inspector's NAME (not just an id). If the client
+    // did not send a name and none is on the item, resolve it from the team roster so the Product
+    // Status History never shows a bare "Worker #N" for the QC stage.
+    if (!inspectorName && inspectorId) {
+      const { data: inspector, error: inspectorError } = await supabase
+        .from('indubindu_team_users')
+        .select('id, name')
+        .eq('id', inspectorId)
+        .maybeSingle();
+      if (inspectorError && !okTableMissing(inspectorError)) throw new Error(inspectorError.message);
+      inspectorName = normalizeText(inspector?.name) || undefined;
+    }
 
     if (approved) {
       rawPatch.assignedWorkerId = null;
@@ -3406,8 +3418,18 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       inspectedAt: now,
       inspectorId,
     };
-    // force: readyForQc → readyForShipping/readyForRework is a legitimate QC outcome, gated above.
-    // Passing the inspector backfills the closing inQualityCheck entry so QC wages stay correct.
+    // Guarantee an inQualityCheck stage entry exists (stamped with the inspector) BEFORE resolving
+    // the outcome. When QC is acted on directly from readyForQc — e.g. a manager, or a worker who
+    // navigated here without the scan that auto-transitions into inQualityCheck — there is no open
+    // in* entry, so without this the history would jump readyForQc → readyForShipping with no QC
+    // stage and no QC worker recorded. advanceStage(next) then closes this entry (stamping
+    // completedAt + the inspector) so the QC stage shows a worker name just like every other stage.
+    if (pendingStage === 'readyForQc') {
+      advanceStage('inQualityCheck', { workerId: inspectorId, workerName: inspectorName, force: true });
+    }
+    // force: readyForQc/inQualityCheck → readyForShipping/readyForRework is a legitimate QC outcome,
+    // gated above. Passing the inspector backfills the closing inQualityCheck entry so QC wages and
+    // the actor label stay correct.
     advanceStage(next, { workerId: inspectorId, workerName: inspectorName, force: true });
   }
 

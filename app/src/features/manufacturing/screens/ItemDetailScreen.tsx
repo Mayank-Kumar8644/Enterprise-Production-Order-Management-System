@@ -2,10 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   View, Text, TouchableOpacity, ActivityIndicator, Alert,
   ScrollView, Image, StyleSheet, TextInput, Modal, RefreshControl, Platform,
-  Linking,
+  Linking, BackHandler,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation, useRoute } from '@react-navigation/native';
+import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { apiClient } from '../../../api/client';
 import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
@@ -307,6 +307,31 @@ export const ItemDetailScreen = () => {
     await fetchData();
   };
 
+  // Single source of truth for leaving this screen. If a modal is open we only close the modal
+  // (so back dismisses the overlay first); otherwise we pop back to the queue. Falling back to an
+  // explicit navigate to DashboardRoot guarantees the user can ALWAYS get home even if, for any
+  // reason, this screen is the only entry on the stack (canGoBack() === false).
+  const leaveScreen = useCallback(() => {
+    if (showImageViewer) { setShowImageViewer(false); return true; }
+    if (showQcModal) { setShowQcModal(false); return true; }
+    if (navigation.canGoBack?.()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('DashboardRoot');
+    }
+    return true;
+  }, [navigation, showImageViewer, showQcModal]);
+
+  // Android hardware back button. Without an explicit handler, an open Modal that lacks
+  // onRequestClose swallows the back press and the screen feels "locked" — the reported bug.
+  // Returning true from leaveScreen marks the event handled so default behavior never double-fires.
+  useFocusEffect(
+    useCallback(() => {
+      const sub = BackHandler.addEventListener('hardwareBackPress', leaveScreen);
+      return () => sub.remove();
+    }, [leaveScreen])
+  );
+
   const images = useMemo(() => (item ? getItemImages(item) : []), [item]);
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
@@ -463,6 +488,7 @@ export const ItemDetailScreen = () => {
           approved,
           rejectionReason: trimmedReason,
           inspectorId: user?.id,
+          inspectorName: user?.name,
           actorRole: user?.role,
           scanBarcode: item.barcode,
         });
@@ -601,7 +627,7 @@ export const ItemDetailScreen = () => {
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       <View style={s.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={s.backBtn}>
+        <TouchableOpacity onPress={leaveScreen} style={s.backBtn} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
           <Text style={s.backText}>←  Back</Text>
         </TouchableOpacity>
         <View style={s.headerRight} />
@@ -944,7 +970,7 @@ export const ItemDetailScreen = () => {
         </View>
       </Modal>
 
-      <Modal visible={showQcModal} transparent animationType="fade">
+      <Modal visible={showQcModal} transparent animationType="fade" onRequestClose={() => setShowQcModal(false)}>
         <View style={s.modalBackdrop}>
           <View style={s.modalContent}>
             <Text style={s.modalTitle}>QC DECISION</Text>
