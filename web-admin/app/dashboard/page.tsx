@@ -4011,16 +4011,21 @@ function DashboardPageContent() {
     try {
       const selectedRows = visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]);
       const routeRequests = selectedRows.map((row) => {
-        const candidates = (payload?.readyInventory || [])
-          .filter((inv) => String(inv.sku || '').trim() === String(row.sku || '').trim() && Number(inv.quantity || 0) > 0)
-          .sort((a, b) => {
-            const aExact = normalizeInventorySizeToken(a.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
-            const bExact = normalizeInventorySizeToken(b.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
-            if (aExact !== bExact) return aExact - bExact;
-            return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
-          });
-        const exactCandidate = candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(row.size));
-        if (nextStage === 'readyForQc' && !exactCandidate) {
+        const isQc = nextStage === 'readyForQc';
+        const candidates = isQc
+          ? (payload?.readyInventory || [])
+              .filter((inv) => String(inv.sku || '').trim() === String(row.sku || '').trim() && Number(inv.quantity || 0) > 0)
+              .sort((a, b) => {
+                const aExact = normalizeInventorySizeToken(a.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
+                const bExact = normalizeInventorySizeToken(b.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
+                if (aExact !== bExact) return aExact - bExact;
+                return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
+              })
+          : [];
+        const exactCandidate = isQc
+          ? candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(row.size))
+          : undefined;
+        if (isQc && !exactCandidate) {
           throw new Error(`${row.order.orderNumber}/${row.sku}: QC routing is only available when the exact size exists in inventory.`);
         }
         const inventoryQuantityUsed = exactCandidate
@@ -4034,7 +4039,7 @@ function DashboardPageContent() {
             itemId: row.id,
             nextStage,
             useInventory: !!exactCandidate,
-            inventoryId: exactCandidate?.id,
+            inventoryId: exactCandidate?.id || null,
             inventoryQuantityUsed,
             workerId: currentUser?.id,
           },
