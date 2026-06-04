@@ -6,7 +6,6 @@ import { useNavigation } from '@react-navigation/native';
 import { Colors, Spacing, Radius, Typography } from '../../../theme';
 import { useScanStore } from '../../../store/useScanStore';
 import { apiClient } from '../../../api/client';
-import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { stripPieceSuffix } from '../../../utils/itemIdentity';
 import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCancellation';
@@ -165,7 +164,7 @@ export const ScannerScreen = () => {
       // If user is a manager/admin, bypass production validation rules
       if (role === 'admin' || role === 'manager') {
         markScan(resolvedBarcode, 'scanner');
-        navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
+        navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id, prefetchedItem: resolvedItem });
         return true;
       }
 
@@ -275,7 +274,7 @@ export const ScannerScreen = () => {
       }
 
       markScan(resolvedBarcode, 'scanner');
-      navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id });
+      navigation.replace('ItemDetailScreen', { itemId: resolvedItem.id, prefetchedItem: resolvedItem });
       return true;
     };
 
@@ -309,9 +308,10 @@ export const ScannerScreen = () => {
     const found = await runLookup();
     if (found) return;
 
-    await refreshActiveDatabase().catch(() => undefined);
-    const refreshedFound = await runLookup();
-    if (refreshedFound) return;
+    // Lightweight retry for a transient network blip — the server /lookup hits the live DB
+    // directly, so there's no need to download the whole factory database to the phone.
+    const retryFound = await runLookup();
+    if (retryFound) return;
 
     Alert.alert('Not found', 'No matching item or order was found for this code.');
     scanningRef.current = false;

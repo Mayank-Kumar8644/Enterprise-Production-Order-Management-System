@@ -2600,12 +2600,19 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
               }
             } else if (action === 'ship' && itemStatus !== 'shipped') {
               timeline.push({ stage: 'shipped', completedAt: now });
+              // Terminal stage must carry no worker in raw, or the integrity trigger
+              // rejects the update. Rework items legitimately carry the original tailor
+              // (assignedWorkerId) up to readyForShipping, so clear it explicitly here —
+              // otherwise the shipped update silently fails and the item stays behind
+              // while the order shows shipped.
               const updatedRaw = mergeRaw(currentRaw, {
                 stageTimeline: timeline,
                 currentStage: 'shipped',
                 workflowStatus: 'shipped',
+                assignedWorkerId: null,
+                assignedWorkerName: null,
               });
-              await supabase
+              const { error: shipErr } = await supabase
                 .from('indubindu_order_items')
                 .update({
                   workflow_status: 'shipped',
@@ -2613,14 +2620,19 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
                   raw: updatedRaw
                 })
                 .eq('id', item.id);
+              if (shipErr) {
+                throw new Error(`Failed to mark item ${item.id} shipped: ${shipErr.message}`);
+              }
             } else if (action === 'deliver') {
               timeline.push({ stage: 'delivered', completedAt: now });
               const updatedRaw = mergeRaw(currentRaw, {
                 stageTimeline: timeline,
                 currentStage: 'delivered',
                 workflowStatus: 'delivered',
+                assignedWorkerId: null,
+                assignedWorkerName: null,
               });
-              await supabase
+              const { error: deliverErr } = await supabase
                 .from('indubindu_order_items')
                 .update({
                   workflow_status: 'delivered',
@@ -2628,6 +2640,9 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
                   raw: updatedRaw
                 })
                 .eq('id', item.id);
+              if (deliverErr) {
+                throw new Error(`Failed to mark item ${item.id} delivered: ${deliverErr.message}`);
+              }
             } else if (action === 'confirm' && (itemStatus === 'pendingConfirmation' || itemStatus === 'pending_confirmation' || itemStatus === '')) {
               // Keep tag + raw mirror + history in lockstep on confirm (the old bulk update set only
               // the workflow_status column, leaving raw.currentStage/history at pendingConfirmation).

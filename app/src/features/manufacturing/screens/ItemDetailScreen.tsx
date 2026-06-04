@@ -7,7 +7,6 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, useFocusEffect } from '@react-navigation/native';
 import { apiClient } from '../../../api/client';
-import { refreshActiveDatabase } from '../../../mock/mockBackend';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
@@ -178,12 +177,16 @@ export const ItemDetailScreen = () => {
   const { user } = useAuthStore();
   const hasValidScanFor = useScanStore(state => state.hasValidScanFor);
   const itemId = String(route.params?.itemId || route.params?.id || route.params?.barcode || '').trim();
+  // The scanner already resolved the full item (customer, order number, image, stage) via
+  // /lookup. Use it to render the screen instantly, then refresh details in the background.
+  const prefetchedItem = (route.params?.prefetchedItem as ManufacturingItem | undefined) || null;
 
-  const [item, setItem] = useState<ManufacturingItem | null>(null);
+  const [item, setItem] = useState<ManufacturingItem | null>(prefetchedItem);
   const [orderTimeline, setOrderTimeline] = useState<Order['timelineComments']>([]);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [inventory, setInventory] = useState<InventoryMatch[]>([]);
-  const [loading, setLoading] = useState(true);
+  // If the scanner handed us the item, render immediately — no full-screen spinner.
+  const [loading, setLoading] = useState(!prefetchedItem);
   const [refreshing, setRefreshing] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [showQcModal, setShowQcModal] = useState(false);
@@ -207,54 +210,52 @@ export const ItemDetailScreen = () => {
     }
 
     try {
-      const loadItem = async () => {
-        const workerRes = await apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] }));
-        let nextItem: ManufacturingItem | null = null;
+      // Fire the independent lookups in parallel instead of sequentially — the item, the
+      // worker list and the current user's assigned items don't depend on each other. This
+      // is the main scan-speed win: ~4 serial round trips collapse into ~2.
+      const [itemRes, workerRes, assignedRes] = await Promise.all([
+        apiClient.get<any>(`/items/${itemId}`).catch(() => ({ data: null })),
+        apiClient.get<Worker[]>('/workers').catch(() => ({ data: [] })),
+        user?.id
+          ? apiClient.get<any>('/items', { params: { assignedTo: user.id } }).catch(() => ({ data: [] }))
+          : Promise.resolve({ data: [] }),
+      ]);
 
-        try {
-          const itemRes = await apiClient.get<any>(`/items/${itemId}`);
-          nextItem = itemRes.data?.item || itemRes.data;
-        } catch {
-          const itemsRes = await apiClient.get<any>('/items').catch(() => ({ data: [] }));
-          const itemList = Array.isArray(itemsRes.data) ? itemsRes.data : [];
-          nextItem = resolveItemFromList(itemList, itemId);
-        }
+      const nextItem: ManufacturingItem | null = itemRes.data?.item || itemRes.data || prefetchedItem;
+      if (!nextItem) {
+        // No prefetched item and the lookup failed — genuinely not found.
+        Alert.alert('Error', 'Item not found.');
+        navigation.goBack();
+        return;
+      }
 
-        if (!nextItem) {
-          throw new Error('Item not found');
-        }
+      setItem(nextItem);
+      setWorkers(workerRes.data || []);
 
-        setItem(nextItem);
-        const orderRes = await apiClient.get<any>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null }));
-        const orderData = orderRes.data?.order || orderRes.data;
-        setOrderTimeline(orderData?.timelineComments || []);
-        setWorkers(workerRes.data || []);
-        if (user?.id) {
-          const assignedRes = await apiClient.get<any>('/items', { params: { assignedTo: user.id } }).catch(() => ({ data: [] }));
-          const assignedList = Array.isArray(assignedRes.data) ? assignedRes.data : [];
-          const activeAssigned = assignedList.find((entry: ManufacturingItem) => {
+      const assignedList = Array.isArray(assignedRes.data) ? assignedRes.data : [];
+      const activeAssigned = user?.id
+        ? assignedList.find((entry: ManufacturingItem) => {
             const stage = resolveEffectiveStage(entry);
             const isActiveState = ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework'].includes(stage);
             return entry.id !== nextItem?.id && isActiveState;
-          }) || null;
-          setActiveAssignedItem(activeAssigned);
-        } else {
-          setActiveAssignedItem(null);
-        }
-        void prefetchItemMedia(nextItem);
-      };
+          }) || null
+        : null;
+      setActiveAssignedItem(activeAssigned);
+      void prefetchItemMedia(nextItem);
 
-      try {
-        await loadItem();
-      } catch {
-        await refreshActiveDatabase().catch(() => undefined);
-        await loadItem();
-      }
+      // Order timeline depends on the resolved item's orderId — fetch after.
+      const orderRes = await apiClient.get<any>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null }));
+      const orderData = orderRes.data?.order || orderRes.data;
+      setOrderTimeline(orderData?.timelineComments || []);
 
       setInventory([]);
     } catch {
-      Alert.alert('Error', 'Item not found.');
-      navigation.goBack();
+      // Keep any prefetched item on screen rather than bouncing back; only error out if we
+      // have nothing to show.
+      if (!prefetchedItem) {
+        Alert.alert('Error', 'Item not found.');
+        navigation.goBack();
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
