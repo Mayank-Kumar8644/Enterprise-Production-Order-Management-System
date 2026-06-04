@@ -309,8 +309,35 @@ was correct the whole time** — verified directly against the live DB (zero `wo
   Hobby is non-commercial-only; consider Pro).
 
 App side: kept the `Math.max` earnings blend but added a small "syncing" badge on the worker
-dashboard TODAY card when local > server, so workers don't think finished work was lost. **Needs an
-APK rebuild to ship** (code committed; not yet built/installed).
+dashboard TODAY card when local > server, so workers don't think finished work was lost. Shipped in
+the APK below.
+
+### App responsiveness pass (added 2026-06-04, commit `3836b14`, shipped in arm64 release APK)
+Client-reported UX latency, all in `app/`:
+- **"Success popup only shows when I press Back."** `ItemDetailScreen.handleAction`/`handleQc` used to
+  `await fetchData()` (4 more API calls) *before* `Alert.alert('Success')`, so the worker stared at a
+  spinner and navigated away before the popup rendered. Now the popup fires the instant the
+  transition/QC POST resolves and `fetchData()` runs in the background (`void fetchData()`).
+- **Opening an item from the queue was slow (full-screen spinner).** `WorkerDashboard` now passes the
+  already-loaded queue row as `prefetchedItem` in the navigation params (the scanner already did this),
+  so `ItemDetailScreen` renders immediately and refetches in the background. QR scan was always fast
+  because it had `prefetchedItem`; tapping from the queue didn't.
+- **OrderDetailScreen fired a wasted `/inventory` call per item on every open.** That map is only read
+  by the manager-only prepaid "push to cutting/QC" route (`canEditItemDetails`, always `false` in the
+  worker app), so the N round-trips are now skipped unless that flag is set.
+- **Foreground refresh:** `WorkerDashboard` adds an `AppState` `active` listener so re-opening the app
+  refreshes the queue once (the existing `useFocusEffect` already covers back-navigation).
+- **Image cache:** RN `Image` already disk-caches via Fresco/NSURLCache; widened the warm-up prefetch
+  from the first 8 to the first 24 queue thumbnails. (No `expo-image` dependency added — deliberately,
+  to keep the build stable; it's the obvious future upgrade if richer caching/placeholders are wanted.)
+
+Concurrency posture (≈100 workers + ~10 admins): backend talks to Supabase via supabase-js/PostgREST
+(HTTP), so there is **no per-request Postgres connection-pool exhaustion** — it scales horizontally on
+Vercel. The one shared hot row is `indubindu_dashboard_refresh_signals` (id='global'), bumped on every
+write; concurrent bumps serialize on a row lock but each is sub-millisecond, so it's fine at this scale.
+Watch items if usage climbs: Vercel Hobby ToS (non-commercial) + invocation budget, Supabase plan
+limits (free tier compute/connections), and `refreshActiveDatabase()` still pulls a DB slice to each
+phone on focus (bandwidth/read load that grows with device count).
 
 ### Earlier the same day
 Shipped this session (all three were client-reported):
