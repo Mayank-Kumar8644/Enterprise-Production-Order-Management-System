@@ -216,13 +216,23 @@ export async function POST(request: Request) {
 
     if (error) throw error;
 
-    // Trigger rebuild of worker wages to propagate the new rates
+    // Trigger rebuild of worker wages to propagate the new rates. The rebuild is now
+    // non-destructive (no global ledger truncate), so a failure here leaves the
+    // existing ledger intact rather than blanking it — but we must NOT report a blind
+    // success, because the new rates would not yet be reflected. Surface it so the UI
+    // can prompt a retry (rates are already saved; re-running propagates them).
     const { error: rebuildError } = await supabase.rpc('indubindu_rebuild_worker_wages');
     if (rebuildError) {
       console.error('Failed to trigger indubindu_rebuild_worker_wages:', rebuildError);
+      return ok({
+        success: true,
+        rebuildOk: false,
+        message: 'Rates saved, but recalculating worker wages failed. Please retry to apply the new rates.',
+        rebuildError: rebuildError.message,
+      });
     }
 
-    return ok({ success: true, message: 'Wages rates updated successfully.' });
+    return ok({ success: true, rebuildOk: true, message: 'Wages rates updated successfully.' });
   } catch (error) {
     return fail('Unable to save wages rates.', 500, (error as Error).message);
   }

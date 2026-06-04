@@ -396,6 +396,17 @@ export const WorkerDashboard = () => {
     return Math.max(fromProfile, computed);
   }, [completedPrevMonthItems, myProfile?.earningsPrevMonth, summarizeEarnings, startOfPrevMonthStr, endOfPrevMonthStr]);
 
+  // When the locally-computed today total is ahead of the server ledger, the worker
+  // has completed items the server hasn't recorded yet. We still SHOW the higher
+  // (local) number via Math.max above — never hiding earned work — but flag it as
+  // "syncing" so a worker mid-sync understands the office copy is catching up, instead
+  // of fearing their finished items were lost. Clears itself once the ledger catches up.
+  const earningsSyncing = useMemo(() => {
+    const fromProfile = Number(myProfile?.earningsToday || 0);
+    const computed = summarizeEarnings(completedTodayItems, todayStampStr, undefined, true);
+    return computed > fromProfile + 0.5;
+  }, [completedTodayItems, myProfile?.earningsToday, summarizeEarnings, todayStampStr]);
+
   const activeCompletedPeriodItems = useMemo(() => {
     if (periodFilter === 'today') return completedTodayItems;
     if (periodFilter === 'week') return completedWeekItems;
@@ -735,6 +746,9 @@ export const WorkerDashboard = () => {
                 <View style={[s.insightsSummaryCard, s.insightsSummaryCardToday]}>
                   <Text style={s.insightsSummaryCardLabel}>TODAY</Text>
                   <Text style={s.insightsSummaryCardValue}>₹{todayEarnings}</Text>
+                  {earningsSyncing ? (
+                    <Text style={{ fontSize: 10, fontWeight: '700', color: '#b45309', marginTop: 2 }}>⟳ syncing…</Text>
+                  ) : null}
                 </View>
                 <View style={[s.insightsSummaryCard, s.insightsSummaryCardWeek]}>
                   <Text style={s.insightsSummaryCardLabel}>THIS WEEK</Text>

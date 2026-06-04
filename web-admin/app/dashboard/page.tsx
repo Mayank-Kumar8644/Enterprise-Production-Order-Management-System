@@ -278,24 +278,37 @@ const itemFreshness = (item: Pick<ItemRow, 'updatedAt' | 'createdAt' | 'stageTim
   );
 };
 
-const mergeFreshOrderList = (incoming: OrderRow[], previousItems: Map<string, ItemRow>) => {
-  return incoming.map((order) => ({
-    ...order,
-    items: order.items.map((item) => {
-      const previous = previousItems.get(item.id);
-      return previous && itemFreshness(previous) > itemFreshness(item) ? previous : item;
-    }),
-  }));
+// Merge a freshly fetched order list with what we already have on screen.
+//
+// IMPORTANT: for any order NOT currently mid-optimistic-update (i.e. not "dirty"),
+// we take the server's version verbatim. We only fall back to the timestamp-based
+// freshness guard for orders the user just acted on and whose server confirmation
+// may not yet be reflected. The old code compared absolute timestamps for EVERY
+// item, which — on an admin machine whose clock runs fast — made `previous` look
+// "newer" forever and permanently discarded valid server updates (stale-until-
+// manual-refresh). Trusting the server for clean orders makes the merge immune to
+// client clock skew.
+const mergeFreshOrderList = (incoming: OrderRow[], previousItems: Map<string, ItemRow>, dirtyOrderIds: Set<string>) => {
+  return incoming.map((order) => {
+    if (!dirtyOrderIds.has(order.id)) return order;
+    return {
+      ...order,
+      items: order.items.map((item) => {
+        const previous = previousItems.get(item.id);
+        return previous && itemFreshness(previous) > itemFreshness(item) ? previous : item;
+      }),
+    };
+  });
 };
 
-const mergeFreshDashboardPayload = (previous: DashboardPayload | null, incoming: DashboardPayload) => {
+const mergeFreshDashboardPayload = (previous: DashboardPayload | null, incoming: DashboardPayload, dirtyOrderIds: Set<string>) => {
   if (!previous) return incoming;
   const previousItems = new Map(previous.allOrders.flatMap((order) => order.items.map((item) => [item.id, item] as const)));
   return {
     ...incoming,
-    allOrders: mergeFreshOrderList(incoming.allOrders, previousItems),
-    codPendingOrders: mergeFreshOrderList(incoming.codPendingOrders, previousItems),
-    prepaidPendingOrders: mergeFreshOrderList(incoming.prepaidPendingOrders, previousItems),
+    allOrders: mergeFreshOrderList(incoming.allOrders, previousItems, dirtyOrderIds),
+    codPendingOrders: mergeFreshOrderList(incoming.codPendingOrders, previousItems, dirtyOrderIds),
+    prepaidPendingOrders: mergeFreshOrderList(incoming.prepaidPendingOrders, previousItems, dirtyOrderIds),
   };
 };
 
@@ -972,7 +985,12 @@ function DashboardPageContent() {
   const dashboardLoadSeqRef = useRef(0);
   const dashboardRefreshInFlightRef = useRef(false);
   const dashboardSignalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Last version we have SUCCESSFULLY loaded. Only advanced after a fetch succeeds so a
+  // failed/slow background refresh can never wedge the dashboard on stale data.
   const dashboardSignalVersionRef = useRef(0);
+  // Highest version a signal has asked us to reach (may be ahead of the loaded version
+  // while a refresh is in flight or retrying).
+  const dashboardTargetVersionRef = useRef(0);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -1217,9 +1235,17 @@ function DashboardPageContent() {
       if (auth?.user) setCurrentUser(auth.user);
 
       if (requestSeq !== dashboardLoadSeqRef.current) return null;
+      // Orders the user acted on very recently still have an in-flight optimistic
+      // update; protect only those from being clobbered by this background payload.
+      const dirtyNow = Date.now();
+      const dirtyOrderIds = new Set(
+        Object.entries(optimisticPatchesRef.current)
+          .filter(([, value]) => dirtyNow - Number(value?.timestamp || 0) < 15000)
+          .map(([orderId]) => orderId),
+      );
       let mergedPayload = data;
       setPayload((previous) => {
-        mergedPayload = mergeFreshDashboardPayload(previous, data);
+        mergedPayload = mergeFreshDashboardPayload(previous, data, dirtyOrderIds);
         return mergedPayload;
       });
       setFabricRules(data.productFabricRules || []);
@@ -1294,12 +1320,24 @@ function DashboardPageContent() {
   const refreshFromDashboardSignal = useCallback((version?: number) => {
     const numericVersion = Number(version || 0);
     if (numericVersion > 0) {
+      // Already loaded this version (or newer)? Nothing to do.
       if (numericVersion <= dashboardSignalVersionRef.current) return;
-      dashboardSignalVersionRef.current = numericVersion;
+      // Record the version we need to reach, but do NOT commit it yet — committing
+      // only after a successful fetch is what makes a failed refresh self-heal: the
+      // next poll/realtime tick still sees an unmet target and retries instead of
+      // skipping forever (the old "stuck until logout/login" bug).
+      dashboardTargetVersionRef.current = Math.max(dashboardTargetVersionRef.current, numericVersion);
     }
     if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
     dashboardSignalTimerRef.current = setTimeout(() => {
-      void loadDashboard(stateId, false, true);
+      const targetAtFetch = dashboardTargetVersionRef.current;
+      void loadDashboard(stateId, false, true).then((result) => {
+        // Commit the version only on a successful load. On failure (null) we leave the
+        // committed version behind the target so the safety-net poll retries.
+        if (result) {
+          dashboardSignalVersionRef.current = Math.max(dashboardSignalVersionRef.current, targetAtFetch);
+        }
+      });
       setOrdersRefreshTick((value) => value + 1);
     }, 350);
   }, [loadDashboard, stateId]);
@@ -1310,7 +1348,9 @@ function DashboardPageContent() {
       await loadDashboard(stateId, false, false);
       try {
         const signal = await apiGet<{ version?: number }>('/api/dashboard/refresh', stateId);
+        // We just did a full load, so the loaded version IS the current version.
         dashboardSignalVersionRef.current = Number(signal.version || 0);
+        dashboardTargetVersionRef.current = Number(signal.version || 0);
       } catch {
         // The realtime channel and lightweight poll will retry signal reads.
       }
@@ -1334,12 +1374,27 @@ function DashboardPageContent() {
   }, [payload, currentUser, viewTab]);
 
   useEffect(() => {
-    const timer = setInterval(() => {
+    // Safety-net poll. Supabase Realtime (postgres_changes on the signal table) is the
+    // primary, near-instant path; this poll only covers a dropped realtime connection
+    // and retries any signal whose load previously failed. We pause it while the tab is
+    // hidden and use a slow interval so an always-open admin tab does not burn through
+    // Vercel's serverless invocation budget (was a fixed 20s = ~130k calls/month/tab).
+    const POLL_MS = 75000;
+    const pollOnce = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void apiGet<{ version?: number }>('/api/dashboard/refresh', stateId)
         .then((signal) => refreshFromDashboardSignal(Number(signal.version || 0)))
         .catch(() => undefined);
-    }, 20000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(pollOnce, POLL_MS);
+    // When the tab becomes visible again, reconcile immediately instead of waiting out
+    // the slow interval.
+    const onVisible = () => { if (document.visibilityState === 'visible') pollOnce(); };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [refreshFromDashboardSignal, stateId]);
 
   useEffect(() => {
@@ -5314,11 +5369,20 @@ function DashboardPageContent() {
                                 body: JSON.stringify({ rates: wagesRates }),
                               });
                               if (response.ok) {
-                                setShowWagesRatesConfig(false);
+                                const result = await response.json().catch(() => ({} as any));
+                                if (result?.rebuildOk === false) {
+                                  // Rates were saved but the recalculation did not complete, so the
+                                  // displayed earnings would still reflect the old rates. Keep the
+                                  // dialog open and tell the admin to retry rather than show success.
+                                  showNotice('error', result.message || 'Rates saved, but recalculating wages failed. Please click Save Rates again to apply them.', { durationMs: 9000 });
+                                } else {
+                                  setShowWagesRatesConfig(false);
+                                  showNotice('success', 'Wage rates saved and recalculated.', { durationMs: 4000 });
+                                }
                                 void loadDashboard(stateId, false, false);
                                 void loadTeamUsers(stateId);
                               } else {
-                                const err = await response.json();
+                                const err = await response.json().catch(() => ({} as any));
                                 alert(`Failed to save rates: ${err.message || 'Unknown error'}`);
                               }
                             } catch (err) {

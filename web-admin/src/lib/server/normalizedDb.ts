@@ -59,12 +59,23 @@ export async function getDashboardRefreshSignal() {
   };
 }
 
-export async function publishDashboardRefreshSignal(reason = 'data-change') {
+export async function publishDashboardRefreshSignal(reason = 'data-change', payload?: Record<string, unknown> | null) {
   getSupabase();
   if (!supabase) return;
   try {
+    // Atomic increment (UPDATE ... version = version + 1) via RPC so two concurrent
+    // mutations can never read the same version and both write version+1 (which would
+    // drop a refresh). The optional payload names exactly what changed so the client
+    // can do a scoped/selective refresh instead of refetching the whole dashboard.
+    const { error } = await supabase.rpc('indubindu_bump_dashboard_refresh_signal', {
+      p_reason: reason,
+      p_payload: payload ?? null,
+    });
+    if (!error) return;
+    if (okTableMissing(error)) return;
+    // Fallback for environments where the bump RPC migration has not been applied yet.
     const current = await getDashboardRefreshSignal();
-    const { error } = await supabase
+    const { error: upsertError } = await supabase
       .from('indubindu_dashboard_refresh_signals')
       .upsert({
         id: DASHBOARD_REFRESH_SIGNAL_ID,
@@ -72,52 +83,26 @@ export async function publishDashboardRefreshSignal(reason = 'data-change') {
         reason,
         updated_at: new Date().toISOString(),
       }, { onConflict: 'id' });
-    if (error && !okTableMissing(error)) throw new Error(error.message);
+    if (upsertError && !okTableMissing(upsertError)) throw new Error(upsertError.message);
   } catch (err) {
     console.warn('[refresh-signal] Failed to publish dashboard version:', (err as Error).message);
   }
 }
 
-export async function broadcastRefreshSignal(options?: { publish?: boolean }) {
-  getSupabase();
-  if (!supabase) return;
-  try {
-    if (options?.publish !== false) {
-      await publishDashboardRefreshSignal();
-    }
-    const channel = supabase.channel('dashboard-refresh');
-    await new Promise<void>((resolve, reject) => {
-      channel.subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          try {
-            await channel.send({
-              type: 'broadcast',
-              event: 'refresh',
-              payload: { timestamp: Date.now() },
-            });
-            resolve();
-          } catch (err) {
-            reject(err);
-          }
-        }
-      });
-      setTimeout(() => resolve(), 500);
-    });
-    supabase.removeChannel(channel);
-  } catch (err) {
-    console.warn('[broadcast] Failed to broadcast refresh signal:', err);
-  }
+export async function broadcastRefreshSignal(options?: { publish?: boolean; reason?: string; payload?: Record<string, unknown> | null }) {
+  // Realtime delivery now rides entirely on the postgres_changes subscription to
+  // indubindu_dashboard_refresh_signals (the web client listens to row changes on
+  // that table). We deliberately no longer open a per-call ephemeral broadcast
+  // channel: it was slow (subscribe→send→teardown each call) and, because callers
+  // fired it without awaiting, it frequently never completed before Vercel froze
+  // the serverless function — the root cause of "the signal sometimes doesn't reach
+  // the web and it waits for the poll". Bumping the row is one cheap awaited write.
+  if (options?.publish === false) return;
+  await publishDashboardRefreshSignal(options?.reason ?? 'data-change', options?.payload ?? null);
 }
 
-const queueDashboardRefresh = (publish = true) => {
-  void broadcastRefreshSignal({ publish }).catch((err) => {
-    console.warn('[broadcast] Background refresh signal failed:', (err as Error).message);
-  });
-};
-
-const notifyDashboardRefresh = async (reason = 'data-change') => {
-  await publishDashboardRefreshSignal(reason);
-  queueDashboardRefresh(false);
+const notifyDashboardRefresh = async (reason = 'data-change', payload?: Record<string, unknown> | null) => {
+  await publishDashboardRefreshSignal(reason, payload);
 };
 
 const refreshRecentOrderSearchIndex = async (orderIds?: string[]) => {
@@ -3535,7 +3520,13 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     }
   }
   await refreshRecentOrderSearchIndex([normalizeText(data?.order_id || existing.order_id)]);
-  queueDashboardRefresh();
+  // Await the signal bump so it reliably lands before this serverless function is
+  // frozen by Vercel. The scoped payload lets the web patch just this item.
+  await notifyDashboardRefresh('item-update', {
+    itemId: normalizeText(data?.id || existing.id) || undefined,
+    orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
+    stage: normalizeText(data?.workflow_status) || undefined,
+  });
   return data ? mapDbItem(data) : null;
 }
 
@@ -3565,7 +3556,7 @@ export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {
     throw new Error(error.message);
   }
 
-  queueDashboardRefresh();
+  await notifyDashboardRefresh('bulk-route');
   return Array.isArray(data) ? data.map((row) => mapDbItem(row)) : [];
 }
 
