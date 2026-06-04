@@ -1,0 +1,296 @@
+# InduBindu — Organized Project Context
+
+> Single source of truth for engineers/agents picking up this project. Built fresh from the
+> codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
+> which is large and messy). Keep this lean: document what's non-obvious, not what the code
+> already says. Last refreshed: 2026-06-04.
+
+---
+
+## 1. What this is
+
+A garment-manufacturing tracking system for a custom-tailoring business. Shopify orders flow
+into a factory workflow (cut → stitch → handwork → QC → ship); workers progress each garment by
+scanning its QR/barcode, and they're paid per completed stage.
+
+Two apps, one git repo (`YashMahawa/InduBindu`, default branch `main`):
+
+| App | Stack | Who uses it | Deploy |
+|-----|-------|-------------|--------|
+| **`web-admin/`** | Next.js 14.2 (App Router), React 18 | Admins/managers (browser) | Auto-deploy on push to `main` → Vercel → `https://indubindu.vercel.app` |
+| **`app/`** | React Native 0.83 / Expo SDK 55, package `com.indubindu.app` | Factory workers (Android) | Manual APK build + install (see §11) |
+
+Backend is **Supabase Postgres** (project ref `pxhotzevcvzqeapyxwig`, `https://pxhotzevcvzqeapyxwig.supabase.co`).
+The mobile app has **no direct DB access** — everything goes through the web-admin API. Other
+integrations: Shopify (order/product sync), Firebase (Google sign-in).
+
+---
+
+## 2. Repo layout
+
+```
+InduBindu_webadmin_actual/
+├── app/                     # React Native / Expo worker app
+│   └── android/             # prebuilt native project (release signed w/ debug keystore)
+├── web-admin/               # Next.js admin + the API the app talks to
+│   ├── app/api/             # API route handlers
+│   ├── src/lib/server/      # server logic — normalizedDb.ts is the core engine
+│   └── supabase/migrations/ # schema (the DB's history backbone)
+├── InduBindu_AI_Context/    # older context docs (messy; superseded by this file)
+└── Organized_Context.md     # this file
+```
+
+Not an active monorepo — the two apps deploy independently. (Vercel/Turbo env vars exist but each
+app is built on its own.)
+
+---
+
+## 3. Infrastructure, secrets & config
+
+**Secrets are never committed in plaintext here and never shipped in the APK.**
+
+- **web-admin** reads `web-admin/.env.production.local` (Vercel-managed). Key var *names* (not values):
+  `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_PASSWORD`,
+  `NEXT_PUBLIC_SUPABASE_URL`/`_ANON_KEY`, `SHOPIFY_ADMIN_ACCESS_TOKEN` + other `SHOPIFY_*`,
+  `FIREBASE_*`/`NEXT_PUBLIC_FIREBASE_*`, `WEB_ADMIN_SESSION_SECRET`, `WEB_ADMIN_AUTH_REQUIRED`.
+- **app** reads `app/.env` — only `EXPO_PUBLIC_*` vars (safe to bundle). `EXPO_PUBLIC_API_URL`
+  points the app at the web-admin API (defaults to `https://indubindu.vercel.app`).
+  `EXPO_PUBLIC_SUPABASE_SERVICE_ROLE_KEY` is intentionally **empty** — the service role key must
+  never be in the APK.
+
+**Hard rules (carried across sessions):**
+- No mock/local fallbacks for real data — the app must read live data via the API.
+- Never put the Supabase service role key in the APK.
+- Commit/push **only when the user explicitly asks**.
+- If you discover an unrelated issue, report it before acting on it.
+
+---
+
+## 4. Data model (Supabase)
+
+Key tables (prefix `indubindu_`):
+
+- **`orders`** — order-level row. Cols incl. `id` (`O-<n>`), `shopify_order_id`, `order_number`,
+  `status`, `customer_name/phone/email`, `payment_type` (cod/prepaid), `awb_number`, `raw` jsonb.
+- **`order_items`** — the manufacturing unit (SKU × size × piece). **~250k rows.** Cols:
+  `id` (`MI-SH-...`), `order_id`, `order_number`, `barcode` (unique), `workflow_status` (mirrors
+  `raw.currentStage`), `product_type`, `product_code`, `sku`, `size`, `image_url`,
+  `inventory_status`, `updated_at`, and **`raw` jsonb** (see below). Indexed on `barcode`,
+  `order_id`, `order_number`, `updated_at`, and an expression index on `raw->>'assignedWorkerId'`.
+- **`worker_wage_events`** — immutable wage ledger. One row per paid stage completion.
+  PK `id = md5(item_id|worker_id|stage|completed_at)`. Cols: `worker_id`, `worker_name`, `stage`,
+  `wage_role`, `item_id`, `product_type`, `rate`, `earnings`, `completed_at`, `work_date` (IST).
+- **`worker_daily_wages`** — daily rollup (`worker_id`, `work_date`, `completed_items`, `earnings`).
+- **`team_users`** — worker/admin roster (id, name, email/phone, role). Drives both apps' auth.
+- **`timeline_comments`** — per-order comment thread.
+- **`inventory_variants`** — ready stock (product_code × size × qty).
+- **`app_state`** / dashboard refresh-signal table — global flags + realtime refresh versioning.
+
+### The `order_items.raw` JSONB (the heart of an item)
+```jsonc
+{
+  "currentStage": "inStitching",          // mirrors workflow_status column
+  "workflowStatus": "inStitching",
+  "stageTimeline": [                        // chronological history; source of Product Status History + wages
+    { "stage": "inCutting", "startedAt": "...", "completedAt": "...", "workerId": 6, "workerName": "Rishi" },
+    ...
+  ],
+  "assignedWorkerId": 7,                     // ONLY on in* stages + readyForRework (see invariants)
+  "assignedWorkerName": "Dhruv Patil",
+  "qcDecision": { "approved": false, "rejectionReason": "...", "inspectedAt": "...", "inspectorId": 24 },
+  "customer": "...", "customerPhone": "...", "productType": "shirt",
+  "qrGeneratedAt": "...", "qrGeneratedBy": 12, "qrDownloadedAt": "..."
+}
+```
+
+---
+
+## 5. Workflow stages (the manufacturing pipeline)
+
+Allowed transitions are defined in `web-admin/src/lib/server/normalizedDb.ts`
+(`WORKFLOW_ALLOWED_TRANSITIONS`, ~line 453). Forward-only DAG with **one** legal loop-back
+(`inRework → readyForQc`):
+
+```
+pendingConfirmation → confirmed
+   ├─(make new)──→ readyForCutting → inCutting → readyForStitching → inStitching
+   │                                  → readyForHandwork → inHandwork → readyForQc
+   └─(use stock)─────────────────────────────────────────────────────→ readyForQc
+                                                  inQualityCheck
+                                                    ├─ approve → readyForShipping → shipped → delivered
+                                                    └─ reject  → readyForRework → inRework → readyForQc (loop)
+cancelled = terminal (reachable from any active stage; compensates the active worker)
+```
+
+- **`ready*` = queue stages** (waiting for a worker). **`in*` = active stages** (a worker is on it).
+- **`wage_role` mapping** (`indubindu_wage_role_for_stage`): `cutting`, `stitching`, `qc`.
+  Rework stages are **unpaid**. Handwork earnings are hidden from the worker UI.
+
+---
+
+## 6. Critical invariants (don't break these)
+
+1. **Worker lives only on active `in*` stages.** `assignedWorkerId`/`assignedWorkerName` are set
+   when entering an `in*` stage and cleared on every `ready*`/terminal stage —
+   **except `readyForRework`**, which intentionally keeps the original tailor so the scanner can
+   gate who picks up the rework.
+2. **DB integrity trigger** `enforce_order_item_assignment_integrity` rejects any write that has a
+   worker in `raw` while `workflow_status` is in the forbidden list:
+   `pendingConfirmation, readyForCutting, readyForStitching, readyForHandwork, readyForQc,
+   readyForShipping, shipped, delivered, cancelled`. (`readyForRework` is deliberately **not** in
+   this list — migration `20260604090000`.) When transitioning an item TO a terminal/queue stage,
+   you must null the worker in `raw` or this trigger throws.
+3. **`mapDbItem`** (API serialization) strips the worker for those same queue/terminal stages but
+   **keeps it for `readyForRework`** — so the app's "already assigned to another worker" gate works
+   on rework items.
+4. **Forward-only DAG** — no rewinding past a decision point (also enforced for bulk routing,
+   migration `20260603193000`).
+5. **Wages: pay each role at most once per item.** A rework item is QC'd twice (two
+   `inQualityCheck` timeline entries); the wage trigger keeps only the first per role
+   (migration `20260604120000`). The timeline keeps both entries — only the second *payment* is
+   dropped, so the web Product Status History still shows both QC passes.
+
+---
+
+## 7. Backend mutation engine
+
+Everything funnels through **`updateItemInDb`** in `web-admin/src/lib/server/normalizedDb.ts`
+(~line 3028) and its **`advanceStage(targetStage, opts)`** closure (~line 3199). In one pass it:
+- guards the transition against the DAG (unless `force: true` for manager/QC overrides);
+- closes the open `in*` timeline entry (`completedAt = now`, backfills worker if missing);
+- appends a new `{stage, startedAt, workerId?, workerName?}` entry — **worker stamped only when
+  `targetStage.startsWith('in')`**; de-dupes against an already-open entry for that stage;
+- syncs `workflow_status` (column) + `raw.currentStage` + `raw.workflowStatus` +
+  `raw.stageTimeline` in lockstep.
+
+**Order-level actions** (`confirm`/`ship`/`deliver`/`cancel`) loop over the order's items.
+- `ship`/`deliver` must null `assignedWorkerId/Name` in `raw` (rework items carry a worker) and
+  surface errors — otherwise the integrity trigger silently strands the item at `readyForShipping`
+  while the order shows shipped (this was a real bug — see §13).
+- `cancel` compensates a worker mid-`in*`-stage by closing their entry + writing a wage event.
+
+**QC action** (~line 3383): approve → `readyForShipping`; reject → `readyForRework` **and**
+auto-assigns the item back to the original tailor (reverse-scans the timeline for the
+stitching worker). If the item is still at `readyForQc`, it first synthesizes an `inQualityCheck`
+entry stamped with the inspector so QC always shows a worker in history.
+
+---
+
+## 8. Wage system
+
+- Wages are **derived**, not hand-written: DB trigger `indubindu_rebuild_worker_wage_events_for_item`
+  fires on any `order_items` insert/update of `raw`/`workflow_status`/`product_type`. It deletes the
+  item's wage rows and rebuilds them by walking `stageTimeline` — emitting one event per paid
+  `in*`-stage entry that has a `completedAt`, at most once per `wage_role` (the pay-once rule).
+- Rates come from a wage-rates config keyed by `(wage_role, product_type)`.
+- The worker earnings page (`web-admin/app/dashboard/workers/[workerId]/page.tsx` + API
+  `app/api/workers/[workerId]/route.ts`) reads the ledger over a rolling window and aggregates by
+  `work_date` (IST) into today/week/month totals + a daily series.
+- A separate reliability concern is parked in `InduBindu_AI_Context/PENDING_WAGE_REBUILD_RELIABILITY_FIX.md`
+  (not yet done — don't start without being asked).
+
+---
+
+## 9. Worker mobile app (`app/`)
+
+- **Roles:** `cutting`, `tailor`, `handwork`, `qc` (+ `admin`/`manager` bypass). Removed over time:
+  `manufacturing_manager`, `customer_support`, `packing`. Source: `app/src/store/useAuthStore.ts`,
+  `app/src/types/index.ts`.
+- **Login:** Google sign-in (Firebase) validated against `team_users`. OTP login was removed.
+- **Scan flow** (`app/src/features/manufacturing/screens/ScannerScreen.tsx`):
+  scan → `GET /lookup?token=...` → eligibility checks (role matches stage via `STAGE_ROLES`; not
+  assigned to another worker; not busy / no pending rework) → auto-transition `readyFor*→in*` via
+  `POST /items/{id}/transition` → navigate to `ItemDetailScreen` **with `prefetchedItem`** so the
+  detail screen renders instantly (customer, order #, image, stage are all on that item).
+- **Key screens:** Login, WorkerDashboard, Scanner, ItemDetail, OrderDetail.
+- **API client:** `app/src/api/client.ts` — base URL from `EXPO_PUBLIC_API_URL`, auto-refreshes
+  the Firebase ID token per request. `app/src/mock/mockBackend.ts` exists for dev; its
+  `refreshActiveDatabase()`/`loadRemoteDb('factory')` (a full ~250k-item pull) must stay **off** the
+  scan/detail critical path — it was the cause of the 10–20s scan freeze (§13).
+
+---
+
+## 10. Web admin (`web-admin/`)
+
+- **Pages** under `app/dashboard`: tabbed hub (`/dashboard?tab=orders|manufacturing|inventory|products|workers|customers`),
+  plus detail pages `dashboard/orders/[orderId]`, `dashboard/items/[itemId]`,
+  `dashboard/workers/[workerId]` (wages), `dashboard/customers/[customerKey]`. `/login` = Google sign-in.
+- **Main API routes** under `app/api/`: `lookup`, `items` (+ `items/[id]/{transition,qc,assign,unassign,update}`,
+  `items/batch` for bulk routing), `orders` (+ `orders/[id]/{confirm,deliver,ship-label}`), `workers`,
+  `workers/[id]`, `wages`, `dashboard`, `inventory`, `auth/{login,logout,me}`, `webhooks/shopify`,
+  `shopify/sync`.
+- **Bulk actions:** dashboard → `POST /api/items/batch` (`action: 'bulk-route'`, ≤200 items, admin/manager).
+- **Auth:** `requireRoles()` in `src/lib/server/auth.ts` — API key header → session cookie → bearer
+  token → dev-header/default-role (gated by `WEB_ADMIN_AUTH_REQUIRED`). Roles resolved from
+  `team_users`.
+
+---
+
+## 11. Operational runbook (gotchas learned the hard way)
+
+**Connect to the live DB (psql via `pg`):**
+- The `pg` npm package only resolves when Node runs **from inside `web-admin/`**.
+- Connection string: `postgresql://postgres:<SUPABASE_DB_PASSWORD>@db.pxhotzevcvzqeapyxwig.supabase.co:5432/postgres`
+  — read the password from `web-admin/.env.production.local` and **URL-encode `#` as `%23`**.
+
+**Apply a migration to the live DB:**
+- `supabase migration repair --status applied <id>` only marks history — it **does NOT run the SQL**.
+- To actually apply, run the migration SQL directly (via `pg`) or `supabase db push`. Migration
+  functions here are `CREATE OR REPLACE` + idempotent, so re-running is safe.
+
+**Build & install the Android APK:**
+```bash
+cd app/android && ./gradlew assembleRelease          # Java 17, Gradle 8.13; ~1 min warm
+# output: app/android/app/build/outputs/apk/release/app-<abi>-release.apk  (per-ABI splits)
+adb -s <serial> shell getprop ro.product.cpu.abi     # pick the matching ABI (phones: arm64-v8a)
+adb -s <serial> install -r app/android/app/build/outputs/apk/release/app-arm64-v8a-release.apk
+```
+Release builds are signed with the **debug keystore** (`android/app/build.gradle`), so the APK is
+self-contained (JS bundled) and installable directly. Bump version in `android/app/build.gradle`.
+
+**Deploy the web/API:** push to `main` → Vercel builds & deploys automatically.
+
+---
+
+## 12. Migrations index (`web-admin/supabase/migrations/`, chronological)
+
+| File (prefix) | Purpose |
+|---|---|
+| `20260526075000` | `order_items.updated_at` column |
+| `20260530090000` | routing indexes (barcode, order_number, updated_at) |
+| `20260530093000` | `bulk_route_items` RPC (send to cutting) |
+| `20260530100000` | unique barcode constraint (null-safe) |
+| `20260531130000` | worker wage ledger + rebuild functions |
+| `20260531143000` | wage refresh empty-array fix |
+| `20260531150000` | dashboard realtime refresh signals |
+| `20260531160000` | worker cancellation notices |
+| `20260531162000` | assigned-worker + status fast index |
+| `20260531165000` | expression index on `raw->>'assignedWorkerId'` |
+| `20260601001000`–`005000` | recent-order search table + trigram + IST window |
+| `20260602090000` | exact order_number lookup index |
+| `20260602133000` | assignment integrity trigger (initial) |
+| `20260602174500` | wage rebuild incl. cancellation compensation |
+| `20260603133000` | enable RLS on remaining tables |
+| `20260603193000` | bulk-route forward-only guard |
+| `20260604090000` | integrity trigger: allow worker on `readyForRework` |
+| `20260604120000` | wage trigger: pay each role once per item |
+
+---
+
+## 13. Recent fixes (2026-06-04) & known state
+
+Shipped this session (all three were client-reported):
+1. **QC double-pay on rework** — wage trigger now pays QC once per item (`20260604120000`); cleaned
+   the 2 historically double-paid items. Timeline (history) untouched.
+2. **Bulk "mark shipped" stranded rework items** — `ship`/`deliver` now null the worker in `raw`
+   and surface errors (`normalizedDb.ts`); fixed the 1 stranded item. Deployed to Vercel.
+3. **Slow QR scan (10–20s)** — removed the whole-DB `refreshActiveDatabase()` fallback from the
+   scan/detail path, parallelized `ItemDetailScreen` loads, and pass the scanner's already-resolved
+   item to the detail screen for instant render. Shipped in a new APK (versionName in
+   `android/app/build.gradle`).
+
+Known/parked: wage-rebuild reliability fix (`InduBindu_AI_Context/PENDING_WAGE_REBUILD_RELIABILITY_FIX.md`).
+
+> For deeper historical narrative (older bug write-ups, data-repair episodes), see
+> `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_2026-05-27.md` §53–61. This file is the
+> maintained summary going forward — prefer updating it over that one.
