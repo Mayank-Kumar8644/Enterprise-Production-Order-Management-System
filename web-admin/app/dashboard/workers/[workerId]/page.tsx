@@ -152,8 +152,10 @@ const getDateRange = (preset: DatePreset, fromDraft: string, toDraft: string) =>
     from = startOfDay(now);
     to = endOfDay(now);
   } else if (preset === 'week') {
+    // Monday→Sunday of the current week (matches the mobile app), not last 7 days.
     from = startOfDay(new Date(now));
-    from.setDate(from.getDate() - 7);
+    const dow = from.getDay();
+    from.setDate(from.getDate() - (dow === 0 ? 6 : dow - 1));
     to = endOfDay(now);
   } else if (preset === 'month') {
     from = startOfDay(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -423,7 +425,7 @@ export default function WorkerDetailsPage() {
                   <div className="action-row">
                     <select value={preset} onChange={(event) => setPreset(event.target.value as DatePreset)}>
                       <option value="today">Today</option>
-                      <option value="week">Last week</option>
+                      <option value="week">This week (Mon–Sun)</option>
                       <option value="month">This month</option>
                       <option value="rollingTwoMonths">Previous + current month</option>
                       <option value="year">Last year</option>
@@ -487,8 +489,12 @@ export default function WorkerDetailsPage() {
                             <div className="grid-line" />
                           </div>
                           <div className="bar-chart-bars">
-                            {chartRows.map((row) => {
+                            {chartRows.map((row, i) => {
                               const heightPct = maxEarnings > 0 ? (row.earnings / maxEarnings) * 100 : 0;
+                              const isZero = !(row.earnings > 0);
+                              // With long ranges (~36 days) show ~12 labels max so they don't overlap.
+                              const labelStep = Math.max(1, Math.ceil(chartRows.length / 12));
+                              const showLabel = chartRows.length <= 14 || i % labelStep === 0 || i === chartRows.length - 1;
                               return (
                                 <div key={row.date} className="bar-wrapper">
                                   <div className="bar-tooltip">
@@ -497,12 +503,10 @@ export default function WorkerDetailsPage() {
                                     <span className="tooltip-sub">{row.completedItems} items completed</span>
                                   </div>
                                   <div
-                                    className="bar-fill"
-                                    style={{
-                                      height: `${heightPct}%`,
-                                    }}
+                                    className={`bar-fill${isZero ? ' is-zero' : ''}`}
+                                    style={{ height: isZero ? '3px' : `${Math.max(heightPct, 2)}%` }}
                                   />
-                                  <span className="bar-label">{formatDateShort(row.date)}</span>
+                                  {showLabel ? <span className="bar-label">{formatDateShort(row.date)}</span> : null}
                                 </div>
                               );
                             })}

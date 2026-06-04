@@ -217,6 +217,14 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       };
       const order = orderById.get(String(n.order_id));
       const cancelledAt = String(n.cancelled_at || '');
+      // Recompute from CURRENT rates (like the mobile app) so a rate change is
+      // reflected immediately, instead of trusting the stored compensation_earnings
+      // which can lag until the next rebuild. Fall back to the stored value only when
+      // we couldn't resolve the item (and thus its product type).
+      const recomputed = mappedItemById.has(String(n.item_id))
+        ? getWorkerItemEarningRate(teamUser.role, item, ratesMap)
+        : -1;
+      const earnings = recomputed >= 0 ? recomputed : Math.max(0, Number(n.compensation_earnings || 0));
       return {
         order: {
           id: String(n.order_id || item.orderId || ''),
@@ -233,7 +241,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
           workDate: istDateKey(cancelledAt),
         },
         stamp: Date.parse(cancelledAt) || 0,
-        earnings: Math.max(0, Number(n.compensation_earnings || 0)),
+        earnings,
         cancelled: true,
       };
     });
@@ -263,7 +271,13 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     }));
 
     const todayKey = wageKeys[wageKeys.length - 1] || dateKey(istNow); // IST, not raw UTC (dateKey(new Date()))
-    const weekKeys = new Set(wageKeys.slice(-7));
+    // "This week" = Monday→Sunday of the current IST week (matches the mobile app),
+    // not a rolling last-7-days window.
+    const istWeekStart = new Date(istNow);
+    const istDow = istWeekStart.getUTCDate() - istWeekStart.getUTCDay() + (istWeekStart.getUTCDay() === 0 ? -6 : 1);
+    istWeekStart.setUTCDate(istDow);
+    const weekStartKey = dateKey(istWeekStart);
+    const weekKeys = new Set(wageKeys.filter((key) => key >= weekStartKey));
     const currentMonthPrefix = todayKey.slice(0, 7);
     const prevMonthDate = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
     const previousMonthPrefix = dateKey(prevMonthDate).slice(0, 7);

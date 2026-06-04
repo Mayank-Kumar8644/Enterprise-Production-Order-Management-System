@@ -2207,7 +2207,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     try {
       const { data } = await supabase
         .from('indubindu_worker_cancellation_notices')
-        .select('worker_id, compensation_earnings, cancelled_at')
+        .select('worker_id, item_id, compensation_earnings, cancelled_at')
         .gte('cancelled_at', wageKeys[0])
         .limit(5000);
       cancellationNotices = data || [];
@@ -2215,6 +2215,19 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
       console.warn('Failed to load cancellation notices in listDashboardMetricsFromDb:', err);
     }
   }
+  // Product types for the cancelled items, so compensation can be recomputed from
+  // CURRENT rates (matching the mobile app) instead of the stored — possibly stale —
+  // compensation_earnings.
+  const noticeItemIds = [...new Set(cancellationNotices.map((n: any) => String(n.item_id || '').trim()))].filter(Boolean);
+  let noticeItems: any[] = [];
+  if (noticeItemIds.length > 0) {
+    try {
+      noticeItems = await selectRowsByIds('indubindu_order_items', noticeItemIds, 'id, product_type, raw');
+    } catch (err) {
+      console.warn('Failed to load cancelled-item product types in listDashboardMetricsFromDb:', err);
+    }
+  }
+  const noticeItemTypeById = new Map(noticeItems.map((item: any) => [String(item.id || '').trim(), item.product_type || item.raw?.productType || undefined]));
 
   // Get unique item details for these events to look up product types
   const eventItemIds = [...new Set(wageEvents.map((e: any) => String(e.item_id || '').trim()))].filter(Boolean);
@@ -2266,7 +2279,12 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     const stamp = Date.parse(String(notice.cancelled_at || ''));
     if (!workerId || Number.isNaN(stamp)) return;
     const workDate = dateKey(new Date(stamp + 19800000)); // IST day, matching the ledger
-    const earnings = Math.max(0, Number(notice.compensation_earnings || 0));
+    const workerRole = workerRoleById.get(workerId) || '';
+    const productType = noticeItemTypeById.get(String(notice.item_id || '').trim());
+    const recomputed = productType !== undefined
+      ? getWorkerItemEarningRate(workerRole, { productType } as any, ratesMap)
+      : -1;
+    const earnings = recomputed >= 0 ? recomputed : Math.max(0, Number(notice.compensation_earnings || 0));
     const workerRows = wageRowsByWorker.get(workerId) || new Map<string, { completedItems: number; earnings: number }>();
     const existing = workerRows.get(workDate) || { completedItems: 0, earnings: 0 };
     existing.earnings += earnings;
@@ -2275,7 +2293,12 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   });
 
   const todayKey = wageKeys[wageKeys.length - 1] || dateKey(getIstNow());
-  const weekKeys = new Set(wageKeys.slice(-7));
+  // "This week" = Monday→Sunday of the current IST week (matches the mobile app),
+  // not a rolling last-7-days window.
+  const istWeekStart = getIstNow();
+  istWeekStart.setUTCDate(istWeekStart.getUTCDate() - istWeekStart.getUTCDay() + (istWeekStart.getUTCDay() === 0 ? -6 : 1));
+  const weekStartKey = dateKey(istWeekStart);
+  const weekKeys = new Set(wageKeys.filter((key) => key >= weekStartKey));
   const currentMonthPrefix = todayKey.slice(0, 7);
   const workers = baseWorkers.map((worker: any) => {
     const workerRows = wageRowsByWorker.get(Number(worker.id));

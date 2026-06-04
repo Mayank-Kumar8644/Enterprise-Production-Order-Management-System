@@ -2423,9 +2423,11 @@ function DashboardPageContent() {
       from = startOfDay(yesterday);
       to = endOfDay(yesterday);
     } else if (wagesDatePreset === 'week') {
-      from = new Date(now);
-      from.setDate(now.getDate() - 7);
-      to = now;
+      // Monday→Sunday of the current week (matches the mobile app), not last 7 days.
+      from = startOfDay(now);
+      const dow = from.getDay();
+      from.setDate(from.getDate() - (dow === 0 ? 6 : dow - 1));
+      to = endOfDay(now);
     } else if (wagesDatePreset === 'month') {
       from = startOfDay(new Date(now.getFullYear(), now.getMonth(), 1));
       to = endOfDay(now);
@@ -5368,7 +5370,7 @@ function DashboardPageContent() {
                     >
                       <option value="today">Today</option>
                       <option value="yesterday">Yesterday</option>
-                      <option value="week">Last week</option>
+                      <option value="week">This week (Mon–Sun)</option>
                       <option value="month">This month</option>
                       <option value="rollingTwoMonths">Previous + current month</option>
                       <option value="year">This year</option>

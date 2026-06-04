@@ -2191,8 +2191,7 @@ textarea {
   flex: 1;
   position: relative;
   height: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: hidden;
 }
 
 .bar-chart-grid-lines {
@@ -2219,10 +2218,10 @@ textarea {
   height: 100%;
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: 4px;
   padding-bottom: 24px;
   z-index: 2;
-  min-width: max-content;
+  width: 100%;
   padding-left: 4px;
   padding-right: 4px;
 }
@@ -2233,16 +2232,24 @@ textarea {
   justify-content: flex-end;
   align-items: center;
   height: 100%;
-  width: 28px;
+  flex: 1 1 0;
+  min-width: 0;
   position: relative;
   cursor: pointer;
 }
 
 .bar-fill {
-  width: 14px;
+  width: 72%;
+  max-width: 26px;
+  min-width: 3px;
   background: linear-gradient(to top, var(--fg), var(--fg-soft));
-  border-radius: 4px 4px 0 0;
+  border-radius: 5px 5px 0 0;
   transition: height 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275), background-color 0.2s, box-shadow 0.2s;
+}
+
+/* A faint stub so days with zero earnings still read as a baseline tick. */
+.bar-fill.is-zero {
+  background: rgba(140, 33, 49, 0.12);
 }
 
 .bar-wrapper:hover .bar-fill {
