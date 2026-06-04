@@ -186,8 +186,14 @@ entry stamped with the inspector so QC always shows a worker in history.
 - The worker earnings page (`web-admin/app/dashboard/workers/[workerId]/page.tsx` + API
   `app/api/workers/[workerId]/route.ts`) reads the ledger over a rolling window and aggregates by
   `work_date` (IST) into today/week/month totals + a daily series.
-- A separate reliability concern is parked in `InduBindu_AI_Context/PENDING_WAGE_REBUILD_RELIABILITY_FIX.md`
-  (not yet done — don't start without being asked).
+- **Full rebuild is now non-destructive** (migration `20260604130000`): `indubindu_rebuild_worker_wages`
+  no longer `TRUNCATE`s the ledger — it loops the per-item rebuild (which upserts each item's rows
+  idempotently) and recomputes the daily rollup, under a raised statement timeout. A slow/failed
+  rate-change rebuild can therefore no longer blank or stale-out worker wages. `/api/wages` POST now
+  returns `rebuildOk:false` on failure (rates still saved) and the web prompts a retry instead of a
+  blind "success" toast. This closes the concern parked in
+  `InduBindu_AI_Context/PENDING_WAGE_REBUILD_RELIABILITY_FIX.md` (keep the `Math.max` blend + 200-item
+  window — still load-bearing).
 
 ---
 
@@ -274,11 +280,39 @@ self-contained (JS bundled) and installable directly. Bump version in `android/a
 | `20260603193000` | bulk-route forward-only guard |
 | `20260604090000` | integrity trigger: allow worker on `readyForRework` |
 | `20260604120000` | wage trigger: pay each role once per item |
+| `20260604130000` | atomic refresh-signal bump RPC (+ `payload` col); **non-destructive** full wage rebuild (no global TRUNCATE) + raised statement timeout |
 
 ---
 
 ## 13. Recent fixes (2026-06-04) & known state
 
+### Dashboard refresh / sync architecture (added 2026-06-04, later session)
+Client reported completed items "disappearing" from earnings/history mid-scan-burst (admin Wages
+showed a worker as 0 when the ledger truly had 11), recovering only on logout/login. **The ledger
+was correct the whole time** — verified directly against the live DB (zero `worker_wage_events` vs
+`worker_daily_wages` mismatch). It was a read/refresh-path bug, not data loss. Three fixes:
+- **Self-healing refresh** (`web-admin/app/dashboard/page.tsx`): the refresh-signal version is now
+  committed **only after a successful load** (`dashboardSignalVersionRef` vs `dashboardTargetVersionRef`).
+  Previously the version was advanced before the (silent, error-swallowing) fetch, so one failed
+  refresh wedged the UI on stale data until a hard reload. Now a failed refresh retries on the next tick.
+- **Reliable signal** (`normalizedDb.ts`): mutations now `await` an **atomic** version-bump RPC
+  (`indubindu_bump_dashboard_refresh_signal`) before returning, so Vercel can't freeze the function
+  before the bump runs (was the "signal sometimes doesn't reach the web" cause). The flaky per-call
+  ephemeral broadcast channel was removed — realtime rides the existing `postgres_changes`
+  subscription on `indubindu_dashboard_refresh_signals`. The signal carries a scoped `payload`
+  (`itemId/orderId/stage`) — groundwork for **selective** refresh (patch one item via `applyItemPatch`
+  instead of refetching the whole dashboard; web actions already do this, which is why handwork
+  "refreshes quickly").
+- **Clock-skew-safe merge** + **polling**: `mergeFreshOrderList` now trusts the server for all but
+  in-flight (optimistic) orders instead of comparing absolute client-clock timestamps; the safety-net
+  poll is 75s (was 20s) and pauses when the tab is hidden (Vercel free-tier invocation budget — note
+  Hobby is non-commercial-only; consider Pro).
+
+App side: kept the `Math.max` earnings blend but added a small "syncing" badge on the worker
+dashboard TODAY card when local > server, so workers don't think finished work was lost. **Needs an
+APK rebuild to ship** (code committed; not yet built/installed).
+
+### Earlier the same day
 Shipped this session (all three were client-reported):
 1. **QC double-pay on rework** — wage trigger now pays QC once per item (`20260604120000`); cleaned
    the 2 historically double-paid items. Timeline (history) untouched.
