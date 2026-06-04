@@ -4,6 +4,7 @@ import type { AppState, DashboardStats, Order, ReadyInventory, User } from './do
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
 import { getWorkerItemEarningRate } from './state';
+import { canonicalProductType } from './productType';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 export let supabase: SupabaseClient | null = null;
@@ -491,47 +492,6 @@ const getRawLineItems = (order: any) => {
   return [];
 };
 
-const inferProductType = (sku: string | null | undefined, pType: string | null | undefined, pName: string | null | undefined): string => {
-  const upperSku = String(sku || '').trim().toUpperCase();
-  const upperType = String(pType || '').trim().toUpperCase();
-  const lowerName = String(pName || '').trim().toLowerCase();
-
-  if (
-    upperSku.startsWith('KS') ||
-    upperType === 'KURTASET' ||
-    lowerName.includes('set of') ||
-    lowerName.includes('kurta set') ||
-    lowerName.includes('kurta pants') ||
-    lowerName.includes('kurta & pants') ||
-    lowerName.includes('kurta & palazzo') ||
-    lowerName.includes('kurta palazzo') ||
-    lowerName.includes('kurta & salwar') ||
-    lowerName.includes('kurta salwar') ||
-    lowerName.includes('kurta plazo') ||
-    lowerName.includes('kurta & plazo')
-  ) {
-    return 'kurta_set';
-  }
-
-  if (
-    upperSku.startsWith('SD') ||
-    upperType === 'SAREES' ||
-    lowerName.includes('saree dress') ||
-    lowerName.includes('saree') ||
-    lowerName.includes('sari')
-  ) {
-    return 'saree_dress';
-  }
-
-  if (lowerName.includes('dress') || upperType === 'DRESS') return 'dress';
-  if (lowerName.includes('top') || upperType === 'TOP') return 'top';
-  if (lowerName.includes('pants') || lowerName.includes('plazo') || lowerName.includes('palazzo') || upperType === 'PANTS') return 'pants';
-  if (lowerName.includes('jacket') || upperType === 'JACKET') return lowerName.includes('full') ? 'jackets_full' : 'jackets_half';
-  if (lowerName.includes('kurta') || upperType === 'KURTA') return 'kurta';
-  
-  return upperType || '__misc__';
-};
-
 const buildOrderItemRowsFromRawOrder = (order: any) => {
   const orderId = normalizeText(order?.id);
   if (!orderId) return [];
@@ -568,7 +528,11 @@ const buildOrderItemRowsFromRawOrder = (order: any) => {
         const unitPrice = Number((allocatedLinePrice / quantity).toFixed(2)) || previewLineItemUnitPrice(lineItem);
         const linePrice = quantity > 1 ? unitPrice : Number(allocatedLinePrice.toFixed(2));
         const productName = normalizeText(lineItem?.title) || 'Shopify Item';
-        const inferredProductType = inferProductType(pieceCode || lineItem?.sku, undefined, productName);
+        // Wage category comes from the Shopify product type ONLY (never SKU/name).
+        // canonicalProductType folds messy casing into a stable key and returns
+        // '__misc__' only when Shopify genuinely has no product type for the item.
+        const shopifyProductType = normalizeText(lineItem?.productType || lineItem?.product_type);
+        const inferredProductType = canonicalProductType(shopifyProductType);
 
         rows.push({
           id: stableItemId,
@@ -594,6 +558,10 @@ const buildOrderItemRowsFromRawOrder = (order: any) => {
           created_at: createdAt,
           due_date: dueDate,
           raw: mergeRaw(lineItem, {
+            productType: inferredProductType,
+            // Original, un-canonicalized Shopify product type — surfaced as the wage
+            // category label so admins see exactly what Shopify sent (e.g. "KURTASET").
+            shopifyProductType: shopifyProductType || undefined,
             displaySku,
             parentSku: productCode || piece?.sourceSku || undefined,
             childSku: pieceCode || undefined,
@@ -939,7 +907,9 @@ export async function syncNormalizedState(state: AppState, options?: { affectedO
       handle: normalizeText(seed.productHandle) || null,
       image_url: normalizeText(seed.imageUrl) || null,
       online_store_url: normalizeText(seed.onlineStoreUrl) || null,
-      product_type: normalizeText(seed.productType) || null,
+      // Canonical wage-category key so inventory product types match order_items
+      // and feed the same auto-discovered wage sections. Null when Shopify has none.
+      product_type: normalizeText(seed.productType) ? canonicalProductType(seed.productType) : null,
       vendor: normalizeText(seed.productVendor) || null,
       total_quantity: total,
       is_sized: isSized,
@@ -1117,11 +1087,15 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
         const allocatedLinePrice = sourceLinePrice * orderPriceRatio;
         const unitPrice = Number((allocatedLinePrice / quantity).toFixed(2)) || previewLineItemUnitPrice(lineItem);
         const linePrice = quantity > 1 ? unitPrice : Number(allocatedLinePrice.toFixed(2));
+        // Wage category from the Shopify product type ONLY (see productType.ts).
+        const rawShopifyProductType = normalizeText(lineItem?.productType || lineItem?.product_type);
+        const resolvedProductType = canonicalProductType(rawShopifyProductType);
         items.push({
           id: stableItemId,
           order_id: orderId,
           order_number: normalizeText(order?.name) || `#${rawId || orderIndex + 1}`,
           product_name: normalizeText(lineItem?.title) || 'Shopify Item',
+          product_type: resolvedProductType,
           product_code: productCode || null,
           production_codes: productionCodesForCatalogCode(productCode || pieceCode),
           sku: pieceCode || normalizeText(lineItem?.sku) || null,
@@ -1140,6 +1114,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
           created_at: createdAt,
           due_date: createdAt.slice(0, 10) || null,
           raw: mergeRaw(lineItem, {
+            productType: resolvedProductType,
+            shopifyProductType: rawShopifyProductType || undefined,
             displaySku,
             parentSku: productCode || piece?.sourceSku || undefined,
             childSku: pieceCode || undefined,
@@ -3525,11 +3501,21 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   }
   await refreshRecentOrderSearchIndex([normalizeText(data?.order_id || existing.order_id)]);
   // Await the signal bump so it reliably lands before this serverless function is
-  // frozen by Vercel. The scoped payload lets the web patch just this item.
+  // frozen by Vercel. The scoped payload lets the web patch just this item (plus
+  // the affected order and any worker whose wages this write changed), instead of
+  // refetching the whole dashboard.
+  const signalRaw = getRawObject(data || existing);
+  const signalTimeline = Array.isArray(signalRaw?.stageTimeline) ? signalRaw.stageTimeline : [];
+  const lastCompleted = [...signalTimeline].reverse().find((entry: any) => entry?.completedAt && entry?.workerId);
+  const workerIds = Array.from(new Set([
+    Number(signalRaw?.assignedWorkerId) || 0,
+    Number(lastCompleted?.workerId) || 0,
+  ].filter(Boolean)));
   await notifyDashboardRefresh('item-update', {
     itemId: normalizeText(data?.id || existing.id) || undefined,
     orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
     stage: normalizeText(data?.workflow_status) || undefined,
+    workerIds: workerIds.length ? workerIds : undefined,
   });
   return data ? mapDbItem(data) : null;
 }
@@ -3600,7 +3586,7 @@ export async function updateInventoryInDb(payload: Record<string, any>) {
           handle: normalizeText(payload.productHandle) || null,
           image_url: normalizeText(payload.imageUrl) || null,
           online_store_url: normalizeText(payload.onlineStoreUrl) || null,
-          product_type: normalizeText(payload.productType) || null,
+          product_type: normalizeText(payload.productType) ? canonicalProductType(payload.productType) : null,
           vendor: normalizeText(payload.productVendor) || null,
           total_quantity: 0,
           is_sized: true,

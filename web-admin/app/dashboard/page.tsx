@@ -958,6 +958,8 @@ function DashboardPageContent() {
   const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
   const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting' | 'qc'>('stitching');
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
+  // canonical key → original Shopify product-type label (shown verbatim for clarity)
+  const [wagesProductTypeLabels, setWagesProductTypeLabels] = useState<Record<string, string>>({});
   const [wagesRates, setWagesRates] = useState<{ stitching: Record<string, number>; cutting: Record<string, number>; qc: Record<string, number> }>({
     stitching: {},
     cutting: {},
@@ -996,6 +998,12 @@ function DashboardPageContent() {
   // Highest version a signal has asked us to reach (may be ahead of the loaded version
   // while a refresh is in flight or retrying).
   const dashboardTargetVersionRef = useRef(0);
+  // Selective-refresh buffer: when a scoped (item-update) signal arrives we collect the
+  // changed item/worker ids over a short debounce window and patch just those, instead of
+  // refetching the whole dashboard. A burst of N worker scans coalesces into a handful of
+  // tiny fetches rather than N full reloads (the old 20-30s "always refreshing" behaviour).
+  const scopedSignalBufferRef = useRef<{ items: Set<string>; workers: Set<number>; targetVersion: number } | null>(null);
+  const scopedSignalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ensureWritableState = useCallback(() => true, []);
 
   const isAdminView = currentUser?.interface === 'admin' || currentUser?.interface === 'manager';
@@ -1322,6 +1330,84 @@ function DashboardPageContent() {
     }
   }, [syncingOrders, payload, loadDashboard, stateId, showNotice, summarizeOrderSync]);
 
+  const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
+    if (!updatedItem?.id) return;
+    setItemStageDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.currentStage }));
+    setItemSizeDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.size || '' }));
+    setItemNoteDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.itemNotes || '' }));
+    setItemWorkerDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.assignedWorkerId ? String(updatedItem.assignedWorkerId) : '' }));
+    setPayload((prev) => prev ? {
+      ...prev,
+      allOrders: prev.allOrders.map((order) => ({
+        ...order,
+        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+      })),
+      codPendingOrders: prev.codPendingOrders.map((order) => ({
+        ...order,
+        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+      })),
+      prepaidPendingOrders: prev.prepaidPendingOrders.map((order) => ({
+        ...order,
+        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+      })),
+    } : prev);
+  }, []);
+
+  const applyInventoryPatch = useCallback((updatedRow: Partial<InventoryRow> | null | undefined) => {
+    if (!updatedRow?.id) return;
+    setPayload((prev) => prev ? {
+      ...prev,
+      readyInventory: prev.readyInventory.some((row) => row.id === updatedRow.id)
+        ? prev.readyInventory.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row)
+        : [...prev.readyInventory, updatedRow as InventoryRow],
+    } : prev);
+  }, []);
+
+  const applyOrderPatch = useCallback((updatedOrder: OrderRow | null | undefined) => {
+    if (!updatedOrder?.id) return;
+    setPayload((prev) => {
+      if (!prev) return prev;
+      const mergeOrder = (order: OrderRow) => order.id === updatedOrder.id ? { ...order, ...updatedOrder } : order;
+      const exists = prev.allOrders.some((order) => order.id === updatedOrder.id);
+      return {
+        ...prev,
+        allOrders: exists ? prev.allOrders.map(mergeOrder) : [updatedOrder, ...prev.allOrders],
+        codPendingOrders: prev.codPendingOrders.filter((order) => order.id !== updatedOrder.id),
+        prepaidPendingOrders: prev.prepaidPendingOrders.filter((order) => order.id !== updatedOrder.id),
+      };
+    });
+    setOrdersList((prev) => {
+      if (!prev) return prev;
+      const hasOrder = prev.orders.some((order) => order.id === updatedOrder.id);
+      if (!hasOrder) return prev;
+      const shouldRemainInCurrentList = updatedOrder.status === 'pendingConfirmation';
+      return {
+        ...prev,
+        orders: shouldRemainInCurrentList
+          ? prev.orders.map((order) => order.id === updatedOrder.id ? { ...order, ...updatedOrder } : order)
+          : prev.orders.filter((order) => order.id !== updatedOrder.id),
+        total: shouldRemainInCurrentList ? prev.total : Math.max(0, Number(prev.total || 0) - 1),
+      };
+    });
+  }, []);
+
+  // Merge one worker's fresh earnings/completion totals into the dashboard's workers
+  // array without a full reload — used so a scanning worker's wages update the instant
+  // their stage write lands. Only patches workers already known to the dashboard; a
+  // brand-new worker is picked up by the next full load.
+  const applyWorkerPatch = useCallback((updatedWorker: Partial<Worker> | null | undefined) => {
+    const workerId = Number(updatedWorker?.id || 0);
+    if (!workerId) return;
+    setPayload((prev) => {
+      if (!prev) return prev;
+      if (!prev.workers.some((worker) => Number(worker.id) === workerId)) return prev;
+      return {
+        ...prev,
+        workers: prev.workers.map((worker) => Number(worker.id) === workerId ? { ...worker, ...updatedWorker } : worker),
+      };
+    });
+  }, []);
+
   const refreshFromDashboardSignal = useCallback((version?: number) => {
     const numericVersion = Number(version || 0);
     if (numericVersion > 0) {
@@ -1346,6 +1432,80 @@ function DashboardPageContent() {
       setOrdersRefreshTick((value) => value + 1);
     }, 350);
   }, [loadDashboard, stateId]);
+
+  // Above this many distinct items changed in one debounce window, a single full reload is
+  // cheaper than many per-item fetches — so we escalate to loadDashboard instead.
+  const SELECTIVE_REFRESH_ITEM_CAP = 25;
+
+  const flushScopedRefresh = useCallback(() => {
+    const buffer = scopedSignalBufferRef.current;
+    scopedSignalBufferRef.current = null;
+    if (!buffer) return;
+    const targetAtFetch = buffer.targetVersion;
+    const itemIds = Array.from(buffer.items);
+    const workerIds = Array.from(buffer.workers);
+
+    // Mass change (e.g. a bulk route surfacing as many item signals) → one full reload.
+    if (itemIds.length > SELECTIVE_REFRESH_ITEM_CAP) {
+      void loadDashboard(stateId, false, true).then((result) => {
+        if (result) dashboardSignalVersionRef.current = Math.max(dashboardSignalVersionRef.current, targetAtFetch);
+      });
+      return;
+    }
+
+    void (async () => {
+      // Patch each changed item plus its order (the item endpoint returns both), and the
+      // wages of every worker the change touched. All run concurrently; a single failed
+      // fetch is swallowed so the 75s safety-net poll can reconcile it later.
+      await Promise.all(itemIds.map(async (itemId) => {
+        try {
+          const res = await apiGet<{ item?: ItemRow; order?: OrderRow }>(`/api/items/${encodeURIComponent(itemId)}`, stateId);
+          if (res?.order) applyOrderPatch(res.order);
+          if (res?.item) applyItemPatch(res.item);
+        } catch {
+          /* leave to safety-net poll */
+        }
+      }));
+      await Promise.all(workerIds.map(async (workerId) => {
+        try {
+          const res = await apiGet<{ worker?: Partial<Worker> }>(`/api/workers/${workerId}`, stateId);
+          if (res?.worker) applyWorkerPatch(res.worker);
+        } catch {
+          /* leave to safety-net poll */
+        }
+      }));
+      // Only commit the version if no item fetch was dropped above (we can't easily tell, so
+      // commit optimistically — the poll still catches a truly stale row within 75s).
+      dashboardSignalVersionRef.current = Math.max(dashboardSignalVersionRef.current, targetAtFetch);
+      setOrdersRefreshTick((value) => value + 1);
+    })();
+  }, [loadDashboard, stateId, applyItemPatch, applyOrderPatch, applyWorkerPatch]);
+
+  // Entry point for realtime signals that carry a scoped payload. If the payload names a
+  // specific item we buffer + debounce a selective patch; anything else (no item id, broad
+  // reasons like sync/bulk/order actions) falls back to the whole-dashboard refresh.
+  const refreshScopedFromSignal = useCallback((version: number, signalPayload: any) => {
+    const numericVersion = Number(version || 0);
+    if (numericVersion > 0 && numericVersion <= dashboardSignalVersionRef.current) return;
+    const itemId = signalPayload?.itemId ? String(signalPayload.itemId) : '';
+    if (!itemId) {
+      refreshFromDashboardSignal(numericVersion);
+      return;
+    }
+    if (numericVersion > 0) {
+      dashboardTargetVersionRef.current = Math.max(dashboardTargetVersionRef.current, numericVersion);
+    }
+    const buffer = scopedSignalBufferRef.current || { items: new Set<string>(), workers: new Set<number>(), targetVersion: 0 };
+    buffer.items.add(itemId);
+    (Array.isArray(signalPayload?.workerIds) ? signalPayload.workerIds : []).forEach((raw: any) => {
+      const workerId = Number(raw) || 0;
+      if (workerId) buffer.workers.add(workerId);
+    });
+    buffer.targetVersion = Math.max(buffer.targetVersion, dashboardTargetVersionRef.current, numericVersion);
+    scopedSignalBufferRef.current = buffer;
+    if (scopedSignalTimerRef.current) clearTimeout(scopedSignalTimerRef.current);
+    scopedSignalTimerRef.current = setTimeout(() => flushScopedRefresh(), 300);
+  }, [refreshFromDashboardSignal, flushScopedRefresh]);
 
   useEffect(() => {
     void (async () => {
@@ -1449,7 +1609,10 @@ function DashboardPageContent() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'indubindu_dashboard_refresh_signals', filter: 'id=eq.global' },
         (event: any) => {
-          refreshFromDashboardSignal(Number((event.new as any)?.version || 0));
+          const row = (event.new as any) || {};
+          // Use the scoped payload (itemId/orderId/stage/workerIds) for a selective patch;
+          // falls back to a full reload internally when the payload isn't item-scoped.
+          refreshScopedFromSignal(Number(row?.version || 0), row?.payload || null);
         }
       )
       .subscribe((status: any) => {
@@ -1460,9 +1623,10 @@ function DashboardPageContent() {
 
     return () => {
       if (dashboardSignalTimerRef.current) clearTimeout(dashboardSignalTimerRef.current);
+      if (scopedSignalTimerRef.current) clearTimeout(scopedSignalTimerRef.current);
       void client.removeChannel(channel);
     };
-  }, [supabaseUrl, supabaseAnonKey, refreshFromDashboardSignal]);
+  }, [supabaseUrl, supabaseAnonKey, refreshFromDashboardSignal, refreshScopedFromSignal]);
 
   const dashboardLoadingShell = (
     <main className="page-shell">
@@ -1519,8 +1683,9 @@ function DashboardPageContent() {
         if (response.ok) {
           const data = await response.json();
           if (data?.data) {
-            const { productTypes, rates } = data.data;
+            const { productTypes, rates, labels } = data.data;
             if (Array.isArray(productTypes)) setWagesProductTypes(productTypes);
+            if (labels && typeof labels === 'object') setWagesProductTypeLabels(labels);
             if (rates && typeof rates === 'object') {
               setWagesRates({
                 stitching: rates.stitching || {},
@@ -1612,67 +1777,6 @@ function DashboardPageContent() {
     const all = currentOrders;
     return all.find((entry) => entry.id === activeOrderId) || all[0] || null;
   }, [payload, currentOrders, activeOrderId]);
-
-  const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
-    if (!updatedItem?.id) return;
-    setItemStageDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.currentStage }));
-    setItemSizeDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.size || '' }));
-    setItemNoteDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.itemNotes || '' }));
-    setItemWorkerDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.assignedWorkerId ? String(updatedItem.assignedWorkerId) : '' }));
-    setPayload((prev) => prev ? {
-      ...prev,
-      allOrders: prev.allOrders.map((order) => ({
-        ...order,
-        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
-      })),
-      codPendingOrders: prev.codPendingOrders.map((order) => ({
-        ...order,
-        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
-      })),
-      prepaidPendingOrders: prev.prepaidPendingOrders.map((order) => ({
-        ...order,
-        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
-      })),
-    } : prev);
-  }, []);
-
-  const applyInventoryPatch = useCallback((updatedRow: Partial<InventoryRow> | null | undefined) => {
-    if (!updatedRow?.id) return;
-    setPayload((prev) => prev ? {
-      ...prev,
-      readyInventory: prev.readyInventory.some((row) => row.id === updatedRow.id)
-        ? prev.readyInventory.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row)
-        : [...prev.readyInventory, updatedRow as InventoryRow],
-    } : prev);
-  }, []);
-
-  const applyOrderPatch = useCallback((updatedOrder: OrderRow | null | undefined) => {
-    if (!updatedOrder?.id) return;
-    setPayload((prev) => {
-      if (!prev) return prev;
-      const mergeOrder = (order: OrderRow) => order.id === updatedOrder.id ? { ...order, ...updatedOrder } : order;
-      const exists = prev.allOrders.some((order) => order.id === updatedOrder.id);
-      return {
-        ...prev,
-        allOrders: exists ? prev.allOrders.map(mergeOrder) : [updatedOrder, ...prev.allOrders],
-        codPendingOrders: prev.codPendingOrders.filter((order) => order.id !== updatedOrder.id),
-        prepaidPendingOrders: prev.prepaidPendingOrders.filter((order) => order.id !== updatedOrder.id),
-      };
-    });
-    setOrdersList((prev) => {
-      if (!prev) return prev;
-      const hasOrder = prev.orders.some((order) => order.id === updatedOrder.id);
-      if (!hasOrder) return prev;
-      const shouldRemainInCurrentList = updatedOrder.status === 'pendingConfirmation';
-      return {
-        ...prev,
-        orders: shouldRemainInCurrentList
-          ? prev.orders.map((order) => order.id === updatedOrder.id ? { ...order, ...updatedOrder } : order)
-          : prev.orders.filter((order) => order.id !== updatedOrder.id),
-        total: shouldRemainInCurrentList ? prev.total : Math.max(0, Number(prev.total || 0) - 1),
-      };
-    });
-  }, []);
 
   const hasPendingInventoryDecision = useMemo(() => {
     if (!activeOrder) return false;
@@ -5334,7 +5438,13 @@ function DashboardPageContent() {
                       ) : (
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px', marginBottom: '18px' }}>
                           {wagesProductTypes.map((pt) => {
-                            const label = pt === '__misc__' ? 'Miscellaneous' : pt;
+                            // Prefer the original Shopify product-type text (verbatim) for clarity;
+                            // fall back to a prettified canonical key when no raw label is known yet.
+                            const label = (pt === '__misc__' || pt.toLowerCase() === 'misc')
+                              ? 'Miscellaneous'
+                              : (wagesProductTypeLabels[pt]
+                                  || pt.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim()
+                                      .split(' ').map((w) => w ? w.charAt(0).toUpperCase() + w.slice(1) : w).join(' '));
                             const currentRoleRates = wagesRates[wagesConfigTab] || {};
                             return (
                               <div key={pt} className="note-card">

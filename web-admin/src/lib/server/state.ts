@@ -18,6 +18,7 @@ import {
   SUPABASE_URL,
 } from './env';
 import { syncNormalizedState, getRelationalStatePayload, getReadyInventoryFromDb } from './normalizedDb';
+import { canonicalProductType } from './productType';
 import type {
   AppState,
   FabricInventory,
@@ -195,6 +196,15 @@ const getStitchingRateCategory = (item: any): string => {
   const pType = normalizeWageCategoryKey(item.productType).toUpperCase().replace(/_/g, '');
   const pName = String(item.productName || '').trim().toLowerCase();
 
+  // Shopify product type is authoritative (per the 2026-06-04 wage decision).
+  // When it is present, derive the category from it ONLY — never let a SKU prefix
+  // (e.g. a "KS…" code) override it. The SKU/name heuristic below is a fallback
+  // for the rare item that has no Shopify product type at all.
+  if (String(item.productType || '').trim()) {
+    const canonical = canonicalProductType(item.productType, item.productName);
+    if (canonical && canonical !== '__misc__') return canonical;
+  }
+
   if (
     sku.startsWith('KS') ||
     pType === 'KURTASET' ||
@@ -290,10 +300,28 @@ const getStitchingRateCategory = (item: any): string => {
   return '';
 };
 
+// Map a canonical product-type key to the cutting-role category keyspace.
+const cuttingCategoryFromCanonical = (canonical: string): string => ({
+  kurta_set: 'cut_kurta_set',
+  kurta: 'cut_kurta',
+  pants: 'cut_pants',
+  top: 'cut_top',
+  saree_dress: 'cut_saree',
+  dress: 'cut_dress',
+  jackets_full: 'jacket',
+  jackets_half: 'jacket',
+} as Record<string, string>)[canonical] || '';
+
 const getCuttingRateCategory = (item: any): string => {
   const sku = String(item.sku || '').trim().toUpperCase();
   const pType = normalizeWageCategoryKey(item.productType).toUpperCase().replace(/_/g, '');
   const pName = String(item.productName || '').trim().toLowerCase();
+
+  // Shopify product type wins over SKU prefix when present (see stitching above).
+  if (String(item.productType || '').trim()) {
+    const mapped = cuttingCategoryFromCanonical(canonicalProductType(item.productType, item.productName));
+    if (mapped) return mapped;
+  }
 
   if (
     sku.startsWith('JK') ||
@@ -1719,6 +1747,7 @@ const SHOPIFY_DIRECT_ORDERS_QUERY = `#graphql
                 url
               }
               product {
+                productType
                 featuredImage {
                   url
                 }
@@ -2050,6 +2079,7 @@ export const fetchDirectShopifyPreviewPayload = async (options?: {
       quantity: item.quantity,
       sku: item.sku,
       variantTitle: item.variantTitle,
+      productType: item?.variant?.product?.productType || null,
       price: item?.variant?.price,
       originalUnitPriceSet: item?.originalUnitPriceSet || null,
       discountedUnitPriceSet: item?.discountedUnitPriceSet || null,

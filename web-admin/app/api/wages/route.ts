@@ -2,6 +2,7 @@ import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { createClient } from '@supabase/supabase-js';
 import { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_ANON_KEY } from '@/lib/server/env';
+import { canonicalProductType } from '@/lib/server/productType';
 
 const getSupabase = () => {
   const key = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
@@ -11,63 +12,6 @@ const getSupabase = () => {
 
 const ROLES = ['stitching', 'cutting', 'qc'] as const;
 type WageRole = typeof ROLES[number];
-
-const canonicalProductType = (value: unknown, pName = ''): string => {
-  const token = String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const pNameLower = String(pName || '').trim().toLowerCase();
-  
-  if (token === 'misc' || token === '__misc__') {
-    return '__misc__';
-  }
-
-  if (!token || token === 'none' || token === 'null' || token === 'undefined') {
-    if (pNameLower.includes('kurta set') || pNameLower.includes('set of')) return 'kurta_set';
-    if (pNameLower.includes('saree') || pNameLower.includes('sari')) return 'saree_dress';
-    if (pNameLower.includes('jacket')) return pNameLower.includes('half') || pNameLower.includes('nehru') ? 'jackets_half' : 'jackets_full';
-    if (pNameLower.includes('kurta') || pNameLower.includes('kaftan')) return 'kurta';
-    if (pNameLower.includes('pants') || pNameLower.includes('pant') || pNameLower.includes('palazzo') || pNameLower.includes('salwar') || pNameLower.includes('plazo')) return 'pants';
-    if (pNameLower.includes('top') || pNameLower.includes('shirt') || pNameLower.includes('blouse')) return 'top';
-    if (pNameLower.includes('dress') || pNameLower.includes('anarkali')) return 'dress';
-    return '__misc__';
-  }
-
-  if (token.includes('kurtaset') || token.includes('kurtapants') || token.includes('kurtapalazzo') || token.includes('kurtasalwar') || token.includes('kurtaplazo')) {
-    return 'kurta_set';
-  }
-  if (token.includes('saree') || token.includes('sari')) {
-    return 'saree_dress';
-  }
-  if (token.includes('jacket') || token.includes('blazer') || token.includes('nehru') || token.includes('bandhgala') || token.includes('sherwani')) {
-    const isHalf = pNameLower.includes('half') || pNameLower.includes('nehru') || pNameLower.includes('sleeveless') || pNameLower.includes(' sleeveless') || pNameLower.includes('half sleeves') || pNameLower.includes('half sleeve');
-    return isHalf ? 'jackets_half' : 'jackets_full';
-  }
-  if (token.includes('kurta') || token.includes('kaftan')) {
-    return 'kurta';
-  }
-  if (token.includes('pants') || token.includes('pant') || token.includes('trouser') || token.includes('pajama') || token.includes('palazzo') || token.includes('salwar') || token.includes('plazo')) {
-    return 'pants';
-  }
-  if (token.includes('top') || token.includes('shirt') || token.includes('blouse')) {
-    return 'top';
-  }
-  if (token.includes('dress') || token.includes('anarkali')) {
-    return 'dress';
-  }
-  if (token.includes('dupatta')) {
-    return 'dupattas';
-  }
-  if (token.includes('suit')) {
-    return 'suits';
-  }
-
-  return String(value || '')
-    .trim()
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[\s-]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .toLowerCase() || '__misc__';
-};
 
 /** Encode a (role, productType) pair into the item_category column value */
 const encodeKey = (role: WageRole, productType: string) => `${role}__${canonicalProductType(productType)}`;
@@ -100,14 +44,31 @@ export async function GET(request: Request) {
     }
 
     // Keep the fallback bounded. This endpoint only needs category names for rate setup.
+    // `raw` carries shopifyProductType, the original Shopify label we show admins.
     const { data: itemRows, error: itemError } = await supabase
       .from('indubindu_order_items')
-      .select('product_type')
+      .select('product_type, raw')
       .not('product_type', 'is', null)
       .order('created_at', { ascending: false })
       .limit(1000);
 
     if (itemError) throw itemError;
+
+    // Representative raw Shopify product-type label per canonical key (most frequent
+    // non-empty original spelling among recent items), e.g. kurta_set → "KURTASET".
+    const labelCounts = new Map<string, Map<string, number>>();
+    for (const row of (itemRows || [])) {
+      const key = canonicalProductType((row as any).product_type);
+      const rawName = String((row as any).raw?.shopifyProductType || '').trim();
+      if (!rawName) continue;
+      const counts = labelCounts.get(key) || new Map<string, number>();
+      counts.set(rawName, (counts.get(rawName) || 0) + 1);
+      labelCounts.set(key, counts);
+    }
+    const labels: Record<string, string> = {};
+    for (const [key, counts] of labelCounts.entries()) {
+      labels[key] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    }
 
     // Fetch saved rates
     const { data: rateRows, error: rateError } = await supabase
@@ -121,6 +82,24 @@ export async function GET(request: Request) {
     // and "kurta set" in one wage bucket instead of falling to Miscellaneous.
     const seenTypes = new Set<string>();
     const productTypes: string[] = [];
+
+    // Primary source: the COMPLETE distinct set of product types across all
+    // order_items + inventory_products (not just the recent 1000), so every
+    // category — including any new Shopify type — gets a wage section. Falls
+    // back silently to the recent-rows scan if the RPC isn't deployed yet.
+    const { data: distinctTypes, error: distinctError } = await supabase
+      .rpc('indubindu_distinct_product_types');
+    if (distinctError && !/does not exist|schema cache|function/i.test(String(distinctError.message || ''))) {
+      throw distinctError;
+    }
+    for (const row of (distinctTypes || [])) {
+      const pt = canonicalProductType((row as any).product_type);
+      if (!seenTypes.has(pt)) {
+        seenTypes.add(pt);
+        productTypes.push(pt);
+      }
+    }
+
     for (const row of [...(productRows || []), ...(itemRows || [])]) {
       const pt = canonicalProductType(row.product_type);
       if (!seenTypes.has(pt)) {
@@ -171,7 +150,7 @@ export async function GET(request: Request) {
       }
     }
 
-    return ok({ productTypes, rates });
+    return ok({ productTypes, rates, labels });
   } catch (error) {
     return fail('Unable to load wages data.', 500, (error as Error).message);
   }

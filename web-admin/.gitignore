@@ -13,3 +13,4 @@ scripts/*.mjs
 .env
 .env.*
 
+scripts/data/

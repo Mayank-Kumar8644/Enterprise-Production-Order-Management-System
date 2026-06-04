@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-04.
+> already says. Last refreshed: 2026-06-04 (later session — see §14).
 
 ---
 
@@ -379,3 +379,128 @@ Known/parked: wage-rebuild reliability fix (`InduBindu_AI_Context/PENDING_WAGE_R
 > For deeper historical narrative (older bug write-ups, data-repair episodes), see
 > `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_2026-05-27.md` §53–61. This file is the
 > maintained summary going forward — prefer updating it over that one.
+
+---
+
+## 14. Session 2026-06-04 (later) — product-type wages + selective refresh
+
+Worked two linked problems: (a) dashboard "refreshing" 20–30s on every worker scan, and
+(b) wages landing in **Miscellaneous** / wrong category because product type was *guessed*.
+**All code below is implemented, typechecks, and the web `next build` passes. Nothing is pushed
+(push = Vercel deploy, so deploy is the user's call).** The live data backfill is now **DONE** —
+see §14.4/§14.5 (the deeper root cause turned out to be a *fabricated SKU*, and the user chose to
+correct the FULL order history from Shopify, not just active+recent).
+
+### 14.1 Root causes found (verified against live DB + Shopify)
+- **Refresh:** the realtime handler (`web-admin/app/dashboard/page.tsx`) ignored the signal's scoped
+  `payload` and called `loadDashboard()` — a full `/api/dashboard` rebuild (10k-item scan + every
+  active order's items) — on *every* scan. The `payload` (itemId/orderId/stage) and `applyItemPatch`
+  existed but were only used by web actions, never the mobile→realtime path. Bursts of scans kept the
+  dashboard in permanent full-reload mode.
+- **Product type:** `buildOrderItemRowsFromRawOrder` called `inferProductType(sku, **undefined**, name)`
+  — the Shopify `product.productType` was passed as `undefined` and never used; type was guessed from
+  **SKU prefix + product-name keywords**. The fatal one: SKU prefix **`KS`** was read as "Kurta Set"
+  → `kurta_set`, but `KS…` actually denotes **KurtaS (single kurta)**; Shopify types them `KURTAS`.
+  Result: single kurtas overpaid at the set rate (₹200 vs ₹100). Live counts: 26,408 items were
+  `__misc__` (~10% of 250k; mostly Shopify type **`Fabric`** raw-fabric orders). The Edge Function
+  `app/supabase/functions/shopify-preview/index.ts` ALREADY fetches `product.productType` per line
+  item (it reaches `raw.lineItems[].productType`) — it was just never read.
+
+### 14.2 Product decisions (from the user this session)
+1. **Wages keyed on Shopify `product.productType` ONLY** — never SKU or name. `__misc__` only when
+   Shopify genuinely has no type for the item.
+2. **Canonicalize the rate KEY** (fold `KURTASET`/`Kurta Set`/`kurtaset` → one `kurta_set` key) so
+   existing saved rates survive and there are no duplicate sections; **but DISPLAY the raw Shopify
+   product-type text** (e.g. `KURTASET`, `Co-Ord`, `Fabric Lengths`, `Palazzos`) in the Wages tab for
+   clarity. A folded section shows its most-common raw label.
+3. Any new distinct type auto-creates its own wage section (already true: `/api/wages` GET discovers
+   types from `order_items`/`inventory_products`; the app syncs rates from the same table).
+4. Backfill scope = **active + recent** (not all-time history).
+
+### 14.3 Code changes (web-admin, all committed to working tree, NOT pushed)
+- **`src/lib/server/productType.ts`** (NEW) — single source of truth: `canonicalProductType(value, pName='')`
+  (folds known synonyms, gives unknown non-empty types their own snake_case key, `__misc__` only when
+  empty) + `productTypeLabel(key)`. `/api/wages` now imports this (its local copy was deleted).
+- **`src/lib/server/normalizedDb.ts`** — both `order_items` build sites now set
+  `product_type = canonicalProductType(lineItem.productType)` (type only) and store BOTH
+  `raw.productType` (canonical) and `raw.shopifyProductType` (original Shopify text, for labels).
+  Removed the dead `inferProductType` guesser. Inventory product creation (sync + manual) canonicalizes
+  `product_type` too. The item-mutation refresh signal payload now also carries `workerIds` (current
+  assignee + the worker who just completed a stage) so the client can patch their wages.
+- **`src/lib/server/state.ts`** — direct-GraphQL fallback now requests `product { productType }` and
+  maps `productType` onto each line item (the Edge Function already did this).
+- **`app/api/wages/route.ts`** — returns a new `labels` map (canonical key → representative raw Shopify
+  label, built from recent items' `raw.shopifyProductType`).
+- **`app/dashboard/page.tsx`** — **selective refresh:** new `applyWorkerPatch`; the realtime
+  `postgres_changes` handler now calls `refreshScopedFromSignal(version, payload)` which buffers
+  changed item/worker ids over a 300ms debounce and patches just those (item via
+  `GET /api/items/[itemId]`, order via the same response, worker wages via `GET /api/workers/[id]`).
+  Falls back to a full `loadDashboard` when the payload has no itemId or >25 distinct items change in a
+  window (`SELECTIVE_REFRESH_ITEM_CAP`). The 75s safety-net poll still does periodic full reloads. Also
+  shows the raw Shopify label in the Wages tab (`wagesProductTypeLabels`). NOTE: the `apply*Patch`
+  callbacks were moved above `refreshFromDashboardSignal` to fix declaration order.
+- **App (`app/`):** NO changes needed — it already reads `productType` from the API and syncs rates from
+  `indubindu_wages_rates`. So **no new APK required** for this work.
+
+### 14.4 The live backfill — DONE (full history, from Shopify)
+Superseded `backfill-product-type.mjs` (the active+recent, title-match approach). The user reviewed
+the `kurta_set→kurta` examples and found the deeper bug (see §14.5): the stored **SKU itself** was
+fabricated, so a title/type re-derive wasn't enough — the SKU had to be corrected too, across the
+**entire** order history. New two-step pipeline (run from `web-admin/`, reads live token from
+`indubindu_shopify_credentials`):
+
+1. **`scripts/shopify-bulk-lineitems.mjs`** — one Shopify Admin GraphQL **bulk operation** exports
+   every order's line items (`id, sku, title, product.productType`) + the full product catalog
+   (variant sku → productType) to `scripts/data/*.jsonl`. Covers all ~147k orders in one async job
+   (≈380k line-item JSONL rows; ~5 min). `--reuse` skips if files exist.
+2. **`scripts/fix-sku-and-type.mjs`** — matches every `order_items` row to its Shopify line item by
+   the **line-item id embedded in our row id** (`O-<order>-<lineId>-<n>` / `MI-SH-…`; fallback
+   `orderNumber|title`), then corrects `sku`/`product_code` (catalog code via `extractCatalogCode` of
+   Shopify sku-or-title — Shopify's `sku` is often an internal number like `620442`), `product_type`
+   (`canonicalProductType(shopifyType, name)` — name only disambiguates jacket half/full, matching
+   `productType.ts`), and mirrors `raw.{sku,displaySku,childSku,parentSku,productType,shopifyProductType}`.
+   Default = dry run; `--apply` snapshots changed rows to `scripts/data/backfill_backup_*.json`, writes
+   in 1k batches (the DB wage trigger rebuilds each touched item's ledger), then runs the daily rollup.
+
+**Apply result (full history):** 248,956 items, **0 unmatched** (1 non-Shopify manual item skipped),
+**77,687 rows changed** (43,776 SKU, 43,741 product_type). Top type transitions: `__misc__→fabric ×11,680`,
+`dress→kurta_set ×9,908` (Set-of-Anarkali sets the old guesser called dresses), `__misc__→fabric_lengths
+×9,194`, `__misc__→dupattas ×2,460`, `kurta_set→kurta ×1,763` (the screenshot bug), `pants→kurta_set
+×1,736`, `dress→kurta ×1,643`. **Genuine sets stayed `kurta_set`** — Shopify's own distribution is
+`KURTASET 118,769` vs `KURTAS 29,070`, so only the truly-single kurtas moved. New categories that
+auto-created 0-rate wage sections: `fabric, fabric_lengths, co_ord, stoles, bags, skirts, capris, shorts,
+shawl, shararas, tunics, suits, diamond, du, bahaar, gift_card`.
+
+**Inventory:** `scripts/fix-inventory-type.mjs` corrected 128 of 207 `indubindu_inventory_products`
+(mostly `kurta→kurta_set` for "Set Of…" titles) from the catalog. Inventory's effective sku is derived
+at read time as `extractCatalogCode(product_code||title)` (`getReadyInventoryFromDb`), so item↔inventory
+matching (the sized boxes) self-heals now that order SKUs are clean — no further inventory action needed.
+
+### 14.5 Root cause #2 (the deeper one): fabricated SKUs, not just a type guess
+The screenshot rows (single kurtas like "Roz Vaidya Kurta") were stored as `KS102B2956D` / `kurta_set`,
+but Shopify returns `KK102B2956` / `KURTAS`. An **older sync fabricated** set SKUs from single lines:
+it rewrote prefix `KK→KS` and appended `D`, then the SKU-prefix guesser read `KS…` as a set. Critically
+the fabrication **also overwrote `raw`** (`raw.sku`, `raw.productType="KURTASET"`), so the original truth
+was **gone from our DB and not reversible** (a design's kurta `KK27G2845` and pants `KP27G2845` both
+collapsed to the same `KS27G2845D`). Hence the only source of truth was Shopify, matched per line item —
+the reason §14.4 became a full-history bulk re-fetch. Two downstream effects, both resolved by the data fix:
+(a) the dual-QR printer (`app/dashboard/page.tsx` `extractDualBody`, keyed on the `KS…D` pattern) would
+print two cards (Kurta+Pants) for a single kurta — now the SKU is `KK…` so it prints one; (b) wage
+mis-categorization. Pre-production, so **no real overpay occurred** (the live ledger had only 77
+`kurta_set` events / ₹7,052, none on single kurtas).
+
+### 14.6 Code hardening this session (working tree, not pushed)
+- **`supabase/migrations/20260604140000_distinct_product_types_for_wages.sql`** (NEW, **applied to live
+  DB**) — `indubindu_distinct_product_types()` returns the COMPLETE distinct set of `product_type` across
+  `order_items` + `inventory_products`. `/api/wages` GET now seeds the rate grid from this (was capped at
+  the recent 1000 items, which could miss an older-only type). Every type — now and any future Shopify
+  type — gets a section seeded to 0; wages auto-rebuild when a rate is saved (the ledger trigger keys on
+  the `product_type` column via `indubindu_wage_rate_for`, defaulting to 0).
+- **`src/lib/server/state.ts`** — the legacy fallback guessers `getStitchingRateCategory` /
+  `getCuttingRateCategory` now give the **Shopify product type precedence over the SKU prefix** (via
+  `canonicalProductType`); the `sku.startsWith('KS')→kurta_set` branch is now only reached when an item
+  has no Shopify type at all. Prevents any future stray SKU from forcing a wrong wage category.
+
+> Deploy when ready = push to `main` (Vercel). The backfill/inventory scripts are run manually from a
+> machine with DB + Shopify access (see §11), independent of deploy. The bulk JSONL + backup live under
+> `web-admin/scripts/data/` (gitignored-size; the backup is the rollback set for the apply).
