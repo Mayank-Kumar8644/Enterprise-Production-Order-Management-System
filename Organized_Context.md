@@ -336,8 +336,32 @@ Concurrency posture (≈100 workers + ~10 admins): backend talks to Supabase via
 Vercel. The one shared hot row is `indubindu_dashboard_refresh_signals` (id='global'), bumped on every
 write; concurrent bumps serialize on a row lock but each is sub-millisecond, so it's fine at this scale.
 Watch items if usage climbs: Vercel Hobby ToS (non-commercial) + invocation budget, Supabase plan
-limits (free tier compute/connections), and `refreshActiveDatabase()` still pulls a DB slice to each
-phone on focus (bandwidth/read load that grows with device count).
+limits (free tier compute/connections).
+
+### IST standardization, slow-network resilience & focus-refresh throttle (added 2026-06-04, commits `e0bf6ff` + `c559082`)
+- **#4 — IST everywhere (no UTC day-boundaries).** The wage *ledger* was already IST-correct (DB buckets
+  every event as `(completed_at at time zone 'Asia/Kolkata')::date`) and the app's earnings tiles use
+  IST helpers — **the DB and the `Math.max` blend were left untouched.** The fixes were the stragglers:
+  web — fixed the UTC "today" in the code-generation filter + Daily Orders count, IST midnight for the
+  Shopify incremental-sync window (was the Vercel host's UTC midnight), IST day-keys in `operations.ts`,
+  made `normalizedDb` wage-aggregation day-keys host-TZ-independent (UTC getters on the +5:30 shift —
+  identical on Vercel, no longer fragile), fixed the worker-wage route fallback key, and pinned every
+  date/time display formatter to `Asia/Kolkata` (dashboard, worker/order/item/customer pages + Excel
+  export). app — IST day-keys in `mockBackend` (`todayKey`/`getRecentDateKeys`/`dateDaysAgoKey`) and
+  pinned all timeline/QC/order/cancellation displays to `Asia/Kolkata`. **Known exception:** the admin
+  Wages preset date ranges still use the browser clock (= IST for an India-based admin); left as-is.
+  Convention going forward: derive IST via the `+19800000` ms shift then read with `getUTC*`/`toISOString`
+  (host-TZ-independent), or pin `Intl`/`toLocale*` with `timeZone: 'Asia/Kolkata'`.
+- **#6 — slow shop Wi-Fi.** Stage/QC writes now use a 20s timeout (was the 10s axios default), and on a
+  network/timeout error `ItemDetailScreen.handleAction` re-checks the item — if it already advanced to
+  the target stage the write actually landed, so it reports success instead of a scary error that made
+  workers retry into a confusing "action blocked" from the forward-only guard.
+- **#5 — focus-refresh throttle.** `refreshActiveDatabase()` (pulls the *entire* active shop queue +
+  orders/timelines/users and rebuilds the in-memory DB) used to refire on every queue focus. Now it
+  throttles + de-dupes: a fresh in-memory copy (≤ `SUPABASE_CACHE_TTL_MS`, 120s) is reused and
+  concurrent callers share one in-flight pull; pull-to-refresh passes `{ force: true }`. The queue list
+  still refreshes every focus via its own independent `/items?stage` fetch — only cancellation notices
+  can be ≤120s stale. ~10× fewer full-dataset pulls at 50-100 phones.
 
 ### Earlier the same day
 Shipped this session (all three were client-reported):
