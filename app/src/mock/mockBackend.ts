@@ -1394,10 +1394,12 @@ const getWorkerEarningsToday = (db: MockDatabase, worker: User) => {
 
 const getRecentDateKeys = (days = 7) => {
   const keys: string[] = [];
-  const now = new Date();
+  // Build the day keys in IST (UTC+5:30), matching todayStamp()/isSameDay() and the server's
+  // Asia/Kolkata wage buckets — using device-local setDate() drifted off by a day near midnight.
+  const istNow = new Date(Date.now() + 19800000);
   for (let index = days - 1; index >= 0; index -= 1) {
-    const stamp = new Date(now);
-    stamp.setDate(now.getDate() - index);
+    const stamp = new Date(istNow);
+    stamp.setUTCDate(istNow.getUTCDate() - index);
     keys.push(stamp.toISOString().slice(0, 10));
   }
   return keys;
@@ -1624,8 +1626,8 @@ const toDatePlusDays = (value: string, days: number) => {
 };
 
 const dateDaysAgoKey = (days: number) => {
-  const stamp = new Date();
-  stamp.setDate(stamp.getDate() - days);
+  const stamp = new Date(Date.now() + 19800000); // IST (UTC+5:30)
+  stamp.setUTCDate(stamp.getUTCDate() - days);
   return stamp.toISOString().slice(0, 10);
 };
 
@@ -2229,7 +2231,7 @@ export const refreshActiveDatabase = async () => {
   return loadDb(mode);
 };
 
-const todayKey = () => new Date().toISOString().slice(0, 10);
+const todayKey = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10); // IST (UTC+5:30), not UTC
 
 const normalizeLookupToken = (value: string) => String(value || '').trim();
 

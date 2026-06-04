@@ -346,13 +346,17 @@ const formatShopifyDateTime = (value?: string) => {
   const stamp = new Date(value);
   if (Number.isNaN(stamp.getTime())) return 'N/A';
   const today = new Date();
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const startOfInput = new Date(stamp.getFullYear(), stamp.getMonth(), stamp.getDate()).getTime();
-  const diffDays = Math.round((startOfToday - startOfInput) / (24 * 60 * 60 * 1000));
+  // Day boundaries and Today/Yesterday labels are in IST (the shop's day), not the viewer's browser TZ.
+  const istDayStart = (d: Date) => {
+    const shifted = new Date(d.getTime() + 19800000);
+    return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+  };
+  const diffDays = Math.round((istDayStart(today) - istDayStart(stamp)) / (24 * 60 * 60 * 1000));
   const time = new Intl.DateTimeFormat('en-IN', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
+    timeZone: 'Asia/Kolkata',
   }).format(stamp);
   if (diffDays === 0) return `Today at ${time}`;
   if (diffDays === 1) return `Yesterday at ${time}`;
@@ -361,6 +365,7 @@ const formatShopifyDateTime = (value?: string) => {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
+    timeZone: 'Asia/Kolkata',
   }).format(stamp) + ` at ${time}`;
 };
 
@@ -2736,17 +2741,20 @@ function DashboardPageContent() {
   const filteredCodeRows = useMemo(() => {
     const token = codeSearch.trim().toLowerCase();
     const now = new Date();
-    const todayKey = now.toISOString().slice(0, 10);
+    // "today"/"yesterday" must be IST days (the shop's day), not UTC — otherwise the filter is
+    // off by one for the 5.5h after IST midnight. Shift +5:30 before slicing the date.
+    const istKey = (d: Date) => new Date(d.getTime() + 19800000).toISOString().slice(0, 10);
+    const todayKey = istKey(now);
     const yesterday = new Date(now);
     yesterday.setDate(yesterday.getDate() - 1);
-    const yesterdayKey = yesterday.toISOString().slice(0, 10);
+    const yesterdayKey = istKey(yesterday);
     const weekAgo = new Date(now);
     weekAgo.setDate(weekAgo.getDate() - 7);
     const recentSet = new Set(recentGeneratedCodeIds);
 
     return codeRows.filter((row) => {
       const createdAt = row.createdAt ? new Date(row.createdAt) : null;
-      const createdAtKey = createdAt ? createdAt.toISOString().slice(0, 10) : '';
+      const createdAtKey = createdAt ? istKey(createdAt) : '';
 
       if (codeFilterPreset === 'recent' && !recentSet.has(row.id)) {
         return false;
@@ -3048,8 +3056,8 @@ function DashboardPageContent() {
   };
 
   const formatTimelineEntry = useCallback((entry: StageTimelineEntry) => {
-    const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : '';
-    const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : '';
+    const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '';
+    const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : '';
     if (started && completed) return `${started} -> ${completed}`;
     return completed || started || 'Time unavailable';
   }, []);
@@ -5551,7 +5559,7 @@ function DashboardPageContent() {
                     <div key={entry.itemId} className="worker-profile-activity-row">
                       <strong>{entry.productName}</strong>
                       <span>{entry.orderNumber} • {entry.currentStage}</span>
-                      <span>Due {entry.dueDate || 'n/a'} • Last touch {entry.lastWorkedAt ? new Date(entry.lastWorkedAt).toLocaleString() : 'n/a'}</span>
+                      <span>Due {entry.dueDate || 'n/a'} • Last touch {entry.lastWorkedAt ? new Date(entry.lastWorkedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'n/a'}</span>
                     </div>
                   )) : <p className="trend-empty">No recent activity found for this worker.</p>}
                 </div>
@@ -6024,7 +6032,7 @@ function DashboardPageContent() {
 
             <h3>Reports Snapshot</h3>
             <div className="stack-list">
-              <div className="mini-row"><strong>Daily Orders</strong><span>{payload.allOrders.filter((order) => String(order.createdAt || '').slice(0, 10) === new Date().toISOString().slice(0, 10)).length}</span></div>
+              <div className="mini-row"><strong>Daily Orders</strong><span>{payload.allOrders.filter((order) => order.createdAt && new Date(new Date(order.createdAt).getTime() + 19800000).toISOString().slice(0, 10) === new Date(Date.now() + 19800000).toISOString().slice(0, 10)).length}</span></div>
               <div className="mini-row"><strong>Production Active</strong><span>{payload.allOrders.flatMap((order) => order.items).filter((item) => !['delivered', 'cancelled'].includes(item.currentStage)).length}</span></div>
               <div className="mini-row"><strong>Inventory Low Count</strong><span>{payload.fabricInventory.filter((f) => f.amountLeft <= 5).length}</span></div>
             </div>
@@ -6616,7 +6624,7 @@ function DashboardPageContent() {
                   <div key={entry.itemId} className="worker-profile-activity-row">
                     <strong>{entry.productName}</strong>
                     <span>{entry.orderNumber} • {entry.currentStage}</span>
-                    <span>Due {entry.dueDate || 'n/a'} • Last touch {entry.lastWorkedAt ? new Date(entry.lastWorkedAt).toLocaleString() : 'n/a'}</span>
+                    <span>Due {entry.dueDate || 'n/a'} • Last touch {entry.lastWorkedAt ? new Date(entry.lastWorkedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : 'n/a'}</span>
                   </div>
                 )) : <p className="trend-empty">No recent activity found for this worker.</p>}
               </div>

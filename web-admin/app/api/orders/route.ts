@@ -25,8 +25,9 @@ export async function GET(request: Request) {
     const stateId = getStateIdFromRequest(request);
     if (syncRequested && page === 1) {
       try {
-        const updatedSince = new Date();
-        updatedSince.setHours(0, 0, 0, 0);
+        // IST midnight, not the Vercel host's UTC midnight (see app/api/dashboard/route.ts).
+        const istNow = new Date(Date.now() + 19800000);
+        const updatedSince = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - 19800000);
         const previewPayload = await fetchShopifyPreviewPayload({
           orderQuery: `updated_at:>=${updatedSince.toISOString()} status:any`,
           timeoutMs: 8_000,

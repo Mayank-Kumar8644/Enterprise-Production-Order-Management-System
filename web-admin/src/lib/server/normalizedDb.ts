@@ -241,20 +241,24 @@ type WorkerWageDailyRow = {
   earnings: number | string | null;
 };
 
+// getIstNow() returns an instant shifted +5:30 so that reading it with UTC getters yields the IST
+// wall-clock. We deliberately use getUTC*/setUTC* below (not getFullYear/getDate) so the day keys are
+// correct regardless of the host's TZ — previously this only happened to work because Vercel runs in
+// UTC. Result is identical on Vercel; it just no longer depends on that.
 const getIstNow = () => new Date(Date.now() + 19800000);
 
 const dateKey = (date: Date) => {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(date.getUTCDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 };
 
 const rollingTwoMonthKeys = () => {
   const today = getIstNow();
-  const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
   const keys: string[] = [];
-  for (const cursor = new Date(start); cursor <= today; cursor.setDate(cursor.getDate() + 1)) {
+  for (const cursor = new Date(start); cursor <= today; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
     keys.push(dateKey(cursor));
   }
   return keys;

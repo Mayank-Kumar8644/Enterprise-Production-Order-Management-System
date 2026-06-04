@@ -539,10 +539,10 @@ export const WorkerDashboard = () => {
       const earningAmount = Math.max(0, Number(notice.compensationEarnings || 0));
       const cancelImage = String(notice.productImage || '').trim();
       const cancelDateStr = notice.cancelledAt
-        ? new Date(notice.cancelledAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+        ? new Date(notice.cancelledAt).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' })
         : '';
       const cancelTimeStr = notice.cancelledAt
-        ? new Date(notice.cancelledAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+        ? new Date(notice.cancelledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
         : '';
       return (
         <View style={s.card}>
@@ -590,10 +590,10 @@ export const WorkerDashboard = () => {
     const isCancelledCompletion = getEffectiveStage(item) === 'cancelled' || item.orderStatus === 'cancelled';
     const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
     const completionTimeStr = timelineEntry?.completedAt
-      ? new Date(timelineEntry.completedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+      ? new Date(timelineEntry.completedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
       : '';
     const completionDateStr = timelineEntry?.completedAt
-      ? new Date(timelineEntry.completedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+      ? new Date(timelineEntry.completedAt).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' })
       : '';
 
     return (
@@ -671,7 +671,7 @@ export const WorkerDashboard = () => {
               </View>
               <StageBadge stage={getEffectiveStage(item)} />
             </View>
-            <Text style={s.customer}>{item.customer}  ·  Order date: {new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</Text>
+            <Text style={s.customer}>{item.customer}  ·  Order date: {new Date(item.createdAt).toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</Text>
             {isAssigned && (
               <View style={s.assignedTag}>
                 <Text style={s.assignedTagText}>Assigned to me</Text>

@@ -130,13 +130,17 @@ const formatShopifyDateTime = (value?: string) => {
   const stamp = new Date(value);
   if (Number.isNaN(stamp.getTime())) return 'N/A';
   const today = new Date();
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const startOfInput = new Date(stamp.getFullYear(), stamp.getMonth(), stamp.getDate()).getTime();
-  const diffDays = Math.round((startOfToday - startOfInput) / (24 * 60 * 60 * 1000));
+  // Today/Yesterday + day boundaries in IST (shop's day), not the viewer's browser TZ.
+  const istDayStart = (d: Date) => {
+    const shifted = new Date(d.getTime() + 19800000);
+    return Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate());
+  };
+  const diffDays = Math.round((istDayStart(today) - istDayStart(stamp)) / (24 * 60 * 60 * 1000));
   const time = new Intl.DateTimeFormat('en-IN', {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
+    timeZone: 'Asia/Kolkata',
   }).format(stamp);
   if (diffDays === 0) return `Today at ${time}`;
   if (diffDays === 1) return `Yesterday at ${time}`;
@@ -145,6 +149,7 @@ const formatShopifyDateTime = (value?: string) => {
     day: 'numeric',
     month: 'long',
     year: 'numeric',
+    timeZone: 'Asia/Kolkata',
   }).format(stamp) + ` at ${time}`;
 };
 

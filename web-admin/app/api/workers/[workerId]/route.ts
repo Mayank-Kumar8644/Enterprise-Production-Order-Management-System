@@ -203,7 +203,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       earnings: wageRowsByDate.get(key)?.earnings || 0,
     }));
 
-    const todayKey = wageKeys[wageKeys.length - 1] || dateKey(new Date());
+    const todayKey = wageKeys[wageKeys.length - 1] || dateKey(istNow); // IST, not raw UTC (dateKey(new Date()))
     const weekKeys = new Set(wageKeys.slice(-7));
     const currentMonthPrefix = todayKey.slice(0, 7);
     const prevMonthDate = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));

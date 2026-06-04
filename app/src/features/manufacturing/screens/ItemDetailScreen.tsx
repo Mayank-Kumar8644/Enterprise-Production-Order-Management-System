@@ -92,8 +92,8 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
 const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
 
 const formatTimelineStamp = (entry: StageTimestamp) => {
-  const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : null;
-  const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : null;
+  const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : null;
+  const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : null;
   if (started && completed) return `${started} to ${completed}`;
   return completed || started || 'Time unavailable';
 };
@@ -443,7 +443,7 @@ export const ItemDetailScreen = () => {
           workerName: user?.name,
           actorRole: user?.role,
           scanBarcode: item.barcode,
-        });
+        }, { timeout: 20000 }); // writes get a longer window than the 10s default — slow shop Wi-Fi
         // The transition is committed the instant this POST resolves. Confirm immediately and
         // refresh the screen in the background — previously we awaited fetchData() (4 more API
         // calls) before showing "Success", so the worker stared at a spinner and often pressed
@@ -454,6 +454,23 @@ export const ItemDetailScreen = () => {
         void fetchData();
       } catch (err: any) {
         setActionLoading(false);
+        // On a network/timeout error the write may actually have landed server-side (slow Wi-Fi
+        // ack). Re-check before alarming the worker: if the item already advanced to the target
+        // stage, it succeeded — show success instead of a scary error that makes them retry (and
+        // then hit a confusing "action blocked" from the forward-only guard).
+        if (!err.response) {
+          try {
+            const check = await apiClient.get<any>(`/items/${itemId}`);
+            const latest = check.data?.item || check.data;
+            if (latest && resolveEffectiveStage(latest) === nextStage) {
+              setItem(latest);
+              Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
+              return;
+            }
+          } catch {
+            // still offline — fall through to the network-issue message below
+          }
+        }
         const serverMsg = err.response?.data?.message;
         const isNetworkErr = !err.response;
         Alert.alert(
@@ -496,7 +513,7 @@ export const ItemDetailScreen = () => {
           inspectorName: user?.name,
           actorRole: user?.role,
           scanBarcode: item.barcode,
-        });
+        }, { timeout: 20000 }); // slow shop Wi-Fi — give writes a longer window than the 10s default
         const nextItem = res.data?.item || res.data;
         setItem({
           ...nextItem,
@@ -719,7 +736,7 @@ export const ItemDetailScreen = () => {
               <Text style={[s.qcSummaryValue, item.qcDecision.approved ? s.qcApproved : s.qcRejected]}>
                 {item.qcDecision.approved ? 'Approved' : 'Rejected'}
               </Text>
-              <Text style={s.qcSummaryMeta}>Inspected {new Date(item.qcDecision.inspectedAt).toLocaleString()}</Text>
+              <Text style={s.qcSummaryMeta}>Inspected {new Date(item.qcDecision.inspectedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</Text>
               {!item.qcDecision.approved && qcRejectionReason ? (
                 <Text style={s.qcSummaryReason}>Reason: {qcRejectionReason}</Text>
               ) : null}
@@ -728,7 +745,7 @@ export const ItemDetailScreen = () => {
 
           <View style={s.metaGrid}>
             <Meta label="Customer" value={item.customer || '—'} />
-            <Meta label="Order Date" value={new Date(item.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} />
+            <Meta label="Order Date" value={new Date(item.createdAt).toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} />
             <Meta label="Priority" value={String(item.priority || 'medium').toUpperCase()} color={(Colors.priority as any)[item.priority || 'medium']} />
             <Meta label="Handwork" value={item.handworkRequired ? 'REQUIRED' : 'NO'} />
           </View>
@@ -754,7 +771,7 @@ export const ItemDetailScreen = () => {
                     <View style={[s.timelineDot, { backgroundColor: Colors.info }]} />
                     <View style={s.timelineContent}>
                       <Text style={s.timelineStage}>{comment.authorName}{comment.authorRole ? ` · ${comment.authorRole}` : ''}</Text>
-                      <Text style={s.timelineMeta}>{new Date(comment.createdAt).toLocaleString()}</Text>
+                      <Text style={s.timelineMeta}>{new Date(comment.createdAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}</Text>
                       <Text style={s.timelineActor}>{comment.message}</Text>
                     </View>
                   </View>

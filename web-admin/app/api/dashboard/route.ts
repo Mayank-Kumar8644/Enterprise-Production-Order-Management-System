@@ -15,8 +15,11 @@ export async function GET(request: Request) {
   try {
     if (syncRequested) {
       try {
-        const updatedSince = new Date();
-        updatedSince.setHours(0, 0, 0, 0);
+        // Start the incremental sync window at IST midnight (not the Vercel host's UTC midnight,
+        // which setHours(0,0,0,0) would give — that shifted the window 5.5h and could miss/re-pull
+        // orders near the day boundary).
+        const istNow = new Date(Date.now() + 19800000);
+        const updatedSince = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()) - 19800000);
         const previewPayload = await fetchShopifyPreviewPayload({
           orderQuery: `updated_at:>=${updatedSince.toISOString()} status:any`,
           timeoutMs: 8_000,

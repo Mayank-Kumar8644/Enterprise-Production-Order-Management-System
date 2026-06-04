@@ -17,8 +17,8 @@ import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCan
 const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
 
 const formatTimeline = (entry: StageTimestamp) => {
-  const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString() : null;
-  const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString() : null;
+  const started = entry.startedAt ? new Date(entry.startedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : null;
+  const completed = entry.completedAt ? new Date(entry.completedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : null;
   if (started && completed) return `${started} to ${completed}`;
   return completed || started || 'Time unavailable';
 };
@@ -181,7 +181,7 @@ const formatOrderDate = (value?: string) => {
   if (!value) return 'N/A';
   const stamp = new Date(value);
   if (Number.isNaN(stamp.getTime())) return 'N/A';
-  return stamp.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return stamp.toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
 };
 
   const handleSaveItem = async () => {

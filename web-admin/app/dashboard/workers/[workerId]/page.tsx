@@ -82,6 +82,7 @@ const formatDate = (value?: string) => {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
+    timeZone: 'Asia/Kolkata',
   }).format(date);
 };
 
@@ -95,6 +96,7 @@ const formatDateTime = (value?: string) => {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
+    timeZone: 'Asia/Kolkata',
   }).format(date);
 };
 
@@ -116,18 +118,21 @@ const formatDateShort = (value?: string) => {
   return new Intl.DateTimeFormat('en-IN', {
     day: 'numeric',
     month: 'short',
+    timeZone: 'Asia/Kolkata',
   }).format(date);
 };
 
 const formatExcelTime = (value?: string) => {
   if (!value) return 'N/A';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  const day = date.getDate();
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  // Render in IST regardless of the exporter's browser TZ: shift +5:30 then read with UTC getters.
+  const date = new Date(parsed.getTime() + 19800000);
+  const day = date.getUTCDate();
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const month = months[date.getMonth()];
-  let hours = date.getHours();
-  const minutes = date.getMinutes();
+  const month = months[date.getUTCMonth()];
+  let hours = date.getUTCHours();
+  const minutes = date.getUTCMinutes();
   const ampm = hours >= 12 ? 'pm' : 'am';
   hours = hours % 12;
   hours = hours ? hours : 12;

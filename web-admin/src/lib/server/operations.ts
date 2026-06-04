@@ -902,16 +902,16 @@ export function updateItem(state: AppState, itemId: string, payload: Record<stri
 
 export function listWorkers(state: AppState) {
   const workers = state.users.filter((user) => user.role !== 'admin' && user.role !== 'manager');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date(Date.now() + 19800000).toISOString().slice(0, 10); // IST (UTC+5:30), not UTC
   const archivedWorkerCompletedById = state.archivedMetrics?.workerCompletedById || {};
   const archivedWorkerDailyById = state.archivedMetrics?.workerDailyById || {};
 
   const buildDateKeys = (days = 7) => {
     const keys: string[] = [];
-    const now = new Date();
+    const istNow = new Date(Date.now() + 19800000); // IST day keys, matching the Asia/Kolkata wage ledger
     for (let i = days - 1; i >= 0; i -= 1) {
-      const stamp = new Date(now);
-      stamp.setDate(now.getDate() - i);
+      const stamp = new Date(istNow);
+      stamp.setUTCDate(istNow.getUTCDate() - i);
       keys.push(stamp.toISOString().slice(0, 10));
     }
     return keys;
@@ -1053,15 +1053,15 @@ const generateEmployeeId = (state: AppState, role: User['role']) => {
 
 export function listTeamUsers(state: AppState) {
   const users = state.users.filter((entry) => entry.role !== 'admin');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date(Date.now() + 19800000).toISOString().slice(0, 10); // IST (UTC+5:30), not UTC
   const archivedWorkerCompletedById = state.archivedMetrics?.workerCompletedById || {};
   const archivedWorkerDailyById = state.archivedMetrics?.workerDailyById || {};
   const buildDateKeys = (days = 7) => {
     const keys: string[] = [];
-    const now = new Date();
+    const istNow = new Date(Date.now() + 19800000); // IST day keys, matching the Asia/Kolkata wage ledger
     for (let index = days - 1; index >= 0; index -= 1) {
-      const stamp = new Date(now);
-      stamp.setDate(now.getDate() - index);
+      const stamp = new Date(istNow);
+      stamp.setUTCDate(istNow.getUTCDate() - index);
       keys.push(stamp.toISOString().slice(0, 10));
     }
     return keys;
