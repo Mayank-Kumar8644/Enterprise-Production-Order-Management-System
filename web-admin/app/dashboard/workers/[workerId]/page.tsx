@@ -59,6 +59,7 @@ type WorkerEventRow = {
   entry: StageTimelineEntry;
   stamp: number;
   earnings?: number;
+  cancelled?: boolean;
 };
 
 type DashboardPayload = {
@@ -531,7 +532,14 @@ export default function WorkerDetailsPage() {
                           {workerEvents.length ? workerEvents.slice(0, 80).map((row) => (
                             <tr key={`${row.item.id}-${row.entry.stage}-${row.stamp}`}>
                               <td><Link className="link-btn" href={`/dashboard/orders/${encodeURIComponent(row.order.id)}`}>{row.order.orderNumber}</Link></td>
-                              <td>{row.item.productName} • {row.item.sku} • {row.item.size}</td>
+                              <td>
+                                {row.item.productName} • {row.item.sku} • {row.item.size}
+                                {row.cancelled ? (
+                                  <span style={{ marginLeft: '8px', padding: '1px 8px', borderRadius: '999px', background: 'rgba(215,119,87,0.14)', color: '#c0492b', fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                                    Order cancelled
+                                  </span>
+                                ) : null}
+                              </td>
                               <td>{formatMoney(Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null)))}</td>
                               <td>{formatDateTime(row.entry.completedAt || row.entry.startedAt)}</td>
                             </tr>

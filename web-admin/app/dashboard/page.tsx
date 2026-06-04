@@ -5452,11 +5452,18 @@ function DashboardPageContent() {
                                 <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--line)', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
                                   <span style={{ padding: '8px 11px', color: 'var(--fg-soft)', background: 'var(--card)', borderRight: '1px solid var(--line)', fontWeight: 800, fontSize: '14px', flexShrink: 0 }}>₹</span>
                                   <input
-                                    type="number"
+                                    type="text"
+                                    inputMode="numeric"
+                                    placeholder="0"
                                     style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: 'var(--text)', fontWeight: 700, background: 'transparent' }}
-                                    value={currentRoleRates[pt] ?? 0}
+                                    // Show empty (with a "0" placeholder) when the rate is 0 so the
+                                    // field clears cleanly on backspace and is easy to retype. Using
+                                    // type="text" also removes the spinner arrows and the scroll/arrow-
+                                    // key decrement that was silently saving 1 less than entered.
+                                    value={currentRoleRates[pt] ? String(currentRoleRates[pt]) : ''}
                                     onChange={(e) => {
-                                      const val = Math.max(0, Number(e.target.value) || 0);
+                                      const digits = e.target.value.replace(/[^0-9]/g, '');
+                                      const val = digits === '' ? 0 : Math.max(0, parseInt(digits, 10));
                                       setWagesRates((prev) => ({
                                         ...prev,
                                         [wagesConfigTab]: { ...prev[wagesConfigTab], [pt]: val },

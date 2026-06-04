@@ -35,7 +35,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     const istStartOfRolling = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
     const startOfRollingStr = dateKey(istStartOfRolling);
 
-    const [teamUserResult, ratesResult, assignedItemsResult, wageEventsResult] = await Promise.all([
+    const [teamUserResult, ratesResult, assignedItemsResult, wageEventsResult, cancellationResult] = await Promise.all([
       supabase
         .from('indubindu_team_users')
         .select('id, name, role, phone, email, employee_id, bank_id, is_active')
@@ -56,6 +56,17 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         .gte('work_date', startOfRollingStr)
         .order('completed_at', { ascending: false })
         .limit(1000),
+      // Cancellation compensation lives ONLY in this table (never in the wage-events
+      // ledger), so the worker history must merge it in or cancelled orders never show
+      // — the mobile app reads the same table. Optional slice: a missing table or any
+      // error degrades to "no cancellations" rather than failing the whole profile.
+      supabase
+        .from('indubindu_worker_cancellation_notices')
+        .select('id, item_id, order_id, order_number, product_name, compensation_earnings, stage_at_cancel, cancelled_at')
+        .eq('worker_id', workerId)
+        .gte('cancelled_at', startOfRollingStr)
+        .order('cancelled_at', { ascending: false })
+        .limit(500),
     ]);
 
     if (teamUserResult.error) throw new Error(teamUserResult.error.message);
@@ -67,6 +78,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     const teamUser = teamUserResult.data;
     const assignedItems = assignedItemsResult.data || [];
     const wageEvents = wageEventsResult.data || [];
+    const cancellationNotices = cancellationResult.error ? [] : (cancellationResult.data || []);
 
     const ratesMap: Record<string, number> = {};
     if (ratesResult.data) {
@@ -75,10 +87,12 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       });
     }
 
-    const completedItemIds = [...new Set(wageEvents.map((e: any) => e.item_id))].filter(Boolean);
+    const noticeItemIds = cancellationNotices.map((n: any) => n.item_id).filter(Boolean);
+    const noticeOrderIds = cancellationNotices.map((n: any) => n.order_id).filter(Boolean);
+    const completedItemIds = [...new Set([...wageEvents.map((e: any) => e.item_id), ...noticeItemIds])].filter(Boolean);
     const activeOrderIds = assignedItems.map((item: any) => item.order_id).filter(Boolean);
     const eventOrderIds = wageEvents.map((event: any) => event.order_id).filter(Boolean);
-    const orderIds = [...new Set([...activeOrderIds, ...eventOrderIds])].filter(Boolean);
+    const orderIds = [...new Set([...activeOrderIds, ...eventOrderIds, ...noticeOrderIds])].filter(Boolean);
 
     const chunk = <T,>(arr: T[], size: number): T[][] => {
       const chunks: T[][] = [];
@@ -181,13 +195,58 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       };
     });
 
+    // Cancellation history → wage rows. A cancelled-mid-work item still owes the
+    // worker compensation (stored in the notices table), so we surface it in the
+    // history list and in the earnings totals, exactly like the mobile app. It is
+    // flagged `cancelled` so the UI labels it and so we don't count it as a
+    // completed item.
+    const istDateKey = (iso: string) => {
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? '' : dateKey(getIstDate(d));
+    };
+    const cancellationEvents = cancellationNotices.map((n: any) => {
+      const item = mappedItemById.get(String(n.item_id)) || {
+        id: String(n.item_id || ''),
+        orderId: String(n.order_id || ''),
+        orderNumber: String(n.order_number || ''),
+        productName: String(n.product_name || 'Item'),
+        sku: 'UNKNOWN-SKU',
+        size: 'NA',
+        currentStage: 'cancelled',
+        stageTimeline: [],
+      };
+      const order = orderById.get(String(n.order_id));
+      const cancelledAt = String(n.cancelled_at || '');
+      return {
+        order: {
+          id: String(n.order_id || item.orderId || ''),
+          orderNumber: String(n.order_number || item.orderNumber || order?.order_number || ''),
+          customer: String(order?.customer_name || 'Customer'),
+          createdAt: order?.created_at,
+        },
+        item: { ...item, productName: item.productName || String(n.product_name || 'Item') },
+        entry: {
+          stage: 'cancelled',
+          completedAt: cancelledAt,
+          workerId,
+          workerName: teamUser.name,
+          workDate: istDateKey(cancelledAt),
+        },
+        stamp: Date.parse(cancelledAt) || 0,
+        earnings: Math.max(0, Number(n.compensation_earnings || 0)),
+        cancelled: true,
+      };
+    });
+
+    const allEvents = [...workerEvents, ...cancellationEvents].sort((a: any, b: any) => b.stamp - a.stamp);
+
     // Aggregation of events by work_date
     const wageRowsByDate = new Map<string, { completedItems: number; earnings: number }>();
-    workerEvents.forEach((ev: any) => {
-      const dateStr = ev.entry.workDate || ev.entry.completedAt.slice(0, 10) || '';
+    allEvents.forEach((ev: any) => {
+      const dateStr = ev.entry.workDate || (ev.entry.completedAt || '').slice(0, 10) || '';
       if (!dateStr) return;
       const existing = wageRowsByDate.get(dateStr) || { completedItems: 0, earnings: 0 };
-      existing.completedItems += 1;
+      if (!ev.cancelled) existing.completedItems += 1;
       existing.earnings += ev.earnings;
       wageRowsByDate.set(dateStr, existing);
     });
@@ -251,7 +310,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       worker,
       workers: [worker],
       allOrders: mappedOrders,
-      workerEvents,
+      workerEvents: allEvents,
     });
   } catch (error) {
     console.error('[workers-details-api] query failed:', error);
