@@ -228,7 +228,7 @@ export const WorkerDashboard = () => {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await refreshActiveDatabase().catch(() => undefined);
+    await refreshActiveDatabase({ force: true }).catch(() => undefined); // pull-to-refresh = always fresh
     await fetchQueue();
   };
 

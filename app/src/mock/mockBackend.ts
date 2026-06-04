@@ -2217,18 +2217,52 @@ export const syncShopifyDatabase = async () => {
   return loadDb('shopify');
 };
 
-export const refreshActiveDatabase = async () => {
-  void syncMockWagesRates(); // Refresh Supabase rates on every pull-to-refresh
+// This pulls the ENTIRE active shop queue (all queue items + their orders/timelines + users) and
+// rebuilds the in-memory DB. It used to refire on every queue focus, so a worker bouncing in and out
+// of items re-downloaded the whole dataset many times a minute — the heaviest avoidable load at
+// 50-100 phones. We now throttle + de-dupe: a fresh in-memory copy (within SUPABASE_CACHE_TTL_MS) is
+// reused, and concurrent callers share one in-flight network pull. Pull-to-refresh passes { force }
+// to always get a truly fresh copy.
+let refreshInFlight: Promise<MockDatabase | null> | null = null;
+let refreshInFlightMode: DataMode | null = null;
+
+export const refreshActiveDatabase = async (options?: { force?: boolean }): Promise<MockDatabase | null> => {
+  const force = options?.force === true;
   const mode = getDataMode();
-  const remote = await loadRemoteDb(mode);
-  if (remote) {
-    const base = normalizeDb(remote);
-    const normalized = mode === 'factory' ? reconcileFactoryDb(base) : base;
-    const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalized));
-    setMemoryDbForMode(mode, standardized);
-    return standardized;
+
+  if (!force) {
+    const cached = getMemoryDbForMode(mode);
+    if (cached && isMemoryCacheFresh(mode)) {
+      void syncMockWagesRates(); // keep rates current without re-pulling the whole queue
+      return cached;
+    }
+    if (refreshInFlight && refreshInFlightMode === mode) {
+      return refreshInFlight;
+    }
   }
-  return loadDb(mode);
+
+  const run = async (): Promise<MockDatabase | null> => {
+    void syncMockWagesRates();
+    const remote = await loadRemoteDb(mode);
+    if (remote) {
+      const base = normalizeDb(remote);
+      const normalized = mode === 'factory' ? reconcileFactoryDb(base) : base;
+      const standardized = enforceCanonicalBarcodeFormat(sanitizeDbConsistency(normalized));
+      setMemoryDbForMode(mode, standardized);
+      return standardized;
+    }
+    return loadDb(mode);
+  };
+
+  const promise = run().finally(() => {
+    if (refreshInFlight === promise) {
+      refreshInFlight = null;
+      refreshInFlightMode = null;
+    }
+  });
+  refreshInFlight = promise;
+  refreshInFlightMode = mode;
+  return promise;
 };
 
 const todayKey = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10); // IST (UTC+5:30), not UTC

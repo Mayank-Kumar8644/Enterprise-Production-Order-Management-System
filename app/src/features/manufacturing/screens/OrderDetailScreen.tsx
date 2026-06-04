@@ -141,7 +141,7 @@ export const OrderDetailScreen = () => {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await refreshActiveDatabase().catch(() => undefined);
+    await refreshActiveDatabase({ force: true }).catch(() => undefined); // pull-to-refresh = always fresh
     await fetchOrder();
   };
 
