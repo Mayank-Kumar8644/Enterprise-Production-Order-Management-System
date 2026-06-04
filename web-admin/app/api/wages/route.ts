@@ -54,8 +54,9 @@ export async function GET(request: Request) {
 
     if (itemError) throw itemError;
 
-    // Representative raw Shopify product-type label per canonical key (most frequent
-    // non-empty original spelling among recent items), e.g. kurta_set → "KURTASET".
+    // The wage key IS the raw Shopify product type now (no folding), so the label
+    // equals the key. We still build this map from raw.shopifyProductType as a
+    // fallback display label for any older row whose key predates the raw re-key.
     const labelCounts = new Map<string, Map<string, number>>();
     for (const row of (itemRows || [])) {
       const key = canonicalProductType((row as any).product_type);
@@ -77,9 +78,9 @@ export async function GET(request: Request) {
 
     if (rateError) throw rateError;
 
-    // Build ordered, canonical, de-duped product type list; blank → '__misc__'.
-    // This keeps Shopify variants such as kurta_set, KurtaSet, KURTA_SET,
-    // and "kurta set" in one wage bucket instead of falling to Miscellaneous.
+    // Build ordered, de-duped product type list of RAW Shopify types; blank →
+    // '__misc__'. No grouping: each distinct Shopify type (KURTASET, KURTAS,
+    // JACKETS, "FABRIC LENGTHS", Palazzos, …) is its own wage section.
     const seenTypes = new Set<string>();
     const productTypes: string[] = [];
 

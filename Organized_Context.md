@@ -504,3 +504,52 @@ mis-categorization. Pre-production, so **no real overpay occurred** (the live le
 > Deploy when ready = push to `main` (Vercel). The backfill/inventory scripts are run manually from a
 > machine with DB + Shopify access (see §11), independent of deploy. The bulk JSONL + backup live under
 > `web-admin/scripts/data/` (gitignored-size; the backup is the rollback set for the apply).
+
+## 15. Session 2026-06-05 — wages keyed on RAW Shopify type (no grouping)
+
+User decision (supersedes §14.2's canonicalization): **wage category = the RAW Shopify
+`product.productType`, verbatim — NO folding, NO synonym grouping, NO name/SKU heuristics.**
+Each distinct Shopify type is its own wage field; new types auto-create their own section.
+Specific calls from the user this session:
+- **Jackets:** Shopify has only one `JACKETS` type → ONE field, one rate. The old
+  name-based `jackets_half`/`jackets_full` split is dropped (product type alone decides wage).
+- **Casing/plurals kept separate:** Shopify genuinely returns distinct strings
+  (`KURTASET` 118,769 **and** `KURTASETS` 5; `Trousers` 287 **and** `TROUSERS` 121;
+  `Palazzos` 4,273 **and** `Palazzo` 1; `BLOUSE` 546 **and** `BLOUSES` 37) — verified in the
+  bulk export. Each stays its own field (admin enters the rate per exact string).
+
+**Where product_type lives / how wages auto-update (confirmed for the user):**
+- `product_type` is stored **per order line item** in `indubindu_order_items.product_type`
+  (fetched from Shopify per line item, written to Supabase on sync). Inventory has its own
+  separate `indubindu_inventory_products.product_type` (used only for ready-stock boxes, NOT wages).
+- The DB matches order type → rate by **exact string**: `indubindu_wage_rate_for` does
+  `item_category = role || '__' || order_items.product_type` (no canonicalization in the DB).
+- `POST /api/wages` upserts `indubindu_wages_rates` then calls `indubindu_rebuild_worker_wages()`
+  → worker wages recompute immediately, reflected in **both web and app** (same Supabase ledger).
+- Remaining `__misc__` = items where **Shopify itself has no product type** (1,056 → 2,138 after
+  re-key; verified all have empty `raw.shopifyProductType`). It is no longer a guessing failure.
+
+### 15.1 Code change
+- **`src/lib/server/productType.ts`** — `canonicalProductType` is now a near-identity passthrough
+  (trim + collapse whitespace; empty/none → `__misc__`); `pName` ignored; no folding. `productTypeLabel`
+  returns the key verbatim (only `__misc__` → "Miscellaneous"). Name kept so all call sites
+  (ingestion, rate key encode/decode, `/api/wages` grid, `state.ts` exact-match) keep working and now
+  produce/consume raw keys. No hardcoded canonical strings exist elsewhere (grep-verified).
+- `next build` + `tsc --noEmit` pass.
+
+### 15.2 Live DB re-key (DONE, full history)
+Run from `web-admin/`, reuse the §14.4 Shopify bulk export already on disk:
+1. **`scripts/set-raw-product-type.mjs --apply`** — set every `order_items.product_type` to the raw
+   Shopify type (match by embedded line-item id, same as fix-sku-and-type). **247,899 rows re-keyed**
+   (e.g. `kurta_set→KURTASET ×118,605`, `jackets_full+jackets_half→JACKETS`, `pants→Palazzos/Trousers/
+   TROUSERS/Pants`), SKUs untouched. Snapshot: `scripts/data/rawtype_backup_*.json`. Wages rebuilt.
+2. **`scripts/set-raw-inventory-type.mjs --apply`** — 199 of 207 inventory products re-typed from catalog.
+3. **`scripts/migrate-wage-rates-to-raw.mjs --apply`** — carried the admin's saved rates from the old
+   folded keys to the raw type(s) they came from (spread, e.g. `kurta_set`→KURTASET+KURTASETS+KURTAPANTS,
+   `pants`→Palazzos+Trousers+TROUSERS+Pants, `top`→TOPS+BLOUSE+BLOUSES+SHIRTS), deleted the 21 stale
+   canonical rate rows, rebuilt wages. No worker pay dropped to 0 on the switch; new granular types
+   (Fabric, DUPATTAS, SAREES-stitching, Bags, …) sit at ₹0 for the admin to fill.
+
+**Result:** 37 distinct raw types in the live grid; 0 stale lowercase canonical rate keys; every order
+type maps 1:1 to its own rate key.
+

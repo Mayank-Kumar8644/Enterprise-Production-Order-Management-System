@@ -1,88 +1,39 @@
-// Single source of truth for turning a Shopify product type into a canonical
-// wage-category key, and for displaying that key as a clean human label.
+// Single source of truth for the wage product type.
 //
-// IMPORTANT (per product decision 2026-06-04): wage categorization is driven by
-// the Shopify product type ONLY — never the product name or SKU. The optional
-// `pName` argument exists for legacy callers but the sync path passes type only,
-// so an item with no Shopify product type deterministically falls to '__misc__'
-// (the genuine "no type set in Shopify" bucket) rather than being guessed.
+// PRODUCT DECISION (2026-06-05, supersedes the 2026-06-04 canonicalization):
+// the wage category is the RAW Shopify product type, verbatim — NO grouping,
+// NO synonym folding, NO name/SKU heuristics. Each distinct Shopify type
+// (e.g. "KURTASET", "KURTAS", "DRESSES", "JACKETS", "FABRIC LENGTHS",
+// "Palazzos", "Trousers") is its own wage field, and any new Shopify type
+// auto-creates its own section. Casing/plural variants Shopify actually
+// returns (e.g. "KURTASET" vs "KURTASETS", "Trousers" vs "TROUSERS") are kept
+// as separate fields on purpose — they are distinct strings in Shopify.
 //
-// Canonicalization folds messy Shopify casing/pluralization into one stable key
-// ("KURTASET" / "Kurta Set" / "kurta_set" → kurta_set) so existing saved rates
-// keep matching, while any genuinely new product type (e.g. "Fabric") gets its
-// own clean key and therefore auto-creates its own wage section.
+// The only normalization applied is trimming and collapsing internal
+// whitespace runs; an item with no Shopify product type at all falls to
+// '__misc__' (the honest "no type set in Shopify" bucket).
+//
+// The function keeps the name `canonicalProductType` so existing call sites
+// (ingestion, the wage rate key encode/decode, the /api/wages grid) keep
+// working — it is now a near-identity passthrough rather than a folder.
 
 export const MISC_PRODUCT_TYPE = '__misc__';
 
-export const canonicalProductType = (value: unknown, pName = ''): string => {
-  const token = String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-  const pNameLower = String(pName || '').trim().toLowerCase();
-
-  if (token === 'misc' || token === '__misc__') {
+// `pName` is accepted for backward compatibility with legacy callers but is
+// intentionally IGNORED — product type alone decides the wage.
+export const canonicalProductType = (value: unknown, _pName = ''): string => {
+  const raw = String(value ?? '').trim().replace(/\s+/g, ' ');
+  const token = raw.toLowerCase();
+  if (!raw || token === 'misc' || token === '__misc__' || token === 'none' || token === 'null' || token === 'undefined') {
     return MISC_PRODUCT_TYPE;
   }
-
-  if (!token || token === 'none' || token === 'null' || token === 'undefined') {
-    if (pNameLower.includes('kurta set') || pNameLower.includes('set of')) return 'kurta_set';
-    if (pNameLower.includes('saree') || pNameLower.includes('sari')) return 'saree_dress';
-    if (pNameLower.includes('jacket')) return pNameLower.includes('half') || pNameLower.includes('nehru') ? 'jackets_half' : 'jackets_full';
-    if (pNameLower.includes('kurta') || pNameLower.includes('kaftan')) return 'kurta';
-    if (pNameLower.includes('pants') || pNameLower.includes('pant') || pNameLower.includes('palazzo') || pNameLower.includes('salwar') || pNameLower.includes('plazo')) return 'pants';
-    if (pNameLower.includes('top') || pNameLower.includes('shirt') || pNameLower.includes('blouse')) return 'top';
-    if (pNameLower.includes('dress') || pNameLower.includes('anarkali')) return 'dress';
-    return MISC_PRODUCT_TYPE;
-  }
-
-  if (token.includes('kurtaset') || token.includes('kurtapants') || token.includes('kurtapalazzo') || token.includes('kurtasalwar') || token.includes('kurtaplazo')) {
-    return 'kurta_set';
-  }
-  if (token.includes('saree') || token.includes('sari')) {
-    return 'saree_dress';
-  }
-  if (token.includes('jacket') || token.includes('blazer') || token.includes('nehru') || token.includes('bandhgala') || token.includes('sherwani')) {
-    const isHalf = pNameLower.includes('half') || pNameLower.includes('nehru') || pNameLower.includes('sleeveless') || pNameLower.includes('half sleeves') || pNameLower.includes('half sleeve');
-    return isHalf ? 'jackets_half' : 'jackets_full';
-  }
-  if (token.includes('kurta') || token.includes('kaftan')) {
-    return 'kurta';
-  }
-  if (token.includes('pants') || token.includes('pant') || token.includes('trouser') || token.includes('pajama') || token.includes('palazzo') || token.includes('salwar') || token.includes('plazo')) {
-    return 'pants';
-  }
-  if (token.includes('top') || token.includes('shirt') || token.includes('blouse')) {
-    return 'top';
-  }
-  if (token.includes('dress') || token.includes('anarkali')) {
-    return 'dress';
-  }
-  if (token.includes('dupatta')) {
-    return 'dupattas';
-  }
-  if (token.includes('suit')) {
-    return 'suits';
-  }
-
-  // Unknown but non-empty Shopify type → its own clean snake_case key so it
-  // auto-creates a dedicated wage section (e.g. "Fabric" → fabric).
-  return String(value || '')
-    .trim()
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/[\s-]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .toLowerCase() || MISC_PRODUCT_TYPE;
+  return raw;
 };
 
-// Human-readable label for a canonical key, shown to admins/managers.
-// '__misc__' → 'Miscellaneous'; 'kurta_set' → 'Kurta Set'; 'fabric' → 'Fabric'.
+// Human-readable label for a wage key. Since the key IS the raw Shopify type,
+// the label is the key verbatim; only '__misc__' gets a friendly name.
 export const productTypeLabel = (key: unknown): string => {
-  const k = String(key || '').trim();
+  const k = String(key ?? '').trim();
   if (!k || k === MISC_PRODUCT_TYPE || k.toLowerCase() === 'misc') return 'Miscellaneous';
-  return k
-    .replace(/_+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .split(' ')
-    .map((word) => word ? word.charAt(0).toUpperCase() + word.slice(1) : word)
-    .join(' ');
+  return k;
 };
