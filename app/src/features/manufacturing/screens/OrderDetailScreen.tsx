@@ -111,11 +111,16 @@ export const OrderDetailScreen = () => {
 
       setOrder(nextOrder);
       void prefetchItemsMedia(nextOrder.items || []);
-      const inventoryEntries = await Promise.all((nextOrder.items || []).map(async (item) => {
-        const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.childSku || item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
-        return [item.id, invRes.data || []] as const;
-      }));
-      setInventoryMap(Object.fromEntries(inventoryEntries));
+      // Inventory matches are only consumed by the manager-only "prepaid route" UI (canEditItemDetails).
+      // In the worker app that flag is always false, so the per-item /inventory calls below were pure
+      // wasted latency — one extra round-trip per item on every order open. Skip them unless needed.
+      if (canEditItemDetails) {
+        const inventoryEntries = await Promise.all((nextOrder.items || []).map(async (item) => {
+          const invRes = await apiClient.get<InventoryMatch[]>(`/inventory`, { params: { sku: item.childSku || item.sku, size: item.size } }).catch(() => ({ data: [] as InventoryMatch[] }));
+          return [item.id, invRes.data || []] as const;
+        }));
+        setInventoryMap(Object.fromEntries(inventoryEntries));
+      }
     } catch {
       Alert.alert('Error', 'Could not load order details.');
       navigation.goBack();

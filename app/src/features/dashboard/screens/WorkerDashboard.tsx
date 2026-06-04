@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import {
   View, Text, FlatList, TouchableOpacity, ActivityIndicator, ScrollView,
-  Image, StyleSheet, RefreshControl, TextInput, Platform, InteractionManager, Alert
+  Image, StyleSheet, RefreshControl, TextInput, Platform, InteractionManager, Alert, AppState
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -115,7 +115,10 @@ export const WorkerDashboard = () => {
       setAllItems(unique);
       setFiltered(unique);
       InteractionManager.runAfterInteractions(() => {
-        void prefetchItemsMedia(unique.slice(0, 8));
+        // Warm the first screenful+ of thumbnails so scrolling feels instant. Capped at 24 to avoid
+        // a download storm on mobile data; the OS image cache (Fresco/NSURLCache) keeps them on disk
+        // afterwards, so repeat views of any item load from cache regardless of this prefetch window.
+        void prefetchItemsMedia(unique.slice(0, 24));
       });
       const normalizePhone = (value?: string) => String(value || '').replace(/\D/g, '').slice(-10);
       const normalizeEmail = (value?: string) => String(value || '').trim().toLowerCase();
@@ -208,6 +211,20 @@ export const WorkerDashboard = () => {
       return undefined;
     }, [fetchQueue])
   );
+
+  // useFocusEffect above already refreshes the queue whenever the worker navigates back to it.
+  // This handles the other case the client reported — re-opening the app from the background
+  // (the screen keeps focus, so useFocusEffect does NOT re-fire) should also refresh once.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') {
+        void refreshActiveDatabase().catch(() => undefined).finally(() => {
+          void fetchQueue();
+        });
+      }
+    });
+    return () => sub.remove();
+  }, [fetchQueue]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -634,7 +651,7 @@ export const WorkerDashboard = () => {
     return (
       <TouchableOpacity
         style={[s.card, isAssigned && s.cardAssigned]}
-        onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id })}
+        onPress={() => navigation.navigate('ItemDetailScreen', { itemId: item.id, prefetchedItem: item })}
         activeOpacity={0.75}
       >
         <PriorityBar priority={item.priority} />

@@ -444,10 +444,16 @@ export const ItemDetailScreen = () => {
           actorRole: user?.role,
           scanBarcode: item.barcode,
         });
+        // The transition is committed the instant this POST resolves. Confirm immediately and
+        // refresh the screen in the background — previously we awaited fetchData() (4 more API
+        // calls) before showing "Success", so the worker stared at a spinner and often pressed
+        // Back before the popup ever rendered ("the OK only shows when I go back").
         setItem(res.data?.item || res.data);
-        await fetchData();
+        setActionLoading(false);
         Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
+        void fetchData();
       } catch (err: any) {
+        setActionLoading(false);
         const serverMsg = err.response?.data?.message;
         const isNetworkErr = !err.response;
         Alert.alert(
@@ -456,8 +462,6 @@ export const ItemDetailScreen = () => {
             ? 'Could not connect to the server. Please check your internet connection and try again.'
             : (serverMsg || 'Could not update item. Please try again.')
         );
-      } finally {
-        setActionLoading(false);
       }
     };
 
@@ -504,10 +508,12 @@ export const ItemDetailScreen = () => {
             rejectionReason: approved ? undefined : trimmedReason,
           },
         });
-        await fetchData();
         setShowQcModal(false);
+        setActionLoading(false);
         Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'QC completed.' : 'Sent to rework queue.');
+        void fetchData();
       } catch (err: any) {
+        setActionLoading(false);
         const serverMsg = err.response?.data?.message;
         const isNetworkErr = !err.response;
         Alert.alert(
@@ -516,8 +522,6 @@ export const ItemDetailScreen = () => {
             ? 'Could not connect to the server. Please check your internet connection and try again.'
             : (serverMsg || 'Could not complete QC. Please try again.')
         );
-      } finally {
-        setActionLoading(false);
       }
     };
 
