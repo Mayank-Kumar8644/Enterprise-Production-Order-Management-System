@@ -2,7 +2,7 @@ import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
 import { createClient } from '@supabase/supabase-js';
 import { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_ANON_KEY } from '@/lib/server/env';
-import { canonicalProductType } from '@/lib/server/productType';
+import { canonicalProductType, productTypeLabel } from '@/lib/server/productType';
 
 const getSupabase = () => {
   const key = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
@@ -33,45 +33,7 @@ export async function GET(request: Request) {
   if (!supabase) return fail('Supabase client not configured.', 500);
 
   try {
-    const { data: productRows, error: productError } = await supabase
-      .from('indubindu_inventory_products')
-      .select('product_type')
-      .not('product_type', 'is', null)
-      .limit(1000);
-
-    if (productError && !/does not exist|schema cache/i.test(String(productError.message || ''))) {
-      throw productError;
-    }
-
-    // Keep the fallback bounded. This endpoint only needs category names for rate setup.
-    // `raw` carries shopifyProductType, the original Shopify label we show admins.
-    const { data: itemRows, error: itemError } = await supabase
-      .from('indubindu_order_items')
-      .select('product_type, raw')
-      .not('product_type', 'is', null)
-      .order('created_at', { ascending: false })
-      .limit(1000);
-
-    if (itemError) throw itemError;
-
-    // The wage key IS the raw Shopify product type now (no folding), so the label
-    // equals the key. We still build this map from raw.shopifyProductType as a
-    // fallback display label for any older row whose key predates the raw re-key.
-    const labelCounts = new Map<string, Map<string, number>>();
-    for (const row of (itemRows || [])) {
-      const key = canonicalProductType((row as any).product_type);
-      const rawName = String((row as any).raw?.shopifyProductType || '').trim();
-      if (!rawName) continue;
-      const counts = labelCounts.get(key) || new Map<string, number>();
-      counts.set(rawName, (counts.get(rawName) || 0) + 1);
-      labelCounts.set(key, counts);
-    }
-    const labels: Record<string, string> = {};
-    for (const [key, counts] of labelCounts.entries()) {
-      labels[key] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
-    }
-
-    // Fetch saved rates
+    // Fetch saved rates (small table: ~#types × 3 roles)
     const { data: rateRows, error: rateError } = await supabase
       .from('indubindu_wages_rates')
       .select('item_category, rate');
@@ -84,10 +46,11 @@ export async function GET(request: Request) {
     const seenTypes = new Set<string>();
     const productTypes: string[] = [];
 
-    // Primary source: the COMPLETE distinct set of product types across all
-    // order_items + inventory_products (not just the recent 1000), so every
-    // category — including any new Shopify type — gets a wage section. Falls
-    // back silently to the recent-rows scan if the RPC isn't deployed yet.
+    // Primary source: the product-type REGISTRY (a tiny ~37-row table kept
+    // current by a trigger), exposed via indubindu_distinct_product_types().
+    // This replaced a `select distinct` over the ~247k-row order_items table, so
+    // opening the Wages tab is now O(#types), not O(#order_items). A new Shopify
+    // type is registered on ingest and shows here automatically at rate 0.
     const { data: distinctTypes, error: distinctError } = await supabase
       .rpc('indubindu_distinct_product_types');
     if (distinctError && !/does not exist|schema cache|function/i.test(String(distinctError.message || ''))) {
@@ -95,14 +58,6 @@ export async function GET(request: Request) {
     }
     for (const row of (distinctTypes || [])) {
       const pt = canonicalProductType((row as any).product_type);
-      if (!seenTypes.has(pt)) {
-        seenTypes.add(pt);
-        productTypes.push(pt);
-      }
-    }
-
-    for (const row of [...(productRows || []), ...(itemRows || [])]) {
-      const pt = canonicalProductType(row.product_type);
       if (!seenTypes.has(pt)) {
         seenTypes.add(pt);
         productTypes.push(pt);
@@ -150,6 +105,11 @@ export async function GET(request: Request) {
         rates[role][productType] = Number(row.rate ?? 0);
       }
     }
+
+    // The wage key IS the raw Shopify product type now (no folding), so the
+    // display label equals the key (with '__misc__' shown as "Miscellaneous").
+    const labels: Record<string, string> = {};
+    for (const pt of productTypes) labels[pt] = productTypeLabel(pt);
 
     return ok({ productTypes, rates, labels });
   } catch (error) {
