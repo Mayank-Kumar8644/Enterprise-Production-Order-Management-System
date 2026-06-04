@@ -254,7 +254,9 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       const dateStr = ev.entry.workDate || (ev.entry.completedAt || '').slice(0, 10) || '';
       if (!dateStr) return;
       const existing = wageRowsByDate.get(dateStr) || { completedItems: 0, earnings: 0 };
-      if (!ev.cancelled) existing.completedItems += 1;
+      // Count cancelled items in the in-range item count too, matching the app
+      // (its period count = completed items + cancellation notices).
+      existing.completedItems += 1;
       existing.earnings += ev.earnings;
       wageRowsByDate.set(dateStr, existing);
     });

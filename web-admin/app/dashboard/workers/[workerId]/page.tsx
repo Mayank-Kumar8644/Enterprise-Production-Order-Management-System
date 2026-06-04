@@ -497,16 +497,18 @@ export default function WorkerDetailsPage() {
                               const showLabel = chartRows.length <= 14 || i % labelStep === 0 || i === chartRows.length - 1;
                               return (
                                 <div key={row.date} className="bar-wrapper">
-                                  <div className="bar-tooltip">
-                                    <span className="tooltip-date">{formatDate(row.date)}</span>
-                                    <span className="tooltip-value">{formatMoney(row.earnings)}</span>
-                                    <span className="tooltip-sub">{row.completedItems} items completed</span>
+                                  <div className="bar-track">
+                                    <div className="bar-tooltip">
+                                      <span className="tooltip-date">{formatDate(row.date)}</span>
+                                      <span className="tooltip-value">{formatMoney(row.earnings)}</span>
+                                      <span className="tooltip-sub">{row.completedItems} items completed</span>
+                                    </div>
+                                    <div
+                                      className={`bar-fill${isZero ? ' is-zero' : ''}`}
+                                      style={{ height: isZero ? '3px' : `${Math.max(heightPct, 2)}%` }}
+                                    />
                                   </div>
-                                  <div
-                                    className={`bar-fill${isZero ? ' is-zero' : ''}`}
-                                    style={{ height: isZero ? '3px' : `${Math.max(heightPct, 2)}%` }}
-                                  />
-                                  {showLabel ? <span className="bar-label">{formatDateShort(row.date)}</span> : null}
+                                  <span className="bar-label">{showLabel ? formatDateShort(row.date) : ''}</span>
                                 </div>
                               );
                             })}

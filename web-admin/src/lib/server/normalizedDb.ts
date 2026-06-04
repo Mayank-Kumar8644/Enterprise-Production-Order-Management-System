@@ -2287,6 +2287,8 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     const earnings = recomputed >= 0 ? recomputed : Math.max(0, Number(notice.compensation_earnings || 0));
     const workerRows = wageRowsByWorker.get(workerId) || new Map<string, { completedItems: number; earnings: number }>();
     const existing = workerRows.get(workDate) || { completedItems: 0, earnings: 0 };
+    // Count cancelled items in the in-range item count too, matching the app.
+    existing.completedItems += 1;
     existing.earnings += earnings;
     workerRows.set(workDate, existing);
     wageRowsByWorker.set(workerId, workerRows);
