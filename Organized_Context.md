@@ -619,3 +619,16 @@ showed cancelled orders (with timestamp) and web did not.
   (`.bar-fill.is-zero`, 3px). Verified numbers via live DB: worker #12 = 310 (events) + 44 + 60 + 60
   (recomputed cancellations) = 474 in range.
 
+### 16.5 Follow-ups (commit `efd2118`)
+- **In-range item count now includes cancelled items** (detail page "Completed In Range" + Wages-tab
+  table), matching the app's period count (`completedItems.length + cancellation notices`). Both the
+  detail route and `getDashboardPayloadFromDb` now `+= 1` to `completedItems` for cancellations.
+- **Chart fill + labels fixed properly:** restructured each bar as `bar-wrapper` → `bar-track` (flex:1
+  growth area, holds the bar-fill) + a sibling **22px `bar-label` row BELOW** (was `position:absolute;
+  bottom:4px`, which overlapped the bars). `bar-chart-bars` is a full-width flex row (`flex:1 1 0` items),
+  grid-lines/y-axis padding aligned to the 22px label row. Expands to the right edge, no scroll, labels
+  thinned to ~12.
+- **No app/APK rebuild needed for any of §16.4–16.5:** the mobile app was already Monday-week, already
+  counts cancellations in its period count, and already recomputes cancellation pay from current rates.
+  Every inconsistency was web catching up to the app. App left untouched.
+
