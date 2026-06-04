@@ -600,3 +600,22 @@ showed cancelled orders (with timestamp) and web did not.
   + `dailySeries` → `earningsInRange` in the Wages table all include cancellation pay. Both web views now
   agree with the app. (Live: 3 notices, all worker #12, within window.) `tsc` + `next build` pass.
 
+### 16.4 Follow-ups (commit `ddaab6f`) — recompute, Mon–Sun week, chart
+- **Stale cancellation pay (44 vs 45):** web used the **stored** `compensation_earnings` on the notice,
+  which lags a rate change until the next rebuild (showed ₹45 after `cutting__KURTAS` was set to ₹44;
+  the app recomputes live and showed ₹44). Both the detail route and `getDashboardPayloadFromDb` now
+  **recompute cancellation pay from current rates** via `getWorkerItemEarningRate(role, {productType}, ratesMap)`
+  (the dashboard fetches the cancelled items' `product_type` for this), falling back to stored only when the
+  item/type is unresolved. Web now matches the app. (The DB's stored value is left as-is; recompute-on-read
+  makes it irrelevant for display — both surfaces recompute.)
+- **"This week" = Monday→Sunday** of the current week, everywhere on web: the `week` presets in
+  `dashboard/page.tsx` (Wages tab) and `dashboard/workers/[workerId]/page.tsx`, plus the server `earningsWeek`
+  weekKeys in both the worker route and `getDashboardPayloadFromDb`. Was a rolling last-7-days window.
+  **The app was already Monday-based** (`getStartOfWeekKolkata`, `day===0?-6:1`), so no app/APK change was
+  needed — only web was the outlier. Preset labels now read "This week (Mon–Sun)".
+- **Daily Earnings chart redesign** (`globals.css` + worker page): bars `flex:1 1 0` to fill the panel width
+  (removed `min-width:max-content` + `overflow-x:auto` that caused the left-aligned scroll), gap 4px, labels
+  thinned to ~12 max (`labelStep`) so a ~36-day range doesn't overlap, zero days show a faint baseline tick
+  (`.bar-fill.is-zero`, 3px). Verified numbers via live DB: worker #12 = 310 (events) + 44 + 60 + 60
+  (recomputed cancellations) = 474 in range.
+
