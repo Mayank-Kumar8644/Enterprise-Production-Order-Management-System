@@ -553,3 +553,50 @@ Run from `web-admin/`, reuse the §14.4 Shopify bulk export already on disk:
 **Result:** 37 distinct raw types in the live grid; 0 stale lowercase canonical rate keys; every order
 type maps 1:1 to its own rate key.
 
+## 16. Session 2026-06-05 (later) — Wages perf + UX + cancelled-order pay parity
+
+### 16.1 Wages tab load was slow (fixed) — product-type registry
+`GET /api/wages` discovered categories with `select distinct product_type` over the ~247k-row
+`indubindu_order_items` table (plus a recent-1000 `raw` JSONB label scan) on **every** page open.
+The wage *math* reads the small rates table and was always fast; only this discovery scan was slow.
+- **Migration `20260605120000_product_type_registry.sql`** (applied live via `scripts/apply-sql.mjs`):
+  new tiny table `indubindu_product_type_registry` (one row per type, ~37 now), backfilled once from
+  the order_items+inventory distinct set, and **kept current by an `after insert/update of product_type`
+  trigger** on both `indubindu_order_items` and `indubindu_inventory_products` (`on conflict do nothing`).
+  A new Shopify type auto-registers on ingest → still shows as a new ₹0 section. The existing
+  `indubindu_distinct_product_types()` RPC was **repointed to read the registry**, so the API call is
+  unchanged but now O(#types) not O(#order_items).
+- **`app/api/wages/route.ts`** — removed the inventory query and the recent-1000 `raw` JSONB label scan;
+  labels are now identity (`productTypeLabel(pt)`, key == raw Shopify type). Reads only the registry RPC
+  (~37 rows) + the rates table (~37×3). Verified: registry=RPC=true-distinct=37, 0 missing.
+- A new type creates **one** registry row → shown under all 3 roles; rate rows in
+  `indubindu_wages_rates` are written per role only when the admin saves a rate. Commit `df7166c`.
+
+### 16.2 Piece-rate input UX (fixed)
+`Configure Piece Rates` field was `<input type="number">`, which caused three bugs at once:
+- **Saved 1 less than entered (50→49, 45→44):** number inputs decrement on mouse-wheel/arrow-key while
+  focused — scrolling the page over a focused field silently dropped the value.
+- **Spinner arrows** (built into `type="number"`).
+- **Stuck at 0 on backspace** (`Number('')||0` snapped to 0 with cursor behind it).
+Fix: switched to `type="text" inputMode="numeric"` (digits-only sanitize; empty shows blank with a "0"
+placeholder). No spinners, no scroll/arrow decrement, clean backspace. `dashboard/page.tsx`. Commit `106a2d7`.
+
+### 16.3 Cancelled orders now counted in worker wages everywhere (fixed)
+Cancellation compensation lives **only** in `indubindu_worker_cancellation_notices.compensation_earnings`
+— it is **never** written to the `indubindu_worker_wage_events` ledger (the rebuild only inserts events
+from `stageTimeline` entries with `completedAt`). So web (which derives everything from the ledger) omitted
+cancelled-order pay; the **mobile app reads the notices table separately** and adds it, which is why the app
+showed cancelled orders (with timestamp) and web did not.
+- **Key constraint:** do NOT add cancellations to the DB ledger — the app adds them separately on top of the
+  ledger, so ledger-side inclusion would make the app double-count. Fix is **web-only, additive**, using the
+  stored `compensation_earnings` (kept current by `indubindu_rebuild_worker_wages` on rate save).
+- **`app/api/workers/[workerId]/route.ts`** (worker detail page) — fetches notices for the rolling window,
+  merges them into `workerEvents` with the correct `cancelled_at` timestamp + compensation, flagged
+  `cancelled:true`; folds comp into the earnings totals (NOT the completed-item count). Detail table row
+  shows an "Order cancelled" badge (`dashboard/workers/[workerId]/page.tsx`). Commit `106a2d7`.
+- **`src/lib/server/normalizedDb.ts` `getDashboardPayloadFromDb`** (the source for the main Wages-tab table) —
+  fetches notices for the rolling 2-month window and folds `compensation_earnings` into each worker's
+  per-day `wageRowsByWorker` bucket (earnings only, IST day of `cancelled_at`), so `earningsToday/Week/Month`
+  + `dailySeries` → `earningsInRange` in the Wages table all include cancellation pay. Both web views now
+  agree with the app. (Live: 3 notices, all worker #12, within window.) `tsc` + `next build` pass.
+

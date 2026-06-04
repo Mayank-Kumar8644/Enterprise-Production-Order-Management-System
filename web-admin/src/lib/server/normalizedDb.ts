@@ -2196,6 +2196,26 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     }
   }
 
+  // Cancellation compensation lives only in the notices table (never in the wage-
+  // events ledger), so it must be folded in here too — otherwise a worker's
+  // earnings on the Wages tab would omit pay for items cancelled mid-work. We use
+  // the stored compensation_earnings (kept current by the rate rebuild), matching
+  // the per-worker detail page. DB ledger stays untouched, so the app — which adds
+  // cancellations separately on top of the ledger — does not double-count.
+  let cancellationNotices: any[] = [];
+  if (wageKeys.length && supabase) {
+    try {
+      const { data } = await supabase
+        .from('indubindu_worker_cancellation_notices')
+        .select('worker_id, compensation_earnings, cancelled_at')
+        .gte('cancelled_at', wageKeys[0])
+        .limit(5000);
+      cancellationNotices = data || [];
+    } catch (err) {
+      console.warn('Failed to load cancellation notices in listDashboardMetricsFromDb:', err);
+    }
+  }
+
   // Get unique item details for these events to look up product types
   const eventItemIds = [...new Set(wageEvents.map((e: any) => String(e.item_id || '').trim()))].filter(Boolean);
   let eventItems: any[] = [];
@@ -2238,6 +2258,22 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     workerRows.set(workDate, existing);
     wageRowsByWorker.set(workerId, workerRows);
   });
+
+  // Fold cancellation compensation into the same per-worker/day buckets. Counts
+  // toward earnings only, not completedItems (a cancelled item was not completed).
+  cancellationNotices.forEach((notice: any) => {
+    const workerId = Number(notice.worker_id || 0);
+    const stamp = Date.parse(String(notice.cancelled_at || ''));
+    if (!workerId || Number.isNaN(stamp)) return;
+    const workDate = dateKey(new Date(stamp + 19800000)); // IST day, matching the ledger
+    const earnings = Math.max(0, Number(notice.compensation_earnings || 0));
+    const workerRows = wageRowsByWorker.get(workerId) || new Map<string, { completedItems: number; earnings: number }>();
+    const existing = workerRows.get(workDate) || { completedItems: 0, earnings: 0 };
+    existing.earnings += earnings;
+    workerRows.set(workDate, existing);
+    wageRowsByWorker.set(workerId, workerRows);
+  });
+
   const todayKey = wageKeys[wageKeys.length - 1] || dateKey(getIstNow());
   const weekKeys = new Set(wageKeys.slice(-7));
   const currentMonthPrefix = todayKey.slice(0, 7);
