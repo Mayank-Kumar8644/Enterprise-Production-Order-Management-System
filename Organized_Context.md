@@ -632,3 +632,115 @@ showed cancelled orders (with timestamp) and web did not.
   counts cancellations in its period count, and already recomputes cancellation pay from current rates.
   Every inconsistency was web catching up to the app. App left untouched.
 
+## 17. Session 2026-06-05 (later) — double-count fix, bulk QC, git recovery, inventory cleanup, __misc__ re-type
+
+### 17.1 Bug — cancelled orders double-counted in web (FIXED, commit `bd96791`)
+The cancellation pay/item was being added **on top of** the worker's normal wage ledger, while the
+ledger *still contained the same item's normal event* → the cancelled item showed **twice** (one
+normal row + one "(cancelled)" row) and both its **in-range item count** and **earnings** were
+inflated. The app showed the count right but its totals are fetched from web, so the app totals were
+wrong too. **Desired behaviour:** in a worker's profile, a cancelled item shows the cancelled entry
+**only** (not the duplicated normal entry), but it is still counted **once** and its wage counted once.
+- **`app/api/workers/[workerId]/route.ts`** — before merging cancellation events, drop any normal
+  wage event whose `item.id` is in the set of cancelled item ids, then concat the cancellation events:
+  ```js
+  const cancelledItemIds = new Set(
+    cancellationNotices.map((n) => String(n.item_id || '').trim()).filter(Boolean),
+  );
+  const dedupedWorkerEvents = workerEvents.filter(
+    (ev) => !cancelledItemIds.has(String(ev.item?.id || '').trim()),
+  );
+  const allEvents = [...dedupedWorkerEvents, ...cancellationEvents].sort((a,b) => b.stamp - a.stamp);
+  ```
+- **`src/lib/server/normalizedDb.ts` `getDashboardPayloadFromDb`** — same dedup for the Wages-tab
+  aggregation, keyed on `worker_id|item_id` so a worker's normal event for a cancelled item is skipped
+  before its earnings/count are bucketed:
+  ```js
+  const cancelledWorkerItemKeys = new Set(
+    cancellationNotices.map((n) => `${Number(n.worker_id||0)}|${String(n.item_id||'').trim()}`)
+      .filter((k) => !k.startsWith('0|') && !k.endsWith('|')),
+  );
+  // inside wageEvents.forEach:
+  if (cancelledWorkerItemKeys.has(`${workerId}|${String(event.item_id||'').trim()}`)) return;
+  ```
+- **Verified live:** worker #12 went 20→19 items and ₹1085→₹985 (the ₹100 duplicate dropped). App and
+  web now agree, cancelled item counted exactly once.
+
+### 17.2 Bug — bulk Send-for-QC / Send-for-cutting in inventory check (FIXED)
+**Repro:** selecting *all* orders for bulk routing, where one item had matching inventory of the
+correct size — nothing was sent for QC. Deselecting that item and sending the rest for cutting worked,
+but then the in-stock item got "stuck": sending it for QC directly errored *"item is already in ready
+for QC"*, even though the product page everywhere else showed it still in inventory-check.
+- **Client (`app/dashboard/page.tsx` `bulkRouteManufacturingItems`):** the QC bulk path used to **throw**
+  (aborting the whole batch) when any selected row wasn't actually in stock. Changed to **skip** non-stock
+  rows (`skippedRowIds.push(row.id); return null`) and filter them out, early-return if nothing routable,
+  and per the user's request the success toast just says **"X item(s) sent for QC."** (no list of skipped
+  items). Skipped rows stay selected.
+- **Server (`src/lib/server/normalizedDb.ts`, inventory routing guard ~L3329):** moved the `routedStage`
+  computation **above** the idempotency guard and relaxed the guard so an already-`readyForQc`/routable
+  item is treated idempotently instead of erroring — `if (!isManagerOrAdmin && pendingStage !== routedStage
+  && !INVENTORY_ROUTABLE_STAGES.has(pendingStage))`. Future "send for QC" on an in-stock matching-size item
+  auto-routes instead of bouncing.
+- **Stuck order 900149440:** DB query showed it is actually at stage `confirmed` (clean, no corruption) —
+  not `readyForQc` as the error implied. The idempotent guard + bulk-skip prevent the bad state going
+  forward; the specific historical row is clean.
+
+### 17.3 Git force-push recovery (RESOLVED — no corruption)
+On 2026-06-04 AndyGravity (Antigravity) was asked to push the app and **force-pushed** `origin/main`
+to a stale **app-only** commit `47ada15` (June 3, "perf: cache-first worker navigation", touched **zero**
+web-admin files). All the §16 + §17 web work lived only on local `main` (prior sessions deliberately
+didn't push, since push→Vercel deploy). Resolution: confirmed **no DB corruption** (147,452 orders /
+248,993 items, 0 integrity-invariant violations — a git push can't touch Supabase), user confirmed local
+`main` is canonical, preserved `47ada15` as remote branch **`backup/app-cache-first-47ada15`**, then
+`git push --force-with-lease origin main` → `origin/main` = `bd96791`. Documented in memory
+`indubindu-git-forcepush-2026-06-05`.
+
+### 17.4 Inventory — Shopify-sourced rows removed (DONE)
+Rule confirmed with user: **the inventory list must contain only rows derived from order items** — any
+order item whose SKU has no matching inventory row creates an inventory entry. **Nothing** should come
+from Shopify's own inventory, and nothing duplicated.
+- Deleted the 6 `source='shopify'` rows from `indubindu_inventory_variants` (backed up first to
+  `web-admin/scripts/data/inventory_shopify_backup_2026-06-05.json`). 0 duplicates remained after.
+- **Read guard** in `getReadyInventoryFromDb` (`normalizedDb.ts` ~L2002): skips any variant whose
+  `source` normalizes to `shopify` when building the product/size map, so even if a Shopify row reappears
+  it won't surface in the inventory UI.
+- Confirmed `syncNormalizedState` (L960) only ever upserts `inventory_products`, **never**
+  `inventory_variants` — so order-driven variant creation is the only writer.
+
+### 17.5 Kurta-set orders waged as Miscellaneous — root cause + full re-type (DONE)
+**Symptom:** kurta-set orders (e.g. 900149445, 900149446, 900149468) waged at `cutting____misc__` = ₹20.
+**Root cause:** at ingestion the Shopify `productType` was not captured (deploy-timing — see §17.6), so
+`product_type` fell to `__misc__`; Shopify *does* return `"KURTASET"` for these. Wage rates are keyed on
+the **raw** Shopify type verbatim (§15), so `__misc__` got the misc rate.
+- **Fix chosen by user: Full `__misc__` re-type.** Ran a fresh Shopify Admin **bulk export** of all
+  orders' line items (`scripts/shopify-bulk-lineitems.mjs`, includes `product { productType }`) →
+  379,903 rows + 73,439 product/variant rows, written to `scripts/data/shopify_order_lineitems.jsonl`.
+- Ran `scripts/set-raw-product-type.mjs` (re-keys every order_item's `product_type` from the JSONL,
+  matching by embedded line-item id with order|title fallback). **Dry run: 248,996/248,996 matched,
+  0 unmatched, 76 rows to change.** Applied with `--apply` (snapshot → `rawtype_backup_2026-06-05T*.json`,
+  then batched updates; the DB wage trigger rebuilt each touched item's wages automatically).
+- **Transitions:** `__misc__→KURTASET` 51, `__misc__→KURTAS` 12, `null→KURTASET` 4, `__misc__→KURTAPANTS` 3,
+  `__misc__→DRESSES` 3, `__misc__→CO-ORD` 2, `__misc__→JACKETS` 1.
+- **Verified:** 900149445/446/468 now `KURTASET`. The `__misc__` rows that remain are **legitimately
+  type-less in Shopify** (fabric, lining, "Test", "Fabric And Dupatta…") — correct per the rule that
+  `__misc__` is only for items Shopify gives no type.
+
+### 17.6 Webhook / future orders — FIXED (Edge Function redeployed)
+The web **sync code** reads `lineItem.productType` (pushed in `bd96791`), but the webhook feeds that sync
+from the **Edge Function `shopify-preview`**, and the **deployed** Edge Function was **stale**: a live call
+for order 900149445 returned `productType = undefined`, even though the repo source already requested
+`product { productType }` and Shopify returns `"KURTASET"`. The Edge Function deploys to Supabase via
+`supabase functions deploy` — **separately from Vercel/git** — so the git push had not updated it. This was
+the root cause of new orders ingesting as `__misc__`.
+- **Resolution (chosen Option A):** redeployed the function — `npx supabase functions deploy shopify-preview
+  --project-ref pxhotzevcvzqeapyxwig` (run from `app/`; CLI v2.84.4 via npx, project already linked, existing
+  access token still valid, no Docker needed). Deploy succeeded.
+- **Verified the DEPLOYED function** now returns the field: a live call for order 900149445 returned
+  `productType = "KURTASET"` for its line items (was `undefined` pre-deploy). So **future orders auto-ingest
+  with correct product types**, and the dashboard "Sync from Shopify" (same Edge Function) is fixed too.
+- Shopify token confirmed healthy this session (auto-refresh via Edge Function `?forceRefreshToken=1`;
+  `shop{name}` → "InduBindu", api_version 2026-01).
+- **CLI note:** the function source lives in `app/supabase/functions/shopify-preview/index.ts`; the linked
+  project ref is `pxhotzevcvzqeapyxwig`. To redeploy in future: `cd app && npx supabase functions deploy
+  shopify-preview`.
+

@@ -1999,8 +1999,12 @@ export async function getReadyInventoryFromDb(includeOrderDerived = false) {
     })
     : [];
 
+  // Inventory ignores Shopify's own stock entirely — ready-stock comes only from
+  // order-derived SKUs + manual manager entries. Any legacy source='shopify' row is
+  // skipped here so it can never contribute a (duplicate) quantity to the list.
   const variantsByProductSize = new Map<string, any>();
   (variants || []).forEach((variant: any) => {
+    if (normalizeText(variant.source) === 'shopify') return;
     variantsByProductSize.set(`${normalizeText(variant.product_id)}::${normalizeSize(variant.size)}`, variant);
   });
 
