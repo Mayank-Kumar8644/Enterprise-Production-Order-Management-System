@@ -14,6 +14,8 @@ type StageTimelineEntry = {
   completedAt?: string;
   workerId?: number;
   workerName?: string;
+  qcApproved?: boolean;
+  qcRejectionReason?: string;
 };
 
 type ItemRow = {
@@ -40,6 +42,7 @@ type ItemRow = {
   stageTimeline?: StageTimelineEntry[];
   createdAt?: string;
   productImage?: string;
+  qcDecision?: { approved: boolean; rejectionReason?: string; inspectedAt?: string };
 };
 
 type OrderPayload = {
@@ -217,17 +220,21 @@ export default function GenericItemDetailsPage() {
         return { ...entry, stage };
       });
 
-    // Deduplicate by stage name, keeping the latest timestamp
+    // Deduplicate by stage name, keeping the latest timestamp — EXCEPT inQualityCheck, where each
+    // pass is kept so its Accepted/Rejected outcome shows (a reworked item is QC'd more than once).
     const bestByStage = new Map<string, any>();
     normalized.forEach((entry) => {
-      const existing = bestByStage.get(entry.stage);
+      const key = entry.stage === 'inQualityCheck'
+        ? `inQualityCheck|${entry.completedAt || entry.startedAt || ''}`
+        : entry.stage;
+      const existing = bestByStage.get(key);
       if (!existing) {
-        bestByStage.set(entry.stage, entry);
+        bestByStage.set(key, entry);
       } else {
         const stamp = Date.parse(entry.completedAt || entry.startedAt || '') || 0;
         const existStamp = Date.parse(existing.completedAt || existing.startedAt || '') || 0;
         if (stamp > existStamp) {
-          bestByStage.set(entry.stage, entry);
+          bestByStage.set(key, entry);
         }
       }
     });
@@ -236,19 +243,31 @@ export default function GenericItemDetailsPage() {
       { label: 'Created At', at: item.createdAt },
     ];
 
-    Array.from(bestByStage.values())
+    const sorted = Array.from(bestByStage.values())
       .sort((a, b) => {
         const aTime = Date.parse(a.completedAt || a.startedAt || '');
         const bTime = Date.parse(b.completedAt || b.startedAt || '');
         return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
-      })
-      .forEach((entry) => {
-        rows.push({
-          label: String(entry.stage || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (ch) => ch.toUpperCase()),
-          at: String(entry.completedAt || entry.startedAt || ''),
-          worker: formatTimelineActorLabel(entry),
-        });
       });
+    // Only the last QC pass may fall back to the item-level qcDecision when the entry itself lacks a
+    // stamped outcome (older rows); earlier unstamped QC entries stay neutral.
+    let lastQcIdx = -1;
+    sorted.forEach((entry, idx) => { if (entry.stage === 'inQualityCheck') lastQcIdx = idx; });
+
+    sorted.forEach((entry, idx) => {
+      let label = String(entry.stage || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (ch) => ch.toUpperCase());
+      if (entry.stage === 'inQualityCheck') {
+        let approved: boolean | undefined = typeof entry.qcApproved === 'boolean' ? entry.qcApproved : undefined;
+        if (approved === undefined && idx === lastQcIdx && item.qcDecision) approved = item.qcDecision.approved;
+        if (approved === true) label += ' (Accepted)';
+        else if (approved === false) label += ' (Rejected)';
+      }
+      rows.push({
+        label,
+        at: String(entry.completedAt || entry.startedAt || ''),
+        worker: formatTimelineActorLabel(entry),
+      });
+    });
 
     return rows;
   }, [item]);

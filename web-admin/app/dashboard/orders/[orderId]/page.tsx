@@ -14,6 +14,8 @@ type StageTimelineEntry = {
   completedAt?: string;
   workerId?: number;
   workerName?: string;
+  qcApproved?: boolean;
+  qcRejectionReason?: string;
 };
 
 type ItemRow = {
@@ -207,37 +209,55 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
       return { ...entry, stage };
     });
 
-  // Deduplicate by stage name, keeping the latest timestamp
+  // Deduplicate by stage name, keeping the latest timestamp — EXCEPT inQualityCheck, where each pass
+  // is kept (a reworked item is QC'd more than once and each outcome must show in the history).
   const bestByStage = new Map<string, any>();
   normalized.forEach((entry) => {
-    const existing = bestByStage.get(entry.stage);
+    const key = entry.stage === 'inQualityCheck'
+      ? `inQualityCheck|${timelineStamp(entry)}`
+      : entry.stage;
+    const existing = bestByStage.get(key);
     if (!existing) {
-      bestByStage.set(entry.stage, entry);
+      bestByStage.set(key, entry);
     } else {
       const stamp = Date.parse(timelineStamp(entry)) || 0;
       const existStamp = Date.parse(timelineStamp(existing)) || 0;
       if (stamp > existStamp) {
-        bestByStage.set(entry.stage, entry);
+        bestByStage.set(key, entry);
       }
     }
   });
 
-  return Array.from(bestByStage.values())
-    .sort((a, b) => {
-      const aTime = Date.parse(timelineStamp(a));
-      const bTime = Date.parse(timelineStamp(b));
-      return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
-    })
-    .map((entry) => ({
+  // Index of the last inQualityCheck entry — only it may fall back to the item-level qcDecision when
+  // the entry itself wasn't stamped with an outcome (older rows). Earlier unstamped QC entries stay
+  // neutral rather than borrow the latest decision.
+  const sorted = Array.from(bestByStage.values()).sort((a, b) => {
+    const aTime = Date.parse(timelineStamp(a));
+    const bTime = Date.parse(timelineStamp(b));
+    return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
+  });
+  let lastQcIdx = -1;
+  sorted.forEach((entry, idx) => { if (entry.stage === 'inQualityCheck') lastQcIdx = idx; });
+
+  return sorted.map((entry, idx) => {
+    let stageLabel = formatStageLabel(entry.stage);
+    if (entry.stage === 'inQualityCheck') {
+      let approved: boolean | undefined = typeof entry.qcApproved === 'boolean' ? entry.qcApproved : undefined;
+      if (approved === undefined && idx === lastQcIdx && item.qcDecision) approved = item.qcDecision.approved;
+      if (approved === true) stageLabel += ' (Accepted)';
+      else if (approved === false) stageLabel += ' (Rejected)';
+    }
+    return {
       ...entry,
-      stageLabel: formatStageLabel(entry.stage),
+      stageLabel,
       timeLabel: formatTimelineStamp(entry),
       actorLabel: formatTimelineActorLabel(entry, {
         workerNames,
         assignedWorkerId: item.assignedWorkerId,
         assignedWorkerName: item.assignedWorkerName,
       }),
-    }));
+    };
+  });
 };
 
 const ORDER_STAGE_PRIORITY = [

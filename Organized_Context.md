@@ -798,3 +798,28 @@ item survived** (the first-QC pay). The order's other item (KS76B2942D, a real k
 
 > Deployed this session: pushed to `main` (Vercel) at the user's request.
 
+### 18.5 Follow-ups — bounced item visibility + QC outcome in history (commit after §18.4)
+Two issues surfaced after §18.4 went live, both fixed:
+- **Bounced item didn't appear in the Inventory Check tab.** The `qr`-tab filter
+  (`app/dashboard/page.tsx` `manufacturingRows`) required `orderStatus === 'confirmed'`, but order
+  900149434 is `inManufacturing` (its sibling kurta-set is being stitched). An item at item-stage
+  `confirmed` with pending inventory needs the inventory decision regardless of whether a sibling
+  advanced the ORDER — so the filter now accepts `orderStatus` of **`confirmed` OR `inManufacturing`**
+  (pending/cancelled/shipped/delivered still excluded). The item is already in `payload.allOrders`
+  (the order is active), so relaxing the filter surfaces it.
+- **Product Status History didn't show the QC outcome.** It showed `In Quality Check → Confirmed` with
+  no Accepted/Rejected. Now:
+  - QC writes stamp the outcome onto the closed `inQualityCheck` timeline entry
+    (`StageTimelineEntry.qcApproved` + `qcRejectionReason`, set in `normalizedDb.ts` right after the
+    QC `advanceStage(next)`), so each QC **pass** keeps its own outcome (a reworked item is QC'd twice).
+  - Both history renderers — order detail (`dashboard/orders/[orderId]/page.tsx` `mapTimelineRows`) and
+    item detail (`dashboard/items/[itemId]/page.tsx` `timelineRows`) — now (a) no longer dedupe
+    `inQualityCheck` entries (keyed by stage+timestamp, so each pass shows) and (b) append
+    **" (Accepted)"/" (Rejected)"** to the QC row. Outcome comes from the entry's `qcApproved`; older
+    rows without the stamp fall back to the item-level `qcDecision` **only for the last QC pass**.
+  - `StageTimelineEntry` gained `qcApproved?`/`qcRejectionReason?` in `domain.ts` + both page-local copies;
+    `mapDbItem` already passes timeline entries through verbatim, so the fields flow to the client.
+  - **Backfilled order 900149434**'s `inQualityCheck` entry with `qcApproved=false` so it reads "Rejected"
+    from the entry itself (not just the fallback).
+- `tsc --noEmit` + `next build` pass. Deployed to `main` (Vercel) this session.
+

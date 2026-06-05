@@ -47,6 +47,11 @@ export type StageTimelineEntry = {
   completedAt?: string;
   workerId?: number;
   workerName?: string;
+  // On inQualityCheck entries: the QC outcome of THAT pass, so Product Status History can show
+  // "(Accepted)"/"(Rejected)" per pass (a reworked item is QC'd more than once). Older entries may
+  // lack this — the UI falls back to the item's qcDecision for the latest QC pass.
+  qcApproved?: boolean;
+  qcRejectionReason?: string;
 };
 
 export type OrderTimelineComment = {

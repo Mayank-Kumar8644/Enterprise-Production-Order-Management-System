@@ -3940,8 +3940,12 @@ function DashboardPageContent() {
       const stage = String(entry.currentStage || entry.workflowStatus || '');
       const inventoryStatus = String(entry.inventoryStatus || '').toLowerCase();
       const orderStatus = String(entry.order?.status || '').trim();
+      // An item at stage 'confirmed' with pending inventory is awaiting an inventory-check decision.
+      // The order itself may already be 'inManufacturing' (a sibling item advanced, OR this item was
+      // QC-rejected with no tailor and bounced back here) — those still need the decision, so accept
+      // both order statuses. Pending/cancelled/shipped/delivered orders are correctly excluded.
       const needsInventoryCheck = stage === 'confirmed'
-        && orderStatus === 'confirmed'
+        && (orderStatus === 'confirmed' || orderStatus === 'inManufacturing')
         && (inventoryStatus === 'pending' || inventoryStatus === '');
       if (manufacturingTab === 'all') {
         if (stage === 'confirmed') return false;

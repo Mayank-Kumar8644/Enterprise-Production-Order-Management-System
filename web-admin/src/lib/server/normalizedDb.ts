@@ -3529,6 +3529,16 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     // the workflow — gated to the no-tailor reject case; 'confirmed' is not an in* stage so no worker
     // is stamped on the new entry, satisfying the assignment-integrity trigger.)
     advanceStage(next, { workerId: inspectorId, workerName: inspectorName, force: true });
+    // Stamp the QC outcome onto the inQualityCheck entry that advanceStage just closed, so the
+    // Product Status History can show "(Accepted)"/"(Rejected)" for THIS pass (a reworked item is
+    // QC'd more than once — each pass keeps its own outcome).
+    const closedQcEntry = [...pendingTimeline].reverse().find(
+      (entry: any) => normalizeText(entry?.stage) === 'inQualityCheck',
+    );
+    if (closedQcEntry) {
+      closedQcEntry.qcApproved = approved;
+      closedQcEntry.qcRejectionReason = approved ? undefined : rejectionReason;
+    }
   }
 
   // Single-pass commit of the final computed state. workflow_status (the tag), raw.currentStage,
