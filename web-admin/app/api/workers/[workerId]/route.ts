@@ -246,7 +246,21 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       };
     });
 
-    const allEvents = [...workerEvents, ...cancellationEvents].sort((a: any, b: any) => b.stamp - a.stamp);
+    // De-duplicate cancelled items. A cancelled-mid-work item closes its active
+    // stage entry with a `completedAt`, so the wage-rebuild trigger ALSO emits a
+    // normal wage-ledger event for it (same worker, same stage, same amount) on
+    // top of its cancellation notice. Merging both double-counted the item and its
+    // pay. Keep ONLY the cancellation entry (labelled "Order cancelled") and drop
+    // the duplicate normal wage event for the same item, so it is counted exactly
+    // once with its compensation. (This route is scoped to one worker, so matching
+    // on item_id is sufficient.)
+    const cancelledItemIds = new Set(
+      cancellationNotices.map((n: any) => String(n.item_id || '').trim()).filter(Boolean),
+    );
+    const dedupedWorkerEvents = workerEvents.filter(
+      (ev: any) => !cancelledItemIds.has(String(ev.item?.id || '').trim()),
+    );
+    const allEvents = [...dedupedWorkerEvents, ...cancellationEvents].sort((a: any, b: any) => b.stamp - a.stamp);
 
     // Aggregation of events by work_date
     const wageRowsByDate = new Map<string, { completedItems: number; earnings: number }>();

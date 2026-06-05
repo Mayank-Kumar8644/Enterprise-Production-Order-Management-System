@@ -4172,8 +4172,14 @@ function DashboardPageContent() {
     setError(null);
     try {
       const selectedRows = visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]);
+      const isQc = nextStage === 'readyForQc';
+      // QC routing requires matching ready stock. Previously a single selected row
+      // without exact-size inventory THREW here, aborting the WHOLE batch — so
+      // "Send Selected to QC" over a mixed selection sent nothing. Now we simply
+      // skip the rows that can't go to QC (they keep their selection so the user
+      // can send them for cutting next) and route only the in-stock ones.
+      const skippedRowIds: string[] = [];
       const routeRequests = selectedRows.map((row) => {
-        const isQc = nextStage === 'readyForQc';
         const candidates = isQc
           ? (payload?.readyInventory || [])
               .filter((inv) => String(inv.sku || '').trim() === String(row.sku || '').trim() && Number(inv.quantity || 0) > 0)
@@ -4188,7 +4194,8 @@ function DashboardPageContent() {
           ? candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(row.size))
           : undefined;
         if (isQc && !exactCandidate) {
-          throw new Error(`${row.order.orderNumber}/${row.sku}: QC routing is only available when the exact size exists in inventory.`);
+          skippedRowIds.push(row.id);
+          return null;
         }
         const inventoryQuantityUsed = exactCandidate
           ? Math.max(1, Math.min(Math.floor(Number(row.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
@@ -4206,14 +4213,21 @@ function DashboardPageContent() {
             workerId: currentUser?.id,
           },
         };
-      });
+      }).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+      if (!routeRequests.length) {
+        showNotice('info', isQc
+          ? 'None of the selected items have matching ready stock, so nothing was sent for QC.'
+          : 'No items to route.');
+        return;
+      }
 
       const newStatuses: Record<string, any> = {};
-      selectedRows.forEach(r => newStatuses[r.id] = { status: 'processing' });
+      routeRequests.forEach(({ row }) => newStatuses[row.id] = { status: 'processing' });
       setBulkStatuses(prev => ({ ...prev, ...newStatuses }));
 
       const progressToastId = 'bulk-routing-status';
-      showNotice('info', `Routing ${selectedRows.length} selected item(s) in one safe batch...`, { persist: true, id: progressToastId });
+      showNotice('info', `Routing ${routeRequests.length} item(s) in one safe batch...`, { persist: true, id: progressToastId });
 
       const result = await apiPost<{ items: ItemRow[]; count: number }>('/api/items/batch', {
         action: 'bulk-route',
@@ -4234,8 +4248,19 @@ function DashboardPageContent() {
         });
       });
 
-      setSelectedManufacturingItems({});
-      showNotice('success', `Bulk routing completed (${result.count || result.items?.length || 0} updated).`, { id: progressToastId });
+      // Keep any skipped (no-stock) rows selected so the user can immediately send
+      // them for cutting; clear only the rows we actually routed.
+      setSelectedManufacturingItems((prev) => {
+        const next: Record<string, boolean> = {};
+        skippedRowIds.forEach((id) => { if (prev[id]) next[id] = true; });
+        return next;
+      });
+      const routedCount = result.count || result.items?.length || 0;
+      showNotice(
+        'success',
+        isQc ? `${routedCount} item(s) sent for QC.` : `Bulk routing completed (${routedCount} updated).`,
+        { id: progressToastId },
+      );
       void loadDashboard(stateId, false, true);
       setTimeout(() => setBulkStatuses({}), 3000);
     } catch (err) {

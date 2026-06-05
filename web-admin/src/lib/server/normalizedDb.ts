@@ -2247,11 +2247,23 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     workerRoleById.set(Number(w.id), w.role || '');
   });
 
+  // A cancelled-mid-work item closes its active stage with a `completedAt`, so the
+  // wage-rebuild trigger emits a normal wage-ledger event for it ON TOP of its
+  // cancellation notice (same worker + item + amount). To avoid double-counting the
+  // item and its pay, drop the ledger event whenever a cancellation notice exists
+  // for the same worker+item — the cancellation fold below counts it exactly once.
+  const cancelledWorkerItemKeys = new Set(
+    cancellationNotices
+      .map((n: any) => `${Number(n.worker_id || 0)}|${String(n.item_id || '').trim()}`)
+      .filter((k: string) => !k.startsWith('0|') && !k.endsWith('|')),
+  );
+
   const wageRowsByWorker = new Map<number, Map<string, { completedItems: number; earnings: number }>>();
   wageEvents.forEach((event: any) => {
     const workerId = Number(event.worker_id || 0);
     const workDate = String(event.work_date || '').slice(0, 10);
     if (!workerId || !workDate) return;
+    if (cancelledWorkerItemKeys.has(`${workerId}|${String(event.item_id || '').trim()}`)) return;
 
     const workerRole = workerRoleById.get(workerId) || '';
     const dbItem = eventItemMap.get(String(event.item_id || '').trim()) || {};
@@ -3323,10 +3335,17 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   if (action === 'inventory-decision' || (action === 'generate-qr' && payload.inventoryDecision === true)) {
     const useInventory = !!payload.useInventory;
     const requestedNextStage = normalizeText(payload.nextStage);
+    // Inventory routing: use stock → skip straight to readyForQc; otherwise make → readyForCutting.
+    const routedStage = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
+      ? requestedNextStage
+      : (useInventory ? 'readyForQc' : 'readyForCutting');
     // Guard against re-routing an item that already advanced past the cutting/QC decision point.
     // Without this, an inventory-decision firing on an item already in QC silently rewound its
     // workflow_status back to readyForCutting (the "QC went back to cutting" report).
-    if (!isManagerOrAdmin && !INVENTORY_ROUTABLE_STAGES.has(pendingStage)) {
+    // EXCEPTION: routing an item to the stage it is ALREADY at is idempotent, not a rewind — allow
+    // it so an item that already reached readyForQc isn't permanently "blocked" from the
+    // inventory-check "Send for QC" action (it simply no-ops and the UI refreshes off stale state).
+    if (!isManagerOrAdmin && pendingStage !== routedStage && !INVENTORY_ROUTABLE_STAGES.has(pendingStage)) {
       throw new Error(
         `Inventory routing is not allowed for an item already at stage '${pendingStage}'.`,
       );
@@ -3378,12 +3397,9 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       patch.inventory_status = 'out_of_stock';
       patch.inventory_quantity_used = 0;
     }
-    // Inventory routing: use stock → skip straight to readyForQc; otherwise make → readyForCutting.
-    const routedStage = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
-      ? requestedNextStage
-      : (useInventory ? 'readyForQc' : 'readyForCutting');
     // force: routing readyForCutting → readyForQc (inventory skip) is legitimate but not a plain DAG
     // step; the backward-rewind case is already blocked by the INVENTORY_ROUTABLE_STAGES gate above.
+    // (routedStage computed above, before the rewind guard.)
     advanceStage(routedStage, { force: true });
     rawPatch.assignedWorkerId = null;
     rawPatch.assignedWorkerName = null;
