@@ -93,6 +93,7 @@ type ItemRow = {
   createdAt?: string;
   updatedAt?: string;
   qcDecision?: QcDecision;
+  previouslyRejected?: boolean;
   stageTimeline?: StageTimelineEntry[];
   productionCodes?: string[];
 };
@@ -3953,7 +3954,10 @@ function DashboardPageContent() {
         return ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'].includes(stage);
       }
       if (manufacturingTab === 'handwork') return ['readyForHandwork', 'inHandwork'].includes(stage);
-      if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && (stage === 'readyForQc' || stage === 'inQualityCheck' || !!entry.qcDecision);
+      // A no-tailor QC-reject sends the item back to inventory check ('confirmed') while keeping its
+      // qcDecision for history — exclude that stage here so it shows ONLY in the Inventory Check tab,
+      // not lingering in the QC queue (rework/decided items at later stages still show via qcDecision).
+      if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && stage !== 'confirmed' && (stage === 'readyForQc' || stage === 'inQualityCheck' || !!entry.qcDecision);
       return ['readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
 
@@ -4923,6 +4927,15 @@ function DashboardPageContent() {
                               {entry.productName}
                               {manufacturingTab === 'pending' && entry.qrDownloadedAt ? (
                                 <span className="status-pill status-confirmed" style={{ marginLeft: 8 }}>Downloaded</span>
+                              ) : null}
+                              {manufacturingTab === 'qr' && entry.previouslyRejected ? (
+                                <span
+                                  className="status-pill status-cancelled"
+                                  style={{ marginLeft: 8 }}
+                                  title="This item was rejected by Quality Check earlier. See its status history."
+                                >
+                                  Rejected earlier
+                                </span>
                               ) : null}
                             </td>
                             <td>{entry.displaySku || entry.sku} • {entry.size}</td>

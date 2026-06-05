@@ -744,3 +744,57 @@ the root cause of new orders ingesting as `__misc__`.
   project ref is `pxhotzevcvzqeapyxwig`. To redeploy in future: `cd app && npx supabase functions deploy
   shopify-preview`.
 
+## 18. Session 2026-06-05 (later) — QC reject of a no-tailor item → back to Inventory Check
+
+**Client report:** an item that goes inventory-check → QC **directly** (use-stock path, no tailor) and is
+then QC-**rejected** was being assigned for "rework" to the **QC worker who rejected it**. New rule from the
+client: such a no-tailor reject must go **back to Inventory Check as a normal order** (so he can re-decide:
+cut a new one, or send to QC again), with the rejection visible only in the logs + a tag.
+
+### 18.1 The bug (confirmed in code)
+`web-admin/src/lib/server/normalizedDb.ts`, `qc` action reject branch. It reverse-scanned the timeline for a
+stitching worker; when none existed it fell back to `currentRaw.assignedWorkerId` — which at reject time is
+the **QC inspector** (stamped when the item entered `inQualityCheck`). So no-tailor rejects landed at
+`readyForRework` owned by the inspector, then could advance to `inRework` stuck on that QC worker.
+
+### 18.2 Fix (web-admin only — NO migration, NO APK; the app reads this via the API)
+In the `qc` reject branch, after the existing tailor scan:
+- **Tailor found** → unchanged: `readyForRework`, assigned back to that original tailor (the gated loop-back).
+- **No tailor** → new branch: `next = 'confirmed'` (back to Inventory Check) instead of `readyForRework`;
+  worker nulled; inventory-decision state reset (`inventory_used=false`, `inventory_status='pending'`,
+  `inventory_quantity_used=0`, `raw.inventorySource` cleared) so it reappears in the Inventory Check tab and
+  can be re-routed to Cutting **or** QC; the consumed ready-stock unit is **returned to its variant (+qty)**
+  (matched by `product_code`+`size`, the same key the use-stock path used; best-effort, never blocks the
+  reject); `raw.previouslyRejected = true`; **`qcDecision` (rejection reason) + the closed `inQualityCheck`
+  timeline entry are kept** → Product Status History shows the QC rejection. `inQualityCheck → confirmed` is
+  the **first backward step** in the workflow — tightly scoped to this case, uses the existing QC/manager
+  `force` path, and `confirmed` is not in the integrity-trigger forbidden list (worker is nulled anyway).
+- **`mapDbItem`** now exposes `previouslyRejected`; `domain.ts` `OrderItem` + the dashboard `ItemRow` type get
+  the field.
+- **`app/dashboard/page.tsx`:** a **"Rejected earlier"** pill (`status-cancelled` style) renders next to the
+  product name **only in the Inventory Check (`qr`) tab** when `previouslyRejected` is set (looks normal
+  everywhere else — the permanent record is the status history). Also **excluded `confirmed`-stage items from
+  the QC tab** (the `!!qcDecision` clause used to keep them there) so a bounced item shows only in Inventory
+  Check, not lingering in the QC queue.
+
+### 18.3 Wages — unchanged, all constraints preserved
+- **Tailor always paid:** the bounce creates no cutting/stitching events, so a later cut→stitch→QC produces
+  the *first* events per role → cutter and tailor (even a different one) get paid normally; nothing suppressed.
+- **QC pay-once, per the client:** the first QC (this rejection) is the paid one; a second QC pass is never
+  paid regardless of who does it. This is exactly the existing wage trigger (pay each role once per item) —
+  left untouched.
+- `tsc --noEmit` + `next build` pass.
+
+### 18.4 Data repair — stranded order 900149434 (CS50S2697, item `MI-SH-7195966210239-16172565659839-1`)
+This CO-ORD item (Sukoon Fagun Co-Ord Set, size 3XL) was the live victim of the bug: stuck at `inRework`
+assigned to **Harish (QC, id 24)**, who had been logged out. Repaired to the state the fixed code would have
+produced via `web-admin/scripts/fix_900149434.mjs --apply` (snapshot →
+`scripts/data/fix_900149434_backup_*.json`): `workflow_status='confirmed'`, worker nulled, inventory reset,
+**stock restored CS50S2697-3XL 9→10**, `previouslyRejected=true`, `qcDecision` (reason "Defect") kept; the
+bug-artifact `readyForRework`/`inRework` timeline entries (no real work) trimmed, leaving
+`confirmed → readyForQc → inQualityCheck (Harish, rejected) → confirmed`. **Harish's QC wage event for the
+item survived** (the first-QC pay). The order's other item (KS76B2942D, a real kurta-set) was untouched
+(legitimately at `readyForStitching` after cutting by Soham).
+
+> Deployed this session: pushed to `main` (Vercel) at the user's request.
+

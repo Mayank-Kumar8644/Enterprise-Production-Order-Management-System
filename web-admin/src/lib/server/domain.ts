@@ -172,6 +172,10 @@ export type OrderItem = {
   priority?: Priority;
   stageTimeline: StageTimelineEntry[];
   qcDecision?: QcDecision;
+  // Set when a no-tailor item was QC-rejected and bounced back to inventory check. Drives a
+  // "Rejected" tag in the inventory-check section only; the permanent record is in qcDecision +
+  // stageTimeline. Stays set so the tag survives until the item is processed forward again.
+  previouslyRejected?: boolean;
 };
 
 export type Order = {

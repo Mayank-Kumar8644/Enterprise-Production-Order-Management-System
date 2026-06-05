@@ -2861,6 +2861,7 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     qrQueueRemovedAt: normalizeText(raw.qrQueueRemovedAt) || undefined,
     qcQueueRemovedAt: normalizeText(raw.qcQueueRemovedAt) || undefined,
     qcDecision: raw.qcDecision || undefined,
+    previouslyRejected: raw.previouslyRejected === true || undefined,
     stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
     productType: normalizeText(item.product_type) || normalizeText(raw.productType) || undefined,
   };
@@ -3214,6 +3215,11 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   const rawPatch: Record<string, any> = {};
   const currentRaw = existing.raw && typeof existing.raw === 'object' ? existing.raw as Record<string, any> : {};
   let inventoryDeduction: { id: string; quantity: number } | null = null;
+  // Set only by the QC-reject "no tailor → back to inventory check" branch: the ready-stock unit
+  // that was pulled when the item was sent straight to QC is returned to the shelf (the rejected
+  // piece bounces back to inventory check as a fresh order). Matched by product_code + size, the
+  // same way the use-stock path originally found the variant.
+  let inventoryRestore: { productCode: string; size: string; quantity: number } | null = null;
 
   // ---- Single-pass stage + timeline accumulator ----------------------------------------------
   // Every stage-changing block (workflow move, inventory routing, QC) advances state through the
@@ -3436,7 +3442,6 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
         `QC can only be performed from the ready-for-QC or in-Quality-Check stage (item is at '${pendingStage}').`,
       );
     }
-    const next = approved ? 'readyForShipping' : 'readyForRework';
     const inspectorId = payload.inspectorId ? Number(payload.inspectorId) : undefined;
     let inspectorName = normalizeText(payload.inspectorName) || normalizeText(currentRaw.assignedWorkerName) || undefined;
     // The QC stage entry must always carry the inspector's NAME (not just an id). If the client
@@ -3452,11 +3457,19 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       inspectorName = normalizeText(inspector?.name) || undefined;
     }
 
+    // Reject routing depends on whether any tailor ever worked on the item:
+    //   • A tailor stitched it  → readyForRework, assigned back to that original tailor (the loop-
+    //     back the scanner gates on). Unchanged.
+    //   • NO tailor (item went inventory-check → QC directly, use-stock path) → it goes BACK to
+    //     inventory check ('confirmed') as a fresh order, NOT to rework. There is no tailor to send
+    //     rework to, and the client wants to re-decide (cut a new one, or send to QC again). The
+    //     rejection is still recorded in qcDecision + the inQualityCheck timeline entry (history),
+    //     and a `previouslyRejected` flag drives a "Rejected" tag in the inventory-check section.
+    let next = approved ? 'readyForShipping' : 'readyForRework';
     if (approved) {
       rawPatch.assignedWorkerId = null;
       rawPatch.assignedWorkerName = null;
     } else {
-      // Auto-assign rejected item back to its original tailor.
       const timeline = [...pendingTimeline].reverse();
       let originalTailor: { id: number; name: string } | null = null;
       for (const event of timeline) {
@@ -3466,11 +3479,32 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
         }
       }
       if (originalTailor) {
+        // A tailor worked on it — keep the existing rework loop-back to that tailor.
         rawPatch.assignedWorkerId = originalTailor.id;
         rawPatch.assignedWorkerName = originalTailor.name;
       } else {
-        rawPatch.assignedWorkerId = currentRaw.assignedWorkerId || null;
-        rawPatch.assignedWorkerName = currentRaw.assignedWorkerName || null;
+        // No tailor ever touched it — send it back to the inventory-check section as a normal order.
+        // Clear the worker (so it is NOT stranded on the rejecting QC inspector — the original bug),
+        // reset the inventory-decision state so it reappears in the inventory-check tab, and return
+        // the consumed ready-stock unit to the shelf.
+        next = 'confirmed';
+        rawPatch.assignedWorkerId = null;
+        rawPatch.assignedWorkerName = null;
+        rawPatch.previouslyRejected = true;
+        if (existing.inventory_used === true) {
+          const restoreQty = Math.max(0, Math.floor(Number(existing.inventory_quantity_used || 0)));
+          if (restoreQty > 0) {
+            const restoreCode = normalizeText(existing.product_code)
+              || extractCatalogCode(existing.product_name)
+              || normalizeText(existing.sku);
+            const restoreSize = normalizeSize(existing.size);
+            if (restoreCode) inventoryRestore = { productCode: restoreCode, size: restoreSize, quantity: restoreQty };
+          }
+        }
+        patch.inventory_used = false;
+        patch.inventory_status = 'pending';
+        patch.inventory_quantity_used = 0;
+        rawPatch.inventorySource = undefined;
       }
     }
 
@@ -3489,9 +3523,11 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     if (pendingStage === 'readyForQc') {
       advanceStage('inQualityCheck', { workerId: inspectorId, workerName: inspectorName, force: true });
     }
-    // force: readyForQc/inQualityCheck → readyForShipping/readyForRework is a legitimate QC outcome,
-    // gated above. Passing the inspector backfills the closing inQualityCheck entry so QC wages and
-    // the actor label stay correct.
+    // force: readyForQc/inQualityCheck → readyForShipping/readyForRework/confirmed is a legitimate QC
+    // outcome, gated above. Passing the inspector backfills the closing inQualityCheck entry so QC
+    // wages and the actor label stay correct. (The 'confirmed' target is the only backward step in
+    // the workflow — gated to the no-tailor reject case; 'confirmed' is not an in* stage so no worker
+    // is stamped on the new entry, satisfying the assignment-integrity trigger.)
     advanceStage(next, { workerId: inspectorId, workerName: inspectorName, force: true });
   }
 
@@ -3539,6 +3575,32 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
         })
         .eq('id', inventoryDeduction.id);
       if (updateInventoryError) throw new Error(updateInventoryError.message);
+    }
+  }
+
+  if (inventoryRestore) {
+    // Return the rejected ready-stock unit to its variant (product_code + size — the same key the
+    // use-stock path matched on). Best-effort: if the variant can't be found we skip silently rather
+    // than block the QC reject — the item still correctly bounces back to inventory check.
+    const { data: restoreRows, error: restoreLookupError } = await supabase
+      .from('indubindu_inventory_variants')
+      .select('id, quantity')
+      .eq('product_code', inventoryRestore.productCode)
+      .eq('size', inventoryRestore.size)
+      .limit(1);
+    if (restoreLookupError && !okTableMissing(restoreLookupError)) throw new Error(restoreLookupError.message);
+    const restoreVariant = restoreRows?.[0] || null;
+    if (restoreVariant) {
+      const currentQuantity = Math.max(0, Math.floor(Number(restoreVariant.quantity || 0)));
+      const { error: restoreUpdateError } = await supabase
+        .from('indubindu_inventory_variants')
+        .update({
+          quantity: currentQuantity + inventoryRestore.quantity,
+          is_manual_quantity: true,
+          updated_at: now,
+        })
+        .eq('id', restoreVariant.id);
+      if (restoreUpdateError && !okTableMissing(restoreUpdateError)) throw new Error(restoreUpdateError.message);
     }
   }
 
