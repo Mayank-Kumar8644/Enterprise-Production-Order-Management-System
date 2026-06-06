@@ -589,7 +589,8 @@ export default function OrderDetailsPage() {
     }>();
 
     source.forEach((item) => {
-      const key = [item.productName, item.parentSku || item.sku, item.size].join('::');
+      const stage = item.currentStage || item.workflowStatus || 'unknown';
+      const key = [item.productName, item.parentSku || item.sku, item.size, stage].join('::');
       const entry = groups.get(key) || {
         key,
         title: item.productName,
