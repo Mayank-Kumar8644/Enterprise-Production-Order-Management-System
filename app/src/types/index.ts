@@ -82,6 +82,7 @@ export interface ManufacturingItem {
   orderNumber: string;
   customerNote?: string;
   adminNote?: string;
+  orderNotes?: string;
   sharedInstructions?: string;
   orderStatus?: OrderStatus;
   orderPaymentType?: 'cod' | 'prepaid';

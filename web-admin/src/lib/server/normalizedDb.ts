@@ -2893,7 +2893,7 @@ export async function getItemFromDb(itemId: string) {
   const [mapped, orderResult] = await Promise.all([
     Promise.resolve(mapDbItem(exact)),
     orderId && supabase
-      ? supabase.from('indubindu_orders').select('customer_name, customer_phone, status, payment_type').eq('id', orderId).maybeSingle()
+      ? supabase.from('indubindu_orders').select('customer_name, customer_phone, status, payment_type, order_notes').eq('id', orderId).maybeSingle()
       : Promise.resolve({ data: null }),
   ]);
   const orderRow = (orderResult as any)?.data;
@@ -2904,6 +2904,9 @@ export async function getItemFromDb(itemId: string) {
     customer: normalizeText(raw.customer || raw.customerName || orderRow.customer_name) || '',
     customerPhone: normalizeText(raw.customerPhone || orderRow.customer_phone) || undefined,
     orderStatus: normalizeText(orderRow.status) as any || mapped.orderStatus,
+    // The human "order note" (Shopify order.note) lives on the order, not the line item. Ship it on the
+    // item payload so the app shows it instantly (no second /orders/:id round trip) — same as item notes.
+    orderNotes: normalizeText(orderRow.order_notes) || undefined,
   };
 }
 
@@ -3068,7 +3071,27 @@ export async function listItemsFromDb(options?: {
     });
   }
 
-  return rows.map((row: any) => mapDbItem(row));
+  // Enrich each item with its order-level note so the queue list (and the item screen opened from it)
+  // can render the order note immediately, instead of a slow per-item /orders/:id fetch. One cheap
+  // batched lookup of just (id, order_notes) — no full-order serialization.
+  const orderIds = Array.from(new Set(rows.map((row: any) => normalizeText(row.order_id)).filter(Boolean)));
+  const orderNotesById = new Map<string, string>();
+  if (orderIds.length) {
+    const { data: orderRows } = await supabase
+      .from('indubindu_orders')
+      .select('id, order_notes')
+      .in('id', orderIds);
+    (orderRows || []).forEach((order: any) => {
+      const note = normalizeText(order.order_notes);
+      if (note) orderNotesById.set(normalizeText(order.id), note);
+    });
+  }
+
+  return rows.map((row: any) => {
+    const mapped = mapDbItem(row);
+    const note = orderNotesById.get(normalizeText(row.order_id));
+    return note ? { ...mapped, orderNotes: note } : mapped;
+  });
 }
 
 export async function updateItemInDb(itemId: string, payload: Record<string, any>) {

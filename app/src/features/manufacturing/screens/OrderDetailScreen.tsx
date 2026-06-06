@@ -387,12 +387,12 @@ const formatOrderDate = (value?: string) => {
 
         <View style={s.noteRow}>
           <View style={s.noteCard}>
-            <Text style={s.noteLabel}>Customer Note</Text>
-            <Text style={s.noteValue}>{order.customerNote || order.orderNotes || 'No customer note provided.'}</Text>
+            <Text style={s.noteLabel}>Order Note</Text>
+            <Text style={s.noteValue}>{order.customerNote || order.orderNotes || 'No order note provided.'}</Text>
           </View>
           <View style={s.noteCard}>
-            <Text style={s.noteLabel}>Worker Note</Text>
-            <Text style={s.noteValue}>{order.adminNote || 'No manager note provided.'}</Text>
+            <Text style={s.noteLabel}>Item Note</Text>
+            <Text style={s.noteValue}>{order.adminNote || 'No item note provided.'}</Text>
           </View>
         </View>
 
@@ -446,10 +446,10 @@ const formatOrderDate = (value?: string) => {
                   <Text style={s.itemName}>{item.productName}</Text>
                   <Text style={s.itemMeta}>{item.displaySku || item.sku} · Size {item.size}{item.bundleLabel ? ` · Piece ${item.bundleLabel}` : ''}</Text>
                   <Text style={s.itemMeta}>{item.assignedWorkerName ? `Assigned: ${item.assignedWorkerName}` : 'Unassigned'}</Text>
-                  {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
+                  {(item.orderNotes || item.customerNote || item.adminNote || item.sharedInstructions) ? (
                     <View style={s.itemNotesWrap}>
-                      <Text style={s.sharedInstructions} numberOfLines={2}>Customer: {item.customerNote || 'No note'}</Text>
-                      <Text style={s.sharedInstructions} numberOfLines={2}>Manager: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
+                      <Text style={s.sharedInstructions} numberOfLines={2}>Order: {item.orderNotes || item.customerNote || 'No note'}</Text>
+                      <Text style={s.sharedInstructions} numberOfLines={2}>Item: {item.adminNote || item.sharedInstructions || 'No note'}</Text>
                     </View>
                   ) : null}
                   <View style={s.itemStageRow}>

@@ -740,10 +740,10 @@ export const WorkerDashboard = () => {
             {item.rejectionReason && (
               <Text style={s.reworkReason} numberOfLines={1}>Rework: {item.rejectionReason}</Text>
             )}
-            {(item.customerNote || item.adminNote || item.sharedInstructions) ? (
+            {(item.orderNotes || item.customerNote || item.adminNote || item.sharedInstructions) ? (
               <View style={s.notePreviewWrap}>
-                <Text style={s.notePreviewText} numberOfLines={1}>Customer: {item.customerNote || 'No customer note'}</Text>
-                <Text style={s.notePreviewText} numberOfLines={1}>Manager: {item.adminNote || item.sharedInstructions || 'No manager note'}</Text>
+                <Text style={s.notePreviewText} numberOfLines={1}>Order: {item.orderNotes || item.customerNote || 'No order note'}</Text>
+                <Text style={s.notePreviewText} numberOfLines={1}>Item: {item.adminNote || item.sharedInstructions || 'No item note'}</Text>
               </View>
             ) : null}
           </View>

@@ -183,6 +183,9 @@ export const ItemDetailScreen = () => {
 
   const [item, setItem] = useState<ManufacturingItem | null>(prefetchedItem);
   const [orderTimeline, setOrderTimeline] = useState<Order['timelineComments']>([]);
+  // The human "order note" (Shopify order.note) lives at the order level (order.orderNotes), not on the
+  // line item. The item-level customerNote is almost always empty, so the Order Note card must read this.
+  const [orderNote, setOrderNote] = useState<string | undefined>(undefined);
   const [workers, setWorkers] = useState<Worker[]>([]);
   const [inventory, setInventory] = useState<InventoryMatch[]>([]);
   // If the scanner handed us the item, render immediately — no full-screen spinner.
@@ -247,6 +250,7 @@ export const ItemDetailScreen = () => {
       const orderRes = await apiClient.get<any>(`/orders/${nextItem.orderId}`).catch(() => ({ data: null }));
       const orderData = orderRes.data?.order || orderRes.data;
       setOrderTimeline(orderData?.timelineComments || []);
+      setOrderNote(orderData?.orderNotes || orderData?.customerNote || undefined);
 
       setInventory([]);
     } catch {
@@ -721,12 +725,12 @@ export const ItemDetailScreen = () => {
 
           <View style={s.noteGrid}>
             <View style={s.noteCard}>
-              <Text style={s.noteLabel}>Customer Note</Text>
-              <Text style={s.noteText}>{item.customerNote || 'No customer note provided.'}</Text>
+              <Text style={s.noteLabel}>Order Note</Text>
+              <Text style={s.noteText}>{item.orderNotes || orderNote || item.customerNote || 'No order note provided.'}</Text>
             </View>
             <View style={s.noteCard}>
-              <Text style={s.noteLabel}>Worker Note</Text>
-              <Text style={s.noteText}>{item.adminNote || 'No manager note provided.'}</Text>
+              <Text style={s.noteLabel}>Item Note</Text>
+              <Text style={s.noteText}>{item.adminNote || 'No item note provided.'}</Text>
             </View>
           </View>
 
