@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-04 (later session — see §14).
+> already says. Last refreshed: 2026-06-06 (see §19 — newest session).
 
 ---
 
@@ -822,4 +822,72 @@ Two issues surfaced after §18.4 went live, both fixed:
   - **Backfilled order 900149434**'s `inQualityCheck` entry with `qcApproved=false` so it reads "Rejected"
     from the entry itself (not just the fallback).
 - `tsc --noEmit` + `next build` pass. Deployed to `main` (Vercel) this session.
+
+## 19. Session 2026-06-06 — customer note in app, wages live-refresh, app egress cuts
+
+Shipped together: **web pushed to `main` (Vercel)**, and a **new APK built (versionCode 2 / versionName
+1.0.1)** sent to the user's phone via KDE Connect as `InduBinduLatest.apk`. App tsc + web tsc +
+`next build` all pass. The earlier uncommitted app work (mock-backend removal / "egress fix" from
+2026-06-05 — `client.ts`, `mockBackend.ts` gutted, `seedData.ts` deleted, `LoginScreen.tsx`,
+`setUTCDate` IST week fix) was also committed/shipped in this same commit.
+
+### 19.1 Customer (order) note now shows in the app (app — APK)
+The Shopify **order-level note** (`order.note`) is stored in `indubindu_orders.order_notes` and serialized
+by the API as `orderNotes` — verified live via Shopify GraphQL: only `order.note` carries the human note
+(`customer.note` is null/unused, `customAttributes` are checkout/Gokwik metadata). Web's Notes box reads
+`order.customerNote || order.orderNotes`; the app's **Customer Note** card read only `order.customerNote`
+(never populated) so it always showed "No customer note provided," while `orderNotes` leaked into the
+**Worker Note** card. Fix (`app/.../OrderDetailScreen.tsx`): Customer Note = `customerNote || orderNotes`;
+Worker Note = `adminNote` only. There is **no separate admin order-note** in the DB — item-level notes are
+the admin notes.
+
+### 19.2 Wages-tab "current assignment" updated slowly / showed stale multiple orders (web)
+Root cause: `mapDbItem` emits `assignedWorkerId/Name` as **`undefined`** once a worker is cleared, and
+`JSON.stringify` **drops undefined keys**, so the API response omits them. The dashboard's
+`applyItemPatch` did a shallow merge `{ ...item, ...updatedItem }` → the absent key left the **stale
+assignment** in place, cleared only by a full reload (75s poll). So a worker's "current assignment" piled
+up finished/handed-off orders and lagged, while the Manufacturing tab updated instantly (it keys on
+`currentStage`, always present). Fix (`app/dashboard/page.tsx` `applyItemPatch`): force the assignment
+fields from the authoritative patch — `{ ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId,
+assignedWorkerName: updatedItem.assignedWorkerName }`. All 20+ callers pass a full `mapDbItem` item (none
+partial), so this is behavior-preserving; now clears the instant the stage write lands.
+
+### 19.3 App egress: queue + insights over-fetch (app — APK). The mobile app reads everything via the
+web-admin REST API; only wage-rates + cancellation notices are direct-Supabase (anon key). Two cuts, both
+behavior-preserving (the rendered set/count/earnings are provably unchanged):
+- **Queue fetch was pulling the whole stage pool.** `WorkerDashboard.fetchQueue` fetched `/items?stage=X`
+  (all ~250+ `readyForCutting` items, ~500KB) then displayed only the worker's own (`visibleItems` filters
+  `assignedWorkerId === effectiveWorkerId`; header count uses `visibleItems.length`; the full pool fed only
+  search, itself constrained to assigned). Now appends **`&assignedTo=${user.id}`** — server ANDs
+  stage+assignedTo (`normalizedDb.ts:3051`, filters `raw->>assignedWorkerId`, the same field the client
+  filter reads), and the whole app keys identity off `user.id` (scanner assigns `workerId:user.id`, login
+  sets `user.id = team id`). Returns exactly the displayed set.
+- **Insights `/items?completedBy` (≤200 items) was fetched on EVERY queue refresh**, even when Insights was
+  never opened. Verified `completedItems` is consumed **only** under `activeTab === 'insights'` (every
+  `completed*`/earnings memo; `myEarnings` is dead state). Now **lazy-loaded**: fetched only when Insights
+  is shown (tab-switch effect + force on focus-while-insights + force on pull-to-refresh), with a 15s
+  freshness window to de-dupe rapid Queue↔Insights toggles. **NOT** true delta-merge — that's unsafe (a
+  cached completed item later cancelled/reworked would persist stale and the notice-suppression would hide
+  the correction).
+- **Payload trim:** `fetchCompletedItemsForWorkerFromLedger` (`normalizedDb.ts`, the only `completedBy`
+  caller — web doesn't use it) now ships `stageTimeline: []` (~0.46KB/item, ~19% of the row) and instead
+  surfaces the wage event's exact `completed_at` as **`ledgerCompletedAt`**; the app uses that for the
+  displayed completion time/sort, with a stageTimeline fallback for older payloads. **Read-path only — no
+  DB write, item counts unchanged (same item set, filtered by `ledgerWorkDate`), wages unchanged** (the app
+  recomputes per-item ₹ via `getMobileItemEarning` from `productType` + separately-synced rates; cards use
+  `Math.max(server profile, summarizeEarnings)` — none read `stageTimeline`). Cancellation notices/history
+  left exactly as-is per the user's instruction.
+
+### 19.4 Egress / cost context (verified against live DB)
+The 2026-06-05 "egress fix" (mock-backend removal) was a **real production issue**, not dev-only: the
+production APK has a working anon key (RLS doesn't block reads — confirmed 206s), and the old
+`refreshActiveDatabase()` pulled ~1.44MB of queue/orders/users on login/focus/resume/10-min-autosync and
+**discarded it** (the in-memory DB is read only by `mockAxiosAdapter`, which is `__DEV__`-gated). Now the
+10-min auto-sync only syncs wage rates (~2.7KB) — ~99.8% per-call cut. Volumes: ~55 orders/day, 1.69
+items/order; per-item JSON ~2.3KB; ~100 workers assumed. At these levels egress sits comfortably inside
+**Vercel Pro (1TB) + Supabase Pro (250GB)** — no overage; the fixes preserve headroom.
+**Unrelated finding flagged (not acted on):** the bundled anon key has full read access to the entire
+order/customer DB — a pre-existing RLS concern worth tightening separately.
+
+> APK build: `cd app/android && ./gradlew assembleRelease` → `app-arm64-v8a-release.apk` (phones), debug-keystore signed. Sent via `kdeconnect-cli --share`.
 

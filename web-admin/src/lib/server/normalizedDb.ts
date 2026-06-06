@@ -2955,7 +2955,7 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
   const orderRows = await selectRowsByIds('indubindu_orders', orderIds, 'id, order_number, customer_name, customer_phone, customer_email, created_at, due_date, status, payment_type');
   const orderRowsById = new Map(orderRows.map((order: any) => [String(order.id || '').trim(), order]));
 
-  const completedItemsById = new Map<string, ReturnType<typeof mapDbItem> & { ledgerEarnings?: number; ledgerWorkDate?: string }>();
+  const completedItemsById = new Map<string, ReturnType<typeof mapDbItem> & { ledgerEarnings?: number; ledgerWorkDate?: string; ledgerCompletedAt?: string }>();
   wageEvents.forEach((event: any) => {
     const eventItemId = String(event.item_id || '').trim();
     if (!eventItemId || completedItemsById.has(eventItemId)) return;
@@ -3000,17 +3000,20 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
     const computedEarnings = getWorkerItemEarningRate(workerRole, mapped, ratesMap);
     completedItemsById.set(eventItemId, {
       ...mapped,
+      // The full stageTimeline is the largest field on the row and the Insights tab no longer needs
+      // it (it reads ledgerCompletedAt below for the displayed completion time). Ship an empty array
+      // instead of the whole history to cut this payload roughly in half. This is a RESPONSE-shape
+      // trim only — nothing about what's stored in the DB or how wages are computed changes.
+      stageTimeline: [],
       ledgerEarnings: computedEarnings < 0 ? 0 : computedEarnings,
       ledgerWorkDate: String(event.work_date || '').slice(0, 10) || undefined,
+      ledgerCompletedAt: String(event.completed_at || '') || undefined,
     });
   });
 
   return Array.from(completedItemsById.values()).sort((a, b) => {
-    const latestCompletion = (item: typeof a) => {
-      const entry = [...(item.stageTimeline || [])].reverse().find((row: any) => Number(row.workerId || 0) === workerId && !!row.completedAt);
-      return Date.parse(String(entry?.completedAt || '')) || 0;
-    };
-    return latestCompletion(b) - latestCompletion(a);
+    const at = (item: typeof a) => Date.parse(String(item.ledgerCompletedAt || '')) || 0;
+    return at(b) - at(a);
   });
 };
 

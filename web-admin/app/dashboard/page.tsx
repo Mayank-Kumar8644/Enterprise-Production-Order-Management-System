@@ -1337,19 +1337,30 @@ function DashboardPageContent() {
     setItemSizeDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.size || '' }));
     setItemNoteDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.itemNotes || '' }));
     setItemWorkerDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.assignedWorkerId ? String(updatedItem.assignedWorkerId) : '' }));
+    // The patched item is always a full mapDbItem (from /api/items/[id], apiPatch<ItemRow>, or
+    // order.items) — never a partial. mapDbItem emits assignedWorkerId/Name as `undefined` once a
+    // worker is cleared (item left an in* stage), and JSON.stringify DROPS undefined keys, so the
+    // wire payload omits them. A plain `{ ...item, ...updatedItem }` shallow merge would then keep
+    // the STALE assignment forever — which is why a worker's "current assignment" in the Wages tab
+    // kept showing finished/handed-off orders and only cleared on a full reload (75s poll). Force
+    // the assignment fields from the authoritative patch so a cleared worker clears instantly,
+    // matching how the manufacturing tab already reflects the stage change.
+    const mergeItem = (item: ItemRow) => item.id === updatedItem.id
+      ? { ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId, assignedWorkerName: updatedItem.assignedWorkerName }
+      : item;
     setPayload((prev) => prev ? {
       ...prev,
       allOrders: prev.allOrders.map((order) => ({
         ...order,
-        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+        items: order.items.map(mergeItem),
       })),
       codPendingOrders: prev.codPendingOrders.map((order) => ({
         ...order,
-        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+        items: order.items.map(mergeItem),
       })),
       prepaidPendingOrders: prev.prepaidPendingOrders.map((order) => ({
         ...order,
-        items: order.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
+        items: order.items.map(mergeItem),
       })),
     } : prev);
   }, []);

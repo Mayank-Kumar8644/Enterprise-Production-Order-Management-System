@@ -220,9 +220,7 @@ export const LoginScreen = () => {
               <Text style={s.footerSub}>
                 {apiRuntimeMode === 'remote'
                   ? 'Server: ' + (process.env.EXPO_PUBLIC_API_URL || 'Live Production')
-                  : (apiRuntimeMode === 'local-adapter'
-                      ? 'Mode: Mock / Offline Test'
-                      : 'Live API Missing - BLOCKED')}
+                  : 'Live API Missing - BLOCKED'}
               </Text>
             </View>
 

@@ -8,7 +8,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useAuthStore } from '../../../store/useAuthStore';
 import { useScanStore } from '../../../store/useScanStore';
 import { APP_NAME } from '../../../constants/appConfig';
-import { apiClient, apiRuntimeMode } from '../../../api/client';
+import { apiClient } from '../../../api/client';
 import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '../../../theme';
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
@@ -77,8 +77,16 @@ export const WorkerDashboard = () => {
 
   const fetchQueue = useCallback(async () => {
     try {
+      // The queue only ever DISPLAYS items assigned to this worker (see `visibleItems`, which filters
+      // on assignedWorkerId === effectiveWorkerId), so pull only those instead of the entire stage
+      // pool. Previously each role fetched every item in its stages (e.g. a cutter pulled all ~250+
+      // readyForCutting items, ~500KB) and discarded ~99% client-side. The whole app keys worker
+      // identity off user.id (scanner assigns with workerId:user.id; login sets user.id = team id),
+      // and the server ANDs stage+assignedTo, so this returns exactly the set the display already
+      // showed — same items, same count, same search source — just without the wasted egress.
+      const assignedToQuery = user?.id ? `&assignedTo=${user.id}` : '';
       const results = await Promise.all(
-        stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}`).catch(() => ({ data: [] })))
+        stagesForRole.map(stage => apiClient.get<ManufacturingItem[]>(`/items?stage=${stage}${assignedToQuery}`).catch(() => ({ data: [] })))
       );
       let workerRow = null;
       try {
@@ -151,13 +159,12 @@ export const WorkerDashboard = () => {
       setMyEarnings(Number(workerRow?.earningsToday || 0));
       setMyProfile(workerRow);
 
-      // Fetch completed items for worker
-      setCompletedLoading(true);
-      const completedRes = activeWorkerId
-        ? await apiClient.get<ManufacturingItem[]>(`/items?completedBy=${activeWorkerId}`).catch(() => ({ data: [] }))
-        : { data: [] };
-      setCompletedItems(completedRes.data || []);
-      setCompletedLoading(false);
+      // NOTE: completed items (`/items?completedBy`) are consumed ONLY by the Insights ("My
+      // Performance") tab — the Queue tab uses none of them (verified: every completed*/earnings
+      // memo renders under `activeTab === 'insights'`). They used to be re-fetched here on every
+      // queue refresh (~200 items each time, even when Insights was never opened). That fetch now
+      // lives in a dedicated effect that runs only when Insights is open (see fetchCompletedItems
+      // below). Cancellation notices/history stay here, unchanged.
 
       // Fetch cancellation notices and show popup alerts for any new ones
       if (activeWorkerId) {
@@ -203,13 +210,42 @@ export const WorkerDashboard = () => {
   }, [user, stagesForRole, effectiveWorkerId, updateUser]);
 
 
+  // Lazy-loaded completed items for the Insights tab. Only pulled when Insights is actually shown,
+  // not on every queue refresh. A short freshness window de-dupes redundant re-fetches when the
+  // worker rapidly toggles Queue<->Insights; pull-to-refresh forces a fresh pull.
+  const activeTabRef = useRef(activeTab);
+  useEffect(() => { activeTabRef.current = activeTab; }, [activeTab]);
+  const completedFetchedAtRef = useRef(0);
+  const fetchCompletedItems = useCallback(async (opts?: { force?: boolean }) => {
+    const wid = myProfile?.id || user?.id;
+    if (!wid) return;
+    if (!opts?.force && completedItems.length > 0 && Date.now() - completedFetchedAtRef.current < 15000) return;
+    setCompletedLoading(true);
+    try {
+      const res = await apiClient.get<ManufacturingItem[]>(`/items?completedBy=${wid}`).catch(() => ({ data: [] }));
+      setCompletedItems(res.data || []);
+      completedFetchedAtRef.current = Date.now();
+    } finally {
+      setCompletedLoading(false);
+    }
+  }, [myProfile?.id, user?.id, completedItems.length]);
+
+  // Fetch when the worker opens Insights (and refresh on re-open past the freshness window).
+  useEffect(() => {
+    if (activeTab === 'insights') void fetchCompletedItems();
+  }, [activeTab, fetchCompletedItems]);
+
   useFocusEffect(
     useCallback(() => {
       void refreshActiveDatabase().catch(() => undefined).finally(() => {
         void fetchQueue();
+        // Keep Insights fresh on navigation-back too, but only if it's the tab being shown.
+        // Force here so a just-completed item always appears (matches the old always-fresh-on-focus
+        // behavior); the freshness window only de-dupes rapid Queue<->Insights toggles.
+        if (activeTabRef.current === 'insights') void fetchCompletedItems({ force: true });
       });
       return undefined;
-    }, [fetchQueue])
+    }, [fetchQueue, fetchCompletedItems])
   );
 
   // useFocusEffect above already refreshes the queue whenever the worker navigates back to it.
@@ -230,6 +266,7 @@ export const WorkerDashboard = () => {
     setRefreshing(true);
     await refreshActiveDatabase({ force: true }).catch(() => undefined); // pull-to-refresh = always fresh
     await fetchQueue();
+    if (activeTabRef.current === 'insights') await fetchCompletedItems({ force: true });
   };
 
   const handleSearch = (text: string) => {
@@ -277,7 +314,11 @@ export const WorkerDashboard = () => {
     const kolkataTime = new Date(now.getTime() + 19800000);
     const day = kolkataTime.getUTCDay();
     const diff = kolkataTime.getUTCDate() - day + (day === 0 ? -6 : 1);
-    const startOfWeek = new Date(kolkataTime.setDate(diff));
+    // Use setUTCDate (not setDate) to stay consistent with the getUTC* accessors above. setDate
+    // mutates in the device's LOCAL timezone, so on a real IST phone (local ≠ UTC) it shifted the
+    // computed Monday by up to a day — pulling Sunday's orders into "this week". The server uses
+    // setUTCDate for the same reason; this now matches it.
+    const startOfWeek = new Date(kolkataTime.setUTCDate(diff));
     return startOfWeek.toISOString().slice(0, 10);
   };
 
@@ -463,8 +504,14 @@ export const WorkerDashboard = () => {
   const mergedInsightsList = useMemo(() => {
     const itemEntries: InsightsListEntry[] = searchedCompletedItems.map((item) => {
       const compDate = getItemWorkerCompletionDate(item, effectiveWorkerId || 0);
-      const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt);
-      const sortAt = Date.parse(String(timelineEntry?.completedAt || compDate || '')) || 0;
+      // Prefer the exact wage-event completion timestamp (ledgerCompletedAt) so the heavy
+      // stageTimeline no longer needs to ship in the completed-items payload; fall back to the
+      // timeline scan for any older/partial payload that still carries it.
+      const ledgerCompletedAt = String((item as any).ledgerCompletedAt || '').trim();
+      const timelineEntry = ledgerCompletedAt
+        ? null
+        : [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt);
+      const sortAt = Date.parse(String(ledgerCompletedAt || timelineEntry?.completedAt || compDate || '')) || 0;
       return { key: `item-${item.id}`, kind: 'item' as const, item, sortAt };
     });
     const cancelEntries: InsightsListEntry[] = cancellationNoticesForPeriod.map((notice) => ({
@@ -588,12 +635,18 @@ export const WorkerDashboard = () => {
     const primaryImage = getPrimaryItemImage(item);
     const earningAmount = getMobileItemEarning(item);
     const isCancelledCompletion = getEffectiveStage(item) === 'cancelled' || item.orderStatus === 'cancelled';
-    const timelineEntry = [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
-    const completionTimeStr = timelineEntry?.completedAt
-      ? new Date(timelineEntry.completedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+    // Prefer the exact wage-event completion timestamp (ledgerCompletedAt); fall back to the
+    // stageTimeline scan for older/partial payloads that still include it.
+    const ledgerCompletedAt = String((item as any).ledgerCompletedAt || '').trim();
+    const timelineEntry = ledgerCompletedAt
+      ? null
+      : [...(item.stageTimeline || [])].reverse().find(t => t.workerId === effectiveWorkerId && !!t.completedAt && t.stage !== 'inRework' && t.stage !== 'rework' && t.stage !== 'readyForRework');
+    const completionStamp = ledgerCompletedAt || timelineEntry?.completedAt || '';
+    const completionTimeStr = completionStamp
+      ? new Date(completionStamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })
       : '';
-    const completionDateStr = timelineEntry?.completedAt
-      ? new Date(timelineEntry.completedAt).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' })
+    const completionDateStr = completionStamp
+      ? new Date(completionStamp).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' })
       : '';
 
     return (
@@ -716,12 +769,6 @@ export const WorkerDashboard = () => {
           </TouchableOpacity>
         </View>
       </View>
-
-      {apiRuntimeMode === 'local-adapter' ? (
-        <View style={{ backgroundColor: '#fff7e6', padding: 8, borderBottomWidth: 1, borderBottomColor: '#ffe7ba', alignItems: 'center' }}>
-          <Text style={{ color: '#d46b08', fontSize: 12, fontWeight: '700' }}>⚠️ Mock Mode Active (Local Offline Test)</Text>
-        </View>
-      ) : null}
 
       {/* Queue info */}
       <View style={s.queueBar}>

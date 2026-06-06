@@ -388,11 +388,11 @@ const formatOrderDate = (value?: string) => {
         <View style={s.noteRow}>
           <View style={s.noteCard}>
             <Text style={s.noteLabel}>Customer Note</Text>
-            <Text style={s.noteValue}>{order.customerNote || 'No customer note provided.'}</Text>
+            <Text style={s.noteValue}>{order.customerNote || order.orderNotes || 'No customer note provided.'}</Text>
           </View>
           <View style={s.noteCard}>
             <Text style={s.noteLabel}>Worker Note</Text>
-            <Text style={s.noteValue}>{order.adminNote || order.orderNotes || 'No manager note provided.'}</Text>
+            <Text style={s.noteValue}>{order.adminNote || 'No manager note provided.'}</Text>
           </View>
         </View>
 
