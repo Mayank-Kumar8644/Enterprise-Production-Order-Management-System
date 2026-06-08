@@ -611,6 +611,9 @@ const LOCAL_MANUFACTURING_STAGES = [
   'inPackaging',
   'readyForShipping',
 ];
+const ORDER_STATUS_FROM_ITEM_STAGES = new Set(LOCAL_MANUFACTURING_STAGES.filter((stage) => stage !== 'confirmed'));
+const READY_TO_SHIP_ITEM_STAGES = new Set(['readyForShipping', 'shipped', 'delivered']);
+const ITEM_PROGRESS_ORDER_STATUS_GUARD = new Set(['confirmed', 'inManufacturing', 'readyForShipping', 'readyForPackaging']);
 const LOCAL_WORKFLOW_FIELDS = [
   'workflow_status',
   'inventory_status',
@@ -660,6 +663,64 @@ const selectRowsByIds = async (table: string, ids: string[], columns: string) =>
     }
   }
   return rows;
+};
+
+const reconcileOrderStatusAfterItemProgress = async (orderIds: string[], timestamp = new Date().toISOString()) => {
+  getSupabase();
+  if (!supabase) return;
+  const ids = Array.from(new Set(orderIds.map(normalizeText).filter(Boolean)));
+  if (!ids.length) return;
+
+  for (const idChunk of chunk(ids, 100)) {
+    const [ordersResult, itemsResult] = await Promise.all([
+      supabase
+        .from('indubindu_orders')
+        .select('id, status')
+        .in('id', idChunk),
+      supabase
+        .from('indubindu_order_items')
+        .select('order_id, workflow_status')
+        .in('order_id', idChunk),
+    ]);
+    if (ordersResult.error && !okTableMissing(ordersResult.error)) throw new Error(ordersResult.error.message);
+    if (itemsResult.error && !okTableMissing(itemsResult.error)) throw new Error(itemsResult.error.message);
+
+    const stagesByOrder = new Map<string, string[]>();
+    (itemsResult.data || []).forEach((item: any) => {
+      const orderId = normalizeText(item.order_id);
+      if (!orderId) return;
+      const bucket = stagesByOrder.get(orderId) || [];
+      bucket.push(normalizeShipmentStage(normalizeText(item.workflow_status) || 'confirmed'));
+      stagesByOrder.set(orderId, bucket);
+    });
+
+    for (const order of ordersResult.data || []) {
+      const orderId = normalizeText(order.id);
+      const currentStatus = normalizeText(order.status);
+      if (!orderId || !ITEM_PROGRESS_ORDER_STATUS_GUARD.has(currentStatus)) continue;
+
+      const stages = stagesByOrder.get(orderId) || [];
+      if (!stages.length) continue;
+
+      let nextStatus = currentStatus;
+      const allReadyToShip = stages.every((stage) => READY_TO_SHIP_ITEM_STAGES.has(stage));
+      const hasManufacturingProgress = stages.some((stage) => ORDER_STATUS_FROM_ITEM_STAGES.has(stage));
+      if (allReadyToShip) {
+        nextStatus = 'readyForShipping';
+      } else if (hasManufacturingProgress) {
+        nextStatus = 'inManufacturing';
+      } else if (currentStatus === 'inManufacturing') {
+        nextStatus = 'confirmed';
+      }
+
+      if (nextStatus === currentStatus) continue;
+      const { error } = await supabase
+        .from('indubindu_orders')
+        .update({ status: nextStatus, updated_at: timestamp })
+        .eq('id', orderId);
+      if (error && !okTableMissing(error)) throw new Error(error.message);
+    }
+  }
 };
 
 const mergeOrderRowsForShopifySync = async (orders: Record<string, any>[]) => {
@@ -1790,13 +1851,17 @@ const mergedTimelineFromRows = (rows: any[]) => {
     })
     .filter((entry) => entry && typeof entry === 'object')
     .map((entry: any) => ({
+      ...entry,
       stage: normalizeText(entry.stage),
       startedAt: normalizeText(entry.startedAt),
+      completedAt: normalizeText(entry.completedAt) || undefined,
+      workerId: entry.workerId,
+      workerName: normalizeText(entry.workerName) || undefined,
     }))
     .filter((entry) => entry.stage && entry.startedAt)
     .sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0))
     .filter((entry) => {
-      const key = `${entry.stage}::${entry.startedAt}`;
+      const key = `${entry.stage}::${entry.startedAt}::${entry.completedAt || ''}`;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
@@ -2599,10 +2664,11 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
         const assignedWorkerId = currentRaw.assignedWorkerId ? Number(currentRaw.assignedWorkerId) : null;
         const isActive = ACTIVE_WORK_STAGES.has(itemStatus) && !!assignedWorkerId;
+        const openHeldFromEntry = [...timeline].reverse().find((e: any) => normalizeText(e?.stage) === itemStatus && !e?.completedAt);
 
         if (isActive) {
           // Pay the worker: close the active stage entry so the wage trigger records the event.
-          const activeEntry = [...timeline].reverse().find((e: any) => e.stage === itemStatus && !e.completedAt);
+          const activeEntry = openHeldFromEntry;
           if (activeEntry) {
             activeEntry.completedAt = now;
             activeEntry.heldDuringWork = true;
@@ -2649,6 +2715,8 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
           } catch (noticeErr) {
             console.warn('[hold-notice] Failed to write hold notice:', (noticeErr as Error).message);
           }
+        } else if (openHeldFromEntry) {
+          openHeldFromEntry.completedAt = now;
         }
 
         timeline.push({ stage: 'onHold', startedAt: now });
@@ -2704,10 +2772,8 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         // (or not) exactly like any other transition — nothing special to mis-handle.
         const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
         if (holdEntry) holdEntry.completedAt = now;
-        // If the item was held WHILE SITTING in a ready/queue stage, that stage's entry is still open —
-        // returning to it must NOT push a duplicate (a duplicate hides the original "in queue since"
-        // timestamp behind the resume time). Only push a fresh entry when resuming FORWARD to a stage
-        // the item isn't already open in (e.g. held mid-stitching → new readyForQc queue entry).
+        // Hold closes the held-from stage, so resume always creates a fresh queue interval. That keeps
+        // "Ready for QC → On Hold → Resumed → Ready for QC" visible instead of merging the two waits.
         const hasOpenTarget = timeline.some((e: any) => normalizeText(e.stage) === target && !e.completedAt);
         if (!hasOpenTarget) timeline.push({ stage: target, startedAt: now });
 
@@ -3536,15 +3602,19 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const workerId = opts.workerId ?? undefined;
     const workerName = opts.workerName ?? undefined;
 
-    // Close the previously open active entry when we leave it.
-    if (fromStage && fromStage !== targetStage && fromStage.startsWith('in')) {
+    // Close the previously open stage when we leave it. Wages still only use completed paid `in*`
+    // entries, but closing queue entries gives Product Status History real from-to intervals and
+    // prevents a stale open readyForQc row from hiding a later readyForQc pass after rework.
+    if (fromStage && fromStage !== targetStage) {
       const openPrev = [...pendingTimeline].reverse().find((entry: any) =>
         normalizeText(entry?.stage) === fromStage && !entry?.completedAt)
         || [...pendingTimeline].reverse().find((entry: any) => normalizeText(entry?.stage) === fromStage);
       if (openPrev && !openPrev.completedAt) {
         openPrev.completedAt = now;
-        if (workerId && !openPrev.workerId) openPrev.workerId = workerId;
-        if (workerName && !openPrev.workerName) openPrev.workerName = workerName;
+        if (fromStage.startsWith('in')) {
+          if (workerId && !openPrev.workerId) openPrev.workerId = workerId;
+          if (workerName && !openPrev.workerName) openPrev.workerName = workerName;
+        }
       }
     }
 
@@ -3927,6 +3997,7 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       }
     }
   }
+  await reconcileOrderStatusAfterItemProgress([normalizeText(data?.order_id || existing.order_id)], now);
   await refreshRecentOrderSearchIndex([normalizeText(data?.order_id || existing.order_id)]);
   // Await the signal bump so it reliably lands before this serverless function is
   // frozen by Vercel. The scoped payload lets the web patch just this item (plus
@@ -3974,6 +4045,9 @@ export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {
     throw new Error(error.message);
   }
 
+  if (Array.isArray(data) && data.length) {
+    await reconcileOrderStatusAfterItemProgress(data.map((row: any) => normalizeText(row?.order_id)));
+  }
   await notifyDashboardRefresh('bulk-route');
   return Array.isArray(data) ? data.map((row) => mapDbItem(row)) : [];
 }
@@ -4038,8 +4112,8 @@ export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
     // row), then push the destination as a CLEAN ordinary stage entry (no combined resumedFromHold flag).
     const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
     if (holdEntry) holdEntry.completedAt = now;
-    // Don't push a duplicate stage entry if the item is already open in `dest` (held while in a queue
-    // stage) — that would hide the original timestamp behind the resume time. See the resume action.
+    // Hold closes the held-from stage, so release creates a fresh destination interval instead of
+    // reusing an older queue entry and hiding repeated readyForQc passes.
     const hasOpenDest = timeline.some((e: any) => normalizeText(e.stage) === dest && !e.completedAt);
     if (!hasOpenDest) timeline.push({ stage: dest, startedAt: now });
 

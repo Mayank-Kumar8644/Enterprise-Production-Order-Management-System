@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-06 (see §19 — newest session).
+> already says. Last refreshed: 2026-06-09 (see §22 — newest session).
 
 ---
 
@@ -1043,3 +1043,55 @@ migration applied live; **pushed to `main`** = Vercel deploy. No APK — app rea
 
 > Deployed: pushed to `main` (Vercel). Commit `2b7bcdc`.
 
+## 22. Session 2026-06-09 — repeated readyForQc/history + scanner blocked-card fixes
+
+Client report: order `900149647` was put on hold after stitching while it was `readyForQc`; after
+resume and QC reject/rework, Product Status History did not show the post-resume `readyForQc` or the
+post-rework `readyForQc` again. A second live victim existed: `900149475`. Also, worker app QR scans for
+wrong-role items showed a plain black alert instead of the neat cancelled/on-hold blocked-card UI.
+
+### 22.1 Root cause
+- Product Status History renderers still deduped most timeline rows by `stage`, keeping only the latest
+  stage. That hid legal repeats like `readyForQc` after rework. **Do not dedupe timeline rows by stage**:
+  an order/item can legitimately enter `readyForQc` multiple times; wages are controlled separately by
+  the DB wage trigger's pay-once-per-role rule.
+- The deeper data bug was stale open queue entries. Leaving a ready/queue stage did not close its
+  timeline entry; only active `in*` stages were closed. So `readyForQc` stayed open across hold/resume,
+  and later `inRework -> readyForQc` saw an already-open `readyForQc` and skipped appending the second
+  QC queue row.
+- Legacy dual-set merge (`mergedTimelineFromRows`) preserved only `stage` + `startedAt`, dropping
+  `completedAt`, worker names, QC outcome, and hold metadata. That could corrupt history display for
+  merged legacy split rows even when the source rows were correct.
+
+### 22.2 Fixes
+- `normalizedDb.ts` `advanceStage` now closes the previously open stage whenever the item leaves it,
+  not only when the previous stage starts with `in`. Wages remain safe because the ledger only pays
+  completed paid `in*` entries; completed ready/queue entries are display/history intervals only.
+- Hold now closes the held-from stage even when the item was waiting in a queue; resume/release then
+  creates a fresh ordinary destination entry. History now reads clearly with one duration row for hold:
+  `Ready for QC -> On Hold (from-to) -> Ready for QC -> In Quality Check -> Ready for Rework -> In Rework -> Ready for QC`.
+- Web order/item history renderers no longer stage-dedupe. They render each timeline entry in
+  chronological order, keep repeated `readyForQc`/QC/hold rows, and show `startedAt to completedAt`
+  when both timestamps exist (matching the app's clearer from-to history).
+- `mergedTimelineFromRows` now preserves full timeline entry fields (`completedAt`, worker,
+  QC/hold metadata, etc.) instead of rebuilding stripped rows.
+- App `ScannerScreen` wrong-role and assigned-to-another-worker blocks now use the same on-screen
+  blocked card pattern as cancelled/on-hold instead of a black `Alert` popup.
+
+### 22.3 Live data repair + verification
+- Live repaired only the two existing bad ready-for-QC rows:
+  - `900149647` / `MI-SH-7206016680127-16192259096767-1`
+  - `900149475` / `MI-SH-7198117167295-16176732143807-1`
+- Repair added only missing `readyForQc` history intervals and closed stale queue/rework-ready entries:
+  no wage rows were edited. The wage ledger still has only the first paid cutting/stitching/QC entries
+  per item as intended.
+- Bumped the dashboard refresh signal with reason `timeline-readyforqc-repair`.
+- Checks run: web `npm run lint` passed; app `npx tsc --noEmit` passed; web `npm run build` passed.
+
+> Not pushed/committed in this session unless the user asks.
+
+### 22.4 Follow-up — no separate "Resumed" history row
+User requested web Product Status History to match the app: a held item should show **On Hold** with a
+clear `from to to` duration, not a separate "Resumed" row. The order and item history renderers now keep
+`onHold` as one row using `startedAt to completedAt`; the resumed target stage still appears as the next
+normal stage row. This is display-only; timeline data and wages are unchanged.

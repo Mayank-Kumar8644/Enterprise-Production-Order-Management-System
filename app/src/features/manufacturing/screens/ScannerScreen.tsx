@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, Lin
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
-import { Colors, Spacing, Radius, Typography } from '../../../theme';
+import { Colors, Spacing, Radius, Typography, STAGE_LABELS } from '../../../theme';
 import { useScanStore } from '../../../store/useScanStore';
 import { apiClient } from '../../../api/client';
 import { useAuthStore } from '../../../store/useAuthStore';
@@ -189,18 +189,18 @@ export const ScannerScreen = () => {
 
       const allowedRoles = STAGE_ROLES[stage] || [];
       if (!allowedRoles.includes(role)) {
-        alertAndResume(
-          'Not eligible',
-          `You are not eligible to scan this item. It is currently in the '${stage}' stage, which does not match your role '${role}'.`
+        showBlockedNotice(
+          'Work locked for your role',
+          `This item is currently ${STAGE_LABELS[stage] || stage}. A ${role} worker cannot work on it right now. Please scan an item from your own queue.`
         );
         return true;
       }
 
       // 2. Already assigned to another worker check
       if (resolvedItem.assignedWorkerId && resolvedItem.assignedWorkerId !== user.id) {
-        alertAndResume(
-          'Not eligible',
-          'You are not eligible to scan this item as it is already assigned to another worker.'
+        showBlockedNotice(
+          'Assigned to another worker',
+          'This item is already assigned to another worker. Please scan another item or ask a manager to reassign it.'
         );
         return true;
       }

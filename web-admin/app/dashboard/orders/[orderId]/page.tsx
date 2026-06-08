@@ -192,15 +192,17 @@ const formatStageLabel = (value?: string) => {
     .replace(/^./, (match) => match.toUpperCase());
 };
 
-// onHold is stamped by when it was put on hold (startedAt), NOT its completedAt (= the resume time).
-// Using completedAt would tie it with the resume row and stable-sort it BELOW "Resumed → …"; the hold
-// must read between the held-from stage and the resume (… X → On Hold → Resumed → Y).
+// onHold is stamped by when it was put on hold (startedAt), and rendered as a single
+// duration row when completedAt exists.
 const timelineStamp = (entry: StageTimelineEntry) =>
   (entry.stage === 'onHold' ? (entry.startedAt || entry.completedAt) : (entry.completedAt || entry.startedAt)) || '';
 
 const formatTimelineStamp = (entry: StageTimelineEntry) => {
   const stamp = timelineStamp(entry);
   if (!stamp) return 'Time not recorded';
+  if (entry.startedAt && entry.completedAt) {
+    return `${formatShopifyDateTime(entry.startedAt)} to ${formatShopifyDateTime(entry.completedAt)}`;
+  }
   return formatShopifyDateTime(stamp);
 };
 
@@ -213,31 +215,10 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
       return { ...entry, stage };
     });
 
-  // Deduplicate by stage name, keeping the latest timestamp — EXCEPT inQualityCheck, where each pass
-  // is kept (a reworked item is QC'd more than once and each outcome must show in the history).
-  const bestByStage = new Map<string, any>();
-  normalized.forEach((entry) => {
-    // inQualityCheck (each QC pass) and onHold (each hold cycle) are kept distinct by timestamp so
-    // every pass / hold shows; all other stages collapse to their latest entry.
-    const key = (entry.stage === 'inQualityCheck' || entry.stage === 'onHold')
-      ? `${entry.stage}|${timelineStamp(entry)}`
-      : entry.stage;
-    const existing = bestByStage.get(key);
-    if (!existing) {
-      bestByStage.set(key, entry);
-    } else {
-      const stamp = Date.parse(timelineStamp(entry)) || 0;
-      const existStamp = Date.parse(timelineStamp(existing)) || 0;
-      if (stamp > existStamp) {
-        bestByStage.set(key, entry);
-      }
-    }
-  });
-
   // Index of the last inQualityCheck entry — only it may fall back to the item-level qcDecision when
   // the entry itself wasn't stamped with an outcome (older rows). Earlier unstamped QC entries stay
   // neutral rather than borrow the latest decision.
-  const sorted = Array.from(bestByStage.values()).sort((a, b) => {
+  const sorted = normalized.sort((a, b) => {
     const aTime = Date.parse(timelineStamp(a));
     const bTime = Date.parse(timelineStamp(b));
     return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
@@ -263,15 +244,6 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
         assignedWorkerName: item.assignedWorkerName,
       }),
     };
-    // A resolved hold becomes TWO separate rows: "On Hold" (when held) and "Resumed" (when released).
-    // The stage it resumed to is a normal stage row of its own — nothing combined onto it. (Older data
-    // may also carry a now-ignored `resumedFromHold` flag on that stage row; it renders plainly.)
-    if (entry.stage === 'onHold' && entry.completedAt) {
-      return [
-        baseRow,
-        { ...entry, stageLabel: 'Resumed', timeLabel: formatShopifyDateTime(entry.completedAt), actorLabel: '' },
-      ];
-    }
     return [baseRow];
   });
 };

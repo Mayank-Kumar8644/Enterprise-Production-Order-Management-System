@@ -442,6 +442,54 @@ const writeDashboardCache = (snapshot: DashboardCacheSnapshot) => {
   }
 };
 
+const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
+
+const ITEM_STAGES_AFTER_INVENTORY_CHECK = new Set([
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForQc',
+  'inQualityCheck',
+  'readyForRework',
+  'inRework',
+  'readyForShipping',
+]);
+
+const mergeCachedOrderItem = (updatedItem: ItemRow) => {
+  if (typeof window === 'undefined' || !updatedItem.orderId) return;
+  try {
+    const cacheKey = `${ORDER_CACHE_PREFIX}${updatedItem.orderId}`;
+    const raw = window.localStorage.getItem(cacheKey);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const order = parsed?.order;
+    if (!order || !Array.isArray(order.items)) return;
+
+    const mergedItems = order.items.map((item: ItemRow) => (
+      item.id === updatedItem.id
+        ? { ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId, assignedWorkerName: updatedItem.assignedWorkerName }
+        : item
+    ));
+    const stage = String(updatedItem.currentStage || updatedItem.workflowStatus || '');
+    const nextOrderStatus = order.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
+      ? 'inManufacturing'
+      : order.status;
+
+    window.localStorage.setItem(cacheKey, JSON.stringify({
+      ...parsed,
+      order: {
+        ...order,
+        status: nextOrderStatus,
+        items: mergedItems,
+      },
+      savedAt: new Date().toISOString(),
+    }));
+  } catch {
+    // Cache is only an instant-render hint; live API remains authoritative.
+  }
+};
+
 const bumpDashboardVersion = () => {
   if (typeof window === 'undefined') return;
   try {
@@ -1361,21 +1409,25 @@ function DashboardPageContent() {
     const mergeItem = (item: ItemRow) => item.id === updatedItem.id
       ? { ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId, assignedWorkerName: updatedItem.assignedWorkerName }
       : item;
+    const mergeOrderForItem = (order: OrderRow) => {
+      const hasItem = order.items.some((item) => item.id === updatedItem.id);
+      if (!hasItem) return order;
+      const stage = String(updatedItem.currentStage || updatedItem.workflowStatus || '');
+      return {
+        ...order,
+        status: order.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
+          ? 'inManufacturing'
+          : order.status,
+        items: order.items.map(mergeItem),
+      };
+    };
     setPayload((prev) => prev ? {
       ...prev,
-      allOrders: prev.allOrders.map((order) => ({
-        ...order,
-        items: order.items.map(mergeItem),
-      })),
-      codPendingOrders: prev.codPendingOrders.map((order) => ({
-        ...order,
-        items: order.items.map(mergeItem),
-      })),
-      prepaidPendingOrders: prev.prepaidPendingOrders.map((order) => ({
-        ...order,
-        items: order.items.map(mergeItem),
-      })),
+      allOrders: prev.allOrders.map(mergeOrderForItem),
+      codPendingOrders: prev.codPendingOrders.map(mergeOrderForItem),
+      prepaidPendingOrders: prev.prepaidPendingOrders.map(mergeOrderForItem),
     } : prev);
+    mergeCachedOrderItem(updatedItem);
   }, []);
 
   const applyInventoryPatch = useCallback((updatedRow: Partial<InventoryRow> | null | undefined) => {

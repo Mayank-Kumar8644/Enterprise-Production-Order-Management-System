@@ -210,7 +210,7 @@ export default function GenericItemDetailsPage() {
   const linePrice = Number(item?.linePrice || selectedPrice * Math.max(1, Number(item?.quantity || selectedVariant?.quantity || 1)));
 
   const timelineRows = useMemo(() => {
-    if (!item) return [] as Array<{ label: string; at?: string; worker?: string }>;
+    if (!item) return [] as Array<{ label: string; at?: string; atLabel?: string; worker?: string }>;
 
     const normalized = (Array.isArray(item.stageTimeline) ? item.stageTimeline : [])
       .filter((entry) => String(entry.stage || '').trim())
@@ -220,38 +220,23 @@ export default function GenericItemDetailsPage() {
         return { ...entry, stage };
       });
 
-    // onHold is stamped by when it was put on hold (startedAt), NOT its completedAt (= the resume time).
-    // Using completedAt would tie it with the resume row and stable-sort it BELOW "Resumed → …"; the
-    // hold must read between the held-from stage and the resume (… X → On Hold → Resumed → Y).
+    // onHold is stamped by when it was put on hold (startedAt), and rendered as a single
+    // duration row when completedAt exists.
     const stampOf = (entry: any) =>
       (entry?.stage === 'onHold' ? (entry.startedAt || entry.completedAt) : (entry?.completedAt || entry?.startedAt)) || '';
 
-    // Deduplicate by stage name, keeping the latest timestamp — EXCEPT inQualityCheck, where each
-    // pass is kept so its Accepted/Rejected outcome shows (a reworked item is QC'd more than once).
-    const bestByStage = new Map<string, any>();
-    normalized.forEach((entry) => {
-      // inQualityCheck (each QC pass) and onHold (each hold cycle) keyed by timestamp so every one
-      // shows; all other stages collapse to their latest entry.
-      const key = (entry.stage === 'inQualityCheck' || entry.stage === 'onHold')
-        ? `${entry.stage}|${stampOf(entry)}`
-        : entry.stage;
-      const existing = bestByStage.get(key);
-      if (!existing) {
-        bestByStage.set(key, entry);
-      } else {
-        const stamp = Date.parse(stampOf(entry)) || 0;
-        const existStamp = Date.parse(stampOf(existing)) || 0;
-        if (stamp > existStamp) {
-          bestByStage.set(key, entry);
-        }
-      }
-    });
+    const formatTimelineRange = (entry: any) => {
+      const started = entry?.startedAt ? formatDateTime(entry.startedAt) : '';
+      const completed = entry?.completedAt ? formatDateTime(entry.completedAt) : '';
+      if (started && completed) return `${started} to ${completed}`;
+      return completed || started || '';
+    };
 
-    const rows: Array<{ label: string; at?: string; worker?: string }> = [
+    const rows: Array<{ label: string; at?: string; atLabel?: string; worker?: string }> = [
       { label: 'Created At', at: item.createdAt },
     ];
 
-    const sorted = Array.from(bestByStage.values())
+    const sorted = normalized
       .sort((a, b) => {
         const aTime = Date.parse(stampOf(a));
         const bTime = Date.parse(stampOf(b));
@@ -273,14 +258,9 @@ export default function GenericItemDetailsPage() {
       rows.push({
         label,
         at: String(stampOf(entry)),
+        atLabel: formatTimelineRange(entry),
         worker: formatTimelineActorLabel(entry),
       });
-      // A resolved hold renders as two separate rows: "On Hold" (above) and "Resumed". The stage it
-      // resumed to is its own normal row — nothing combined. (Older data's `resumedFromHold` flag on
-      // that stage row is now ignored and renders plainly.)
-      if (entry.stage === 'onHold' && entry.completedAt) {
-        rows.push({ label: 'Resumed', at: String(entry.completedAt), worker: '' });
-      }
     });
 
     return rows;
@@ -457,7 +437,7 @@ export default function GenericItemDetailsPage() {
                       <li key={`${item?.id || itemId}-timeline-${index}`}>
                         <div>
                           <strong>{row.label}</strong>
-                          {row.at ? <span className="field-hint">{formatDateTime(row.at)}</span> : null}
+                          {row.at ? <span className="field-hint">{row.atLabel || formatDateTime(row.at)}</span> : null}
                           {row.worker ? <span className="field-hint">{row.worker}</span> : null}
                         </div>
                       </li>
