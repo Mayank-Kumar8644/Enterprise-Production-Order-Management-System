@@ -917,7 +917,7 @@ Order-level, admin/manager, mirrors Cancel but reversible. New stage/status valu
 
 > APK build #2 (versionCode 6 / 1.6.0): `cd app/android && ./gradlew assembleRelease` → installed via `adb install -r`. Web deployed via push to `main`.
 
-### 20.5 Fix — Resume is now strictly whole-ORDER (2026-06-08, web only, NOT yet pushed)
+### 20.5 Fix — Resume is now strictly whole-ORDER (2026-06-08, web, pushed `f5378ca`)
 Client report: resuming **one** item from the Hold tab left the sibling on hold, so the order still
 read "On Hold" for both, and the item's Product Status History showed "Resumed → Ready for QC" while
 the order/sibling still showed onHold (looked like it "flipped back to onHold"). Root cause: the order
