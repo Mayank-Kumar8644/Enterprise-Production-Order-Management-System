@@ -996,3 +996,50 @@ Follow-up fixes after live testing surfaced instability:
 - **Removed the "Send Selected to Cutting/QC" Hold-tab buttons** (user didn't want them). Backend
   `releaseHeldItemsInDb` still supports those targets but no UI triggers them. Resume + Remove from Hold remain.
 
+## 21. Session 2026-06-09 — Inventory Check routing bugs (cutting never deducts, QC one-by-one)
+
+Client report: the Inventory Check tab is very buggy — items sent for cutting/QC "go then come back",
+sending for **cutting** wrongly matched & deducted inventory, and bulk **Send for QC** over rows that
+share a SKU+size with insufficient stock did nothing. Three fixes (web `tsc`+`next build` pass;
+migration applied live; **pushed to `main`** = Vercel deploy. No APK — app reads stage via API).
+
+### 21.1 Root causes
+- **"Send for Cutting" deducted stock.** `routeManufacturingItem` (`app/dashboard/page.tsx`) computed an
+  exact-size inventory candidate for BOTH targets and sent `useInventory:!!candidate` even for cutting,
+  so cutting deducted stock + showed "inventory matched". Cutting should never consult/consume stock.
+- **Bulk "Send for QC" with shared insufficient stock aborted the whole batch (the "come back" bug).**
+  Client `bulkRouteManufacturingItems` checked each row's stock **independently** — two rows with the
+  same SKU+size both saw "stock=1" and both claimed it (over-promise). The RPC
+  `indubindu_bulk_route_items` runs as ONE transaction and **`raise`d** when a row's variant hit 0, so
+  it routed the first and rolled back the rest. Combined with the optimistic UI removing the rows first,
+  rows visibly left then reappeared. (The dashboard reads LIVE `order_items`, so it was never a stale
+  snapshot — confirmed.)
+
+### 21.2 Fixes
+- **Cutting never touches inventory**, enforced in 3 places: client `routeManufacturingItem` (no
+  candidate lookup / `useInventory:false` for `readyForCutting`); server `updateItemInDb` inventory-
+  decision branch (`useInventory = routedStage==='readyForQc' ? !!payload.useInventory : false`); and
+  the RPC (`if next_stage='readyForCutting' then use_inventory:=false`). Bulk cutting never deducts
+  regardless of stock.
+- **QC deducts EXACTLY ONE unit** per item (each order item = one piece): client sends
+  `inventoryQuantityUsed:1`; RPC sets `used_quantity:=1`.
+- **Bulk QC one-by-one with skip** (req): client pre-allocates available units across the selected QC
+  rows via a running `remainingById` map (no two rows claim the same unit; unallocated rows are left
+  selected & untouched in Inventory Check). RPC now **SKIPS** (`continue`) a QC row whose variant is
+  missing/out-of-stock (incl. exhausted earlier in the same batch) instead of raising — and also skips
+  (idempotently) rows already at/past the decision point — so one bad row can't roll back the batch.
+  RPC returns only the actually-routed rows; the client reconciles selection + optimistic inventory
+  deduction off that returned set (aggregated per variant).
+- **Migration `20260608140000_bulk_route_skip_and_no_cutting_inventory.sql`** — `CREATE OR REPLACE` of
+  `indubindu_bulk_route_items` with the above. **Applied to live DB** via `scripts/apply-sql.mjs`.
+
+### 21.3 Verification (live DB, rolled-back transactions)
+- Cutting (even with client wrongly sending `useInventory:true` + an inventoryId): item→readyForCutting,
+  `inventory_used=false`, variant qty unchanged. **PASS.**
+- 2 confirmed items sharing 1 unit, both bulk-routed to QC: exactly ONE returned/routed + variant 1→0,
+  the other stays `confirmed` (in Inventory Check). **PASS** (req #5).
+- Bulk QC with 0 stock: 0 routed, no batch error. **PASS.**
+- Bulk cutting with stock present: all routed, zero deduction. **PASS.**
+
+> Deployed: pushed to `main` (Vercel). Commit `2b7bcdc`.
+
