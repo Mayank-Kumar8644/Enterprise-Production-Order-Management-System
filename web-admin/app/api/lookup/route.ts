@@ -127,10 +127,19 @@ export async function GET(request: Request) {
     if (directOrder) orderCandidates.add(directOrder);
     if (parsedPair?.orderId) orderCandidates.add(parsedPair.orderId);
 
+    // Resolve helpers that never throw — a single bad candidate (or a transient enrichment error) must
+    // not abort the whole lookup and make the app report "no matching item" for a code that exists.
+    const tryItem = async (candidate: string) => {
+      try { return await getItemFromDb(candidate); } catch { return null; }
+    };
+    const tryOrder = async (orderId: string) => {
+      try { return await getOrderDetailsFromDb(orderId); } catch { return null; }
+    };
+
     // 1. If it doesn't look like an item but has order candidates, look up order first
     if (!parsedPair && orderCandidates.size > 0) {
       for (const orderId of orderCandidates) {
-        const resolvedOrder = await getOrderDetailsFromDb(orderId);
+        const resolvedOrder = await tryOrder(orderId);
         if (resolvedOrder?.order) {
           return ok({
             type: 'order',
@@ -143,7 +152,7 @@ export async function GET(request: Request) {
 
     // 2. Look up items
     for (const candidate of itemCandidates) {
-      const resolvedItem = await getItemFromDb(candidate);
+      const resolvedItem = await tryItem(candidate);
       if (resolvedItem?.id) {
         const resolvedBarcode = String(resolvedItem.barcode || candidate).trim();
         return ok({
@@ -156,7 +165,7 @@ export async function GET(request: Request) {
 
     // 3. Fallback: look up orders if not done yet
     for (const orderId of orderCandidates) {
-      const resolvedOrder = await getOrderDetailsFromDb(orderId);
+      const resolvedOrder = await tryOrder(orderId);
       if (resolvedOrder?.order) {
         return ok({
           type: 'order',

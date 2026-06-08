@@ -4979,8 +4979,6 @@ function DashboardPageContent() {
                   <div className="action-row" style={{ marginBottom: 12 }}>
                     <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
                     <button className="solid-btn" onClick={() => void bulkReleaseHeldItems('resume')} disabled={saving || !selectedManufacturingItemIds.length}>Resume Selected ({selectedManufacturingItemIds.length})</button>
-                    <button className="ghost-btn" onClick={() => void bulkReleaseHeldItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to Cutting ({selectedManufacturingItemIds.length})</button>
-                    <button className="ghost-btn" onClick={() => void bulkReleaseHeldItems('readyForQc')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to QC ({selectedManufacturingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void bulkClearResolvedHolds()} disabled={saving || !selectedManufacturingItemIds.length}>Remove from Hold ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}

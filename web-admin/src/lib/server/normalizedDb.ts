@@ -2543,7 +2543,15 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
     // stays in the timeline, the wage trigger's pay-once-per-role rule means a DIFFERENT worker who
     // finishes that same stage after resume is NOT paid again for it.
     orderPatch.status = 'onHold';
-    orderPatch.raw = mergeRaw(existingOrder?.raw, { heldFromStatus: normalizeText(existingOrder?.status) || 'inManufacturing' });
+    // Capture the pre-hold status to restore on resume. If the order is somehow ALREADY onHold (double
+    // hold), keep the originally-captured status — otherwise we'd record 'onHold' as the restore target
+    // and strand the order onHold forever.
+    const priorOrderStatus = normalizeText(existingOrder?.status);
+    orderPatch.raw = mergeRaw(existingOrder?.raw, {
+      heldFromStatus: priorOrderStatus === 'onHold'
+        ? (normalizeText(existingOrder?.raw?.heldFromStatus) || 'inManufacturing')
+        : (priorOrderStatus || 'inManufacturing'),
+    });
 
     // Where each held item resumes to:
     //  - A ready/queue stage stays put (resume to the same stage).
@@ -2653,6 +2661,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
           heldFromStage,
           heldWorkerId: assignedWorkerId,
           heldWorkerName: currentRaw.assignedWorkerName || null,
+          holdResolvedPending: false, // a re-held item is no longer a "resumed, pending removal" row
           assignedWorkerId: null,
           assignedWorkerName: null,
         });
@@ -2695,7 +2704,12 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
         // (or not) exactly like any other transition — nothing special to mis-handle.
         const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
         if (holdEntry) holdEntry.completedAt = now;
-        timeline.push({ stage: target, startedAt: now });
+        // If the item was held WHILE SITTING in a ready/queue stage, that stage's entry is still open —
+        // returning to it must NOT push a duplicate (a duplicate hides the original "in queue since"
+        // timestamp behind the resume time). Only push a fresh entry when resuming FORWARD to a stage
+        // the item isn't already open in (e.g. held mid-stitching → new readyForQc queue entry).
+        const hasOpenTarget = timeline.some((e: any) => normalizeText(e.stage) === target && !e.completedAt);
+        if (!hasOpenTarget) timeline.push({ stage: target, startedAt: now });
 
         // readyForRework is the only ready stage that legitimately keeps a worker (rework gating);
         // restore the original tailor there. All other ready stages stay unassigned.
@@ -3101,37 +3115,45 @@ export async function getItemFromDb(itemId: string) {
     || normalizeText(exact.sku);
   const itemSize = normalizeSize(exact.size);
 
-  // Enrich with order-level data (customer name, phone, status) + the inventory custom size in parallel
+  // The base item (what the scanner truly needs) must ALWAYS be returned once a row is found. The
+  // order/inventory enrichment below is best-effort: if any enrichment query errors (missing column,
+  // transient DB issue, etc.) we MUST NOT let it throw, or the whole /lookup fails and the app shows
+  // a misleading "no matching item found" for an item that exists. So enrich inside try/catch.
+  const mapped = mapDbItem(exact);
   const orderId = normalizeText(exact.order_id);
-  const [mapped, orderResult, variantResult] = await Promise.all([
-    Promise.resolve(mapDbItem(exact)),
-    orderId && supabase
-      ? supabase.from('indubindu_orders').select('customer_name, customer_phone, status, payment_type, order_notes').eq('id', orderId).maybeSingle()
-      : Promise.resolve({ data: null }),
-    catalogCode && supabase
-      ? supabase.from('indubindu_inventory_variants').select('size, custom_size').eq('product_code', catalogCode)
-      : Promise.resolve({ data: null }),
-  ]);
+  try {
+    const [orderResult, variantResult] = await Promise.all([
+      orderId && supabase
+        ? supabase.from('indubindu_orders').select('customer_name, customer_phone, status, payment_type, order_notes').eq('id', orderId).maybeSingle()
+        : Promise.resolve({ data: null }),
+      catalogCode && supabase
+        ? supabase.from('indubindu_inventory_variants').select('size, custom_size').eq('product_code', catalogCode)
+        : Promise.resolve({ data: null }),
+    ]);
 
-  const variantRows = ((variantResult as any)?.data || []) as Array<{ size?: string; custom_size?: string }>;
-  const sizeMatch = variantRows.find(
-    (variant) => normalizeSize(variant.size) === itemSize && normalizeText(variant.custom_size),
-  );
-  const customSize = sizeMatch ? normalizeText(sizeMatch.custom_size) || undefined : undefined;
+    const variantRows = ((variantResult as any)?.data || []) as Array<{ size?: string; custom_size?: string }>;
+    const sizeMatch = variantRows.find(
+      (variant) => normalizeSize(variant.size) === itemSize && normalizeText(variant.custom_size),
+    );
+    const customSize = sizeMatch ? normalizeText(sizeMatch.custom_size) || undefined : undefined;
 
-  const orderRow = (orderResult as any)?.data;
-  if (!orderRow) return customSize ? { ...mapped, customSize } : mapped;
-  const raw = exact?.raw && typeof exact.raw === 'object' ? exact.raw as Record<string, any> : {};
-  return {
-    ...mapped,
-    customSize,
-    customer: normalizeText(raw.customer || raw.customerName || orderRow.customer_name) || '',
-    customerPhone: normalizeText(raw.customerPhone || orderRow.customer_phone) || undefined,
-    orderStatus: normalizeText(orderRow.status) as any || mapped.orderStatus,
-    // The human "order note" (Shopify order.note) lives on the order, not the line item. Ship it on the
-    // item payload so the app shows it instantly (no second /orders/:id round trip) — same as item notes.
-    orderNotes: normalizeText(orderRow.order_notes) || undefined,
-  };
+    const orderRow = (orderResult as any)?.data;
+    if (!orderRow) return customSize ? { ...mapped, customSize } : mapped;
+    const raw = exact?.raw && typeof exact.raw === 'object' ? exact.raw as Record<string, any> : {};
+    return {
+      ...mapped,
+      customSize,
+      customer: normalizeText(raw.customer || raw.customerName || orderRow.customer_name) || '',
+      customerPhone: normalizeText(raw.customerPhone || orderRow.customer_phone) || undefined,
+      orderStatus: normalizeText(orderRow.status) as any || mapped.orderStatus,
+      // The human "order note" (Shopify order.note) lives on the order, not the line item. Ship it on the
+      // item payload so the app shows it instantly (no second /orders/:id round trip) — same as item notes.
+      orderNotes: normalizeText(orderRow.order_notes) || undefined,
+    };
+  } catch (enrichErr) {
+    console.warn('[getItemFromDb] enrichment failed, returning base item:', (enrichErr as Error).message);
+    return mapped;
+  }
 }
 
 const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 1000) => {
@@ -4013,7 +4035,10 @@ export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
     // row), then push the destination as a CLEAN ordinary stage entry (no combined resumedFromHold flag).
     const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
     if (holdEntry) holdEntry.completedAt = now;
-    timeline.push({ stage: dest, startedAt: now });
+    // Don't push a duplicate stage entry if the item is already open in `dest` (held while in a queue
+    // stage) — that would hide the original timestamp behind the resume time. See the resume action.
+    const hasOpenDest = timeline.some((e: any) => normalizeText(e.stage) === dest && !e.completedAt);
+    if (!hasOpenDest) timeline.push({ stage: dest, startedAt: now });
 
     const restoreWorker = dest === 'readyForRework';
     // 'resume' returns to the pre-hold queue → keep visible in the Hold tab as "Resumed" until cleared.

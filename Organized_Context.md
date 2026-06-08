@@ -970,3 +970,29 @@ Three follow-ups from the user (all web-only, no migration, no APK):
   selects/deselects **every item of that order** (since Hold/Resume/Remove are whole-order). Other tabs
   keep per-item selection. The "Toggle Selection" (select-all) button already existed.
 
+### 20.7 Hold/Resume hardening + lookup resilience (2026-06-08, web, pushed)
+Follow-up fixes after live testing surfaced instability:
+- **Resume no longer deletes the original ready-stage timestamp.** When an item was held WHILE sitting
+  in a ready/queue stage (e.g. readyForQc), the old resume pushed a *duplicate* `{stage: readyForQc}`
+  entry; the history renderer dedups by stage keeping the latest, so the original "in queue since"
+  timestamp got hidden behind the resume time. Both resume paths (`updateOrderInDb` resume +
+  `releaseHeldItemsInDb`) now only push a fresh stage entry when the item ISN'T already open in that
+  stage (`hasOpenTarget`/`hasOpenDest` guard) — held-in-queue returns to its existing open entry
+  (timestamp preserved); held-mid-work still moves forward to a new ready entry. **Live data fix:**
+  removed the 2 old duplicate `resumedFromHold` readyForQc entries from order 900148928's items (backup
+  `scripts/data/holdresume_dup_cleanup_backup_*.json`); their Ready-For-Qc now shows the original Jun-3
+  time. No wage impact (ready stages unpaid; QC events untouched).
+- **Double-hold can't strand an order.** HOLD now preserves the original `heldFromStatus` if the order is
+  somehow already `onHold` (was overwriting it with `onHold` → resume would restore to `onHold` forever).
+  Re-holding a resumed item also clears its `holdResolvedPending` flag.
+- **`/lookup` resilience — fixes app "no matching item found" failure mode.** The app shows
+  "No matching item or order was found" on ANY `/lookup` error (it swallows the exception). In
+  `getItemFromDb` the order/inventory enrichment ran in a `Promise.all` that, if any sub-query errored,
+  threw and **discarded a found item**. Now the base item is mapped first and the enrichment runs in
+  try/catch (returns the base item on failure) — a found item is ALWAYS returned. The lookup route also
+  wraps each `getItemFromDb`/`getOrderDetailsFromDb` call so one bad candidate can't 500 the whole lookup.
+  (Root cause of the user's report not definitively reproduced — these are defensive hardening; if it
+  persists, need the specific QR/worker-role/mode.)
+- **Removed the "Send Selected to Cutting/QC" Hold-tab buttons** (user didn't want them). Backend
+  `releaseHeldItemsInDb` still supports those targets but no UI triggers them. Resume + Remove from Hold remain.
+
