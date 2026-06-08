@@ -279,6 +279,18 @@ const ORDER_CACHE_PREFIX = 'indubindu:web-admin:order-cache:';
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
 const DASHBOARD_VERSION_KEY = 'indubindu:web-admin:dashboard-version';
 
+const ITEM_STAGES_AFTER_INVENTORY_CHECK = new Set([
+  'readyForCutting',
+  'inCutting',
+  'readyForStitching',
+  'inStitching',
+  'readyForQc',
+  'inQualityCheck',
+  'readyForRework',
+  'inRework',
+  'readyForShipping',
+]);
+
 const readCachedJson = <T,>(key: string): T | null => {
   if (typeof window === 'undefined') return null;
   try {
@@ -288,6 +300,26 @@ const readCachedJson = <T,>(key: string): T | null => {
   } catch {
     return null;
   }
+};
+
+const isCacheFreshForDashboardVersion = (savedAt?: string) => {
+  if (typeof window === 'undefined') return true;
+  const version = Number(window.localStorage.getItem(DASHBOARD_VERSION_KEY) || 0);
+  if (!version) return true;
+  const savedAtMs = Date.parse(String(savedAt || ''));
+  return Number.isFinite(savedAtMs) && savedAtMs >= version;
+};
+
+const readCachedOrderPayload = (key: string): OrderDetailsPayload | null => {
+  const cached = readCachedJson<OrderDetailsPayload & { savedAt?: string }>(key);
+  if (!cached) return null;
+  if (isCacheFreshForDashboardVersion(cached.savedAt)) return cached;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage cleanup failures.
+  }
+  return null;
 };
 
 const writeCachedJson = (key: string, value: unknown) => {
@@ -311,13 +343,15 @@ const writeCachedJson = (key: string, value: unknown) => {
   }
 };
 
-const bumpDashboardVersion = () => {
-  if (typeof window === 'undefined') return;
+const bumpDashboardVersion = (stamp = Date.now()) => {
+  if (typeof window === 'undefined') return new Date(stamp).toISOString();
+  const iso = new Date(stamp).toISOString();
   try {
-    window.localStorage.setItem(DASHBOARD_VERSION_KEY, String(Date.now()));
+    window.localStorage.setItem(DASHBOARD_VERSION_KEY, String(stamp));
   } catch {
     // Ignore storage errors.
   }
+  return iso;
 };
 
 const DASHBOARD_CACHE_KEY = 'indubindu:web-admin:dashboard-cache';
@@ -376,7 +410,7 @@ const updateDashboardCache = (updatedOrder: OrderRow) => {
   }
 };
 
-const updateDashboardCacheWithItem = (updatedItem: ItemRow) => {
+const updateDashboardCacheWithItem = (updatedItem: ItemRow, savedAt = new Date().toISOString()) => {
   if (typeof window === 'undefined') return;
   try {
     const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
@@ -389,14 +423,21 @@ const updateDashboardCacheWithItem = (updatedItem: ItemRow) => {
       if (Array.isArray(payload.allOrders)) {
         payload.allOrders = payload.allOrders.map((o: any) => {
           if (o.id === updatedItem.orderId) {
+            const stage = String(updatedItem.currentStage || updatedItem.workflowStatus || '');
             return {
               ...o,
-              items: o.items ? o.items.map((item: any) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item) : [updatedItem]
+              status: o.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
+                ? 'inManufacturing'
+                : o.status,
+              items: o.items ? o.items.map((item: any) => item.id === updatedItem.id
+                ? { ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId, assignedWorkerName: updatedItem.assignedWorkerName }
+                : item) : [updatedItem]
             };
           }
           return o;
         });
       }
+      parsed.savedAt = savedAt;
       
       window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(parsed));
     }
@@ -411,7 +452,7 @@ export default function OrderDetailsPage() {
   const params = useParams<{ orderId: string }>();
   const orderId = String(params?.orderId || '').trim();
   const stateId = getWebStateId();
-  const [cachedOrder] = useState(() => readCachedJson<OrderDetailsPayload>(`${ORDER_CACHE_PREFIX}${orderId}`));
+  const [cachedOrder] = useState(() => readCachedOrderPayload(`${ORDER_CACHE_PREFIX}${orderId}`));
 
   const [loading, setLoading] = useState(!cachedOrder?.order);
   const [saving, setSaving] = useState(false);
@@ -475,12 +516,31 @@ export default function OrderDetailsPage() {
 
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
     if (!updatedItem?.id) return;
-    setOrder((prev) => prev ? {
-      ...prev,
-      items: prev.items.map((item) => item.id === updatedItem.id ? { ...item, ...updatedItem } : item),
-    } : prev);
-    updateDashboardCacheWithItem(updatedItem);
-  }, []);
+    const cacheSavedAt = bumpDashboardVersion();
+    const mergeOrder = (prev: OrderRow) => {
+      const stage = String(updatedItem.currentStage || updatedItem.workflowStatus || '');
+      return {
+        ...prev,
+        status: prev.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
+          ? 'inManufacturing'
+          : prev.status,
+        items: prev.items.map((item) => item.id === updatedItem.id
+          ? { ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId, assignedWorkerName: updatedItem.assignedWorkerName }
+          : item),
+      };
+    };
+    const nextOrder = order ? mergeOrder(order) : null;
+    setOrder((prev) => prev ? mergeOrder(prev) : prev);
+    if (nextOrder) {
+      writeCachedJson(`${ORDER_CACHE_PREFIX}${orderId}`, {
+        order: nextOrder,
+        readyInventory,
+        workers,
+        savedAt: cacheSavedAt,
+      });
+    }
+    updateDashboardCacheWithItem(updatedItem, cacheSavedAt);
+  }, [order, orderId, readyInventory, workers]);
 
   const loadOrder = useCallback(async (options?: { background?: boolean }) => {
     if (!orderId) return;

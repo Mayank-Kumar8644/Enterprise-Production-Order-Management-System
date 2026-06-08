@@ -490,13 +490,52 @@ const mergeCachedOrderItem = (updatedItem: ItemRow) => {
   }
 };
 
-const bumpDashboardVersion = () => {
-  if (typeof window === 'undefined') return;
+const updateDashboardCacheWithItem = (updatedItem: ItemRow, savedAt = new Date().toISOString()) => {
+  if (typeof window === 'undefined' || !updatedItem?.id) return;
   try {
-    window.localStorage.setItem(DASHBOARD_VERSION_KEY, String(Date.now()));
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.payload || typeof parsed.payload !== 'object') return;
+
+    const mergeItem = (item: ItemRow) => item.id === updatedItem.id
+      ? { ...item, ...updatedItem, assignedWorkerId: updatedItem.assignedWorkerId, assignedWorkerName: updatedItem.assignedWorkerName }
+      : item;
+    const mergeOrderForItem = (order: OrderRow) => {
+      const hasItem = Array.isArray(order.items) && order.items.some((item) => item.id === updatedItem.id);
+      if (!hasItem) return order;
+      const stage = String(updatedItem.currentStage || updatedItem.workflowStatus || '');
+      return {
+        ...order,
+        status: order.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
+          ? 'inManufacturing'
+          : order.status,
+        items: order.items.map(mergeItem),
+      };
+    };
+
+    parsed.payload = {
+      ...parsed.payload,
+      allOrders: Array.isArray(parsed.payload.allOrders) ? parsed.payload.allOrders.map(mergeOrderForItem) : parsed.payload.allOrders,
+      codPendingOrders: Array.isArray(parsed.payload.codPendingOrders) ? parsed.payload.codPendingOrders.map(mergeOrderForItem) : parsed.payload.codPendingOrders,
+      prepaidPendingOrders: Array.isArray(parsed.payload.prepaidPendingOrders) ? parsed.payload.prepaidPendingOrders.map(mergeOrderForItem) : parsed.payload.prepaidPendingOrders,
+    };
+    parsed.savedAt = savedAt;
+    window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Cache is only a fast-render hint; live API remains authoritative.
+  }
+};
+
+const bumpDashboardVersion = (stamp = Date.now()) => {
+  if (typeof window === 'undefined') return new Date(stamp).toISOString();
+  const iso = new Date(stamp).toISOString();
+  try {
+    window.localStorage.setItem(DASHBOARD_VERSION_KEY, String(stamp));
   } catch {
     // Ignore storage failures.
   }
+  return iso;
 };
 
 const WORKER_REQUIRED_STAGES = new Set([
@@ -874,6 +913,8 @@ function DashboardPageContent() {
   const [inventorySizeDraft, setInventorySizeDraft] = useState<Record<string, string>>({});
   const [savingInventoryRowIds, setSavingInventoryRowIds] = useState<Record<string, boolean>>({});
   const [savingInventoryBulk, setSavingInventoryBulk] = useState(false);
+  const [routingInventoryItemIds, setRoutingInventoryItemIds] = useState<Record<string, boolean>>({});
+  const routingInventoryItemIdsRef = useRef<Record<string, boolean>>({});
   const [searchDraft, setSearchDraft] = useState('');
   const [search, setSearch] = useState('');
   const activeOrdersRequestKeyRef = useRef('');
@@ -1394,6 +1435,7 @@ function DashboardPageContent() {
 
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
     if (!updatedItem?.id) return;
+    const cacheSavedAt = bumpDashboardVersion();
     setItemStageDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.currentStage }));
     setItemSizeDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.size || '' }));
     setItemNoteDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.itemNotes || '' }));
@@ -1428,6 +1470,7 @@ function DashboardPageContent() {
       prepaidPendingOrders: prev.prepaidPendingOrders.map(mergeOrderForItem),
     } : prev);
     mergeCachedOrderItem(updatedItem);
+    updateDashboardCacheWithItem(updatedItem, cacheSavedAt);
   }, []);
 
   const applyInventoryPatch = useCallback((updatedRow: Partial<InventoryRow> | null | undefined) => {
@@ -2122,8 +2165,10 @@ function DashboardPageContent() {
 
   const routeFromInventoryCheck = useCallback(async (item: ItemRow, nextStage: 'readyForCutting' | 'readyForQc') => {
     if (!ensureWritableState()) return;
+    if (routingInventoryItemIdsRef.current[item.id]) return;
 
-    setSaving(true);
+    routingInventoryItemIdsRef.current = { ...routingInventoryItemIdsRef.current, [item.id]: true };
+    setRoutingInventoryItemIds((prev) => ({ ...prev, [item.id]: true }));
     setError(null);
     try {
       const result = await routeManufacturingItem(item, nextStage);
@@ -2140,7 +2185,12 @@ function DashboardPageContent() {
       setError(message);
       showNotice('error', message, { durationMs: 5000 });
     } finally {
-      setSaving(false);
+      setRoutingInventoryItemIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        routingInventoryItemIdsRef.current = next;
+        return next;
+      });
     }
   }, [ensureWritableState, routeManufacturingItem, showNotice]);
 
@@ -3685,21 +3735,9 @@ function DashboardPageContent() {
   };
 
   const openOrderDetails = useCallback((orderId: string) => {
-    const selectedOrder = ordersList?.orders.find((entry) => entry.id === orderId) || payload?.allOrders.find((entry) => entry.id === orderId);
-    if (selectedOrder && typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(
-          `indubindu:web-admin:order-cache:${orderId}`,
-          JSON.stringify({
-            order: selectedOrder,
-            readyInventory: [],
-            savedAt: new Date().toISOString(),
-          })
-        );
-      } catch {
-        // Ignore session storage errors.
-      }
-    }
+    // Do not seed the detail cache from a list row: after inventory routing, a list row can be older
+    // than the just-mutated item/order and would flash `confirmed` before the live fetch arrives.
+    // Existing fresh order caches are left intact; stale caches are ignored by the detail page.
     void apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(orderId)}`, stateId)
       .then((details) => {
         if (typeof window === 'undefined') return;
@@ -3717,7 +3755,7 @@ function DashboardPageContent() {
       });
     void router.prefetch(`/dashboard/orders/${encodeURIComponent(orderId)}`);
     router.push(`/dashboard/orders/${encodeURIComponent(orderId)}`);
-  }, [router, payload, ordersList, stateId]);
+  }, [router, stateId]);
 
   const openWorkerDetails = useCallback((worker: any) => {
     if (typeof window !== 'undefined') {
@@ -5093,6 +5131,7 @@ function DashboardPageContent() {
                           && normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(entry.size)
                           && Number(inv.quantity || 0) > 0
                         );
+                        const isRoutingInventoryItem = !!routingInventoryItemIds[entry.id];
                         return (
                           <tr key={entry.id} className={manufacturingTab === 'pending' && entry.qrDownloadedAt ? 'qr-downloaded-row' : undefined}>
                             {['pending', 'qr', 'qc', 'all', 'hold'].includes(manufacturingTab) ? (
@@ -5188,9 +5227,13 @@ function DashboardPageContent() {
                               <td>
                               {manufacturingTab === 'qr' ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                                  <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={saving}>Send for Cutting</button>
+                                  <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={isRoutingInventoryItem}>
+                                    {isRoutingInventoryItem ? 'Sending...' : 'Send for Cutting'}
+                                  </button>
                                   {exactInventoryMatch ? (
-                                    <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={saving}>Send for QC</button>
+                                    <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={isRoutingInventoryItem}>
+                                      {isRoutingInventoryItem ? 'Sending...' : 'Send for QC'}
+                                    </button>
                                   ) : null}
                                 </div>
                               ) : null}

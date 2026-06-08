@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-09 (see §22 — newest session).
+> already says. Last refreshed: 2026-06-09 (see §23 — newest session).
 
 ---
 
@@ -1095,3 +1095,45 @@ User requested web Product Status History to match the app: a held item should s
 clear `from to to` duration, not a separate "Resumed" row. The order and item history renderers now keep
 `onHold` as one row using `startedAt to completedAt`; the resumed target stage still appears as the next
 normal stage row. This is display-only; timeline data and wages are unchanged.
+
+## 23. Session 2026-06-09 — Inventory Check cache bounce + parallel row routing
+
+Client report: Inventory Check still bounced visually. Opening an order showed parent/item status changing
+from `confirmed` to `inManufacturing` / `readyForCutting` in front of the user, and clicking one
+`Send for Cutting` greyed all other Inventory Check buttons. After the 75s dashboard poll the data looked
+correct, which pointed at local cache/selective-refresh state, not the DB transition itself.
+
+### 23.1 Root causes
+- **Stale order detail cache replayed old `confirmed` snapshots.** The order detail page loaded
+  `indubindu:web-admin:order-cache:<orderId>` immediately and only later replaced it with live API data.
+  That cache was not checked against the dashboard mutation version, so a stale order could flash on every
+  open until the live fetch arrived.
+- **Dashboard `openOrderDetails` seeded the detail cache from list rows.** If the row/list was stale, it
+  overwrote the cache right before navigating, creating the repeated "changes in front of my eyes" effect.
+- **Item patches were not immediately written into the dashboard cache.** React state updated, but if the
+  user navigated quickly the persisted dashboard/order cache could still contain the old `confirmed` shape.
+- **Inventory Check row buttons used global `saving`.** One row action disabled every other Send button,
+  blocking smooth one-by-one/parallel routing.
+- **Live data had old parent-status drift.** Audit found 24 orders where a child item was already beyond
+  Inventory Check while parent `orders.status` still read `confirmed`.
+
+### 23.2 Fixes
+- Order detail cache is now version-gated against `indubindu:web-admin:dashboard-version`; stale caches are
+  ignored/removed instead of shown. Better a tiny spinner than replaying a wrong status.
+- Dashboard no longer pre-seeds order detail cache from list rows; it only prefetches live details and lets
+  the detail page use an existing fresh cache or live fetch.
+- `applyItemPatch` now bumps the local dashboard version and immediately patches both:
+  - per-order detail cache (`order-cache:<orderId>`)
+  - dashboard cache (`dashboard-cache`)
+  including the parent order status change `confirmed -> inManufacturing` when an item reaches a stage after
+  Inventory Check.
+- Inventory Check now tracks per-row routing state (`routingInventoryItemIds`) instead of global `saving`.
+  Clicking one `Send for Cutting` only disables that row; other rows can be clicked in parallel. A ref guards
+  same-row double-clicks before React re-renders.
+- Live repaired the 24 existing stale parent orders with the same reconciliation rule used by the code and
+  bumped the dashboard refresh signal (`order-status-bulk-reconcile`). Follow-up audit returned
+  `stale_count: 0`.
+
+### 23.3 Verification
+- Live DB audit: `confirmed` parent + progressed child mismatch count is now 0.
+- Web verification should include `npm run lint` + `npm run build` before pushing.
