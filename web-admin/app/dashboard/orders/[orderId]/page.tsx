@@ -192,7 +192,11 @@ const formatStageLabel = (value?: string) => {
     .replace(/^./, (match) => match.toUpperCase());
 };
 
-const timelineStamp = (entry: StageTimelineEntry) => entry.completedAt || entry.startedAt || '';
+// onHold is stamped by when it was put on hold (startedAt), NOT its completedAt (= the resume time).
+// Using completedAt would tie it with the resume row and stable-sort it BELOW "Resumed → …"; the hold
+// must read between the held-from stage and the resume (… X → On Hold → Resumed → Y).
+const timelineStamp = (entry: StageTimelineEntry) =>
+  (entry.stage === 'onHold' ? (entry.startedAt || entry.completedAt) : (entry.completedAt || entry.startedAt)) || '';
 
 const formatTimelineStamp = (entry: StageTimelineEntry) => {
   const stamp = timelineStamp(entry);

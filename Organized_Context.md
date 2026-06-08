@@ -917,3 +917,29 @@ Order-level, admin/manager, mirrors Cancel but reversible. New stage/status valu
 
 > APK build #2 (versionCode 6 / 1.6.0): `cd app/android && ./gradlew assembleRelease` → installed via `adb install -r`. Web deployed via push to `main`.
 
+### 20.5 Fix — Resume is now strictly whole-ORDER (2026-06-08, web only, NOT yet pushed)
+Client report: resuming **one** item from the Hold tab left the sibling on hold, so the order still
+read "On Hold" for both, and the item's Product Status History showed "Resumed → Ready for QC" while
+the order/sibling still showed onHold (looked like it "flipped back to onHold"). Root cause: the order
+page `resume` action already loops **all** items (verified correct in live DB — order 900148928 fully
+resumed: both items `readyForQc`, order `inManufacturing`, hold metadata cleared), but the Hold-tab
+`releaseHeldItemsInDb('resume', …)` only touched the **explicitly-selected** item ids, so a partly-
+selected order stayed half-held. Hold and resume are whole-order operations by design.
+- **Fix (`normalizedDb.ts` `releaseHeldItemsInDb`):** for `target==='resume'`, expand the selected ids
+  to **every item in their order(s)** before the resume loop (resolve `order_id`s, then load all items
+  for those orders; the loop still only acts on items actually `onHold`). The existing order-status
+  restoration (restore `heldFromStatus` once no held items remain) now always fires because all held
+  items in the order are released together. Manager overrides `readyForCutting`/`readyForQc` stay scoped
+  to the selected items (deliberate per-item routing). No history/wage change — "On Hold" + "Resumed →
+  <stage>" entries are unchanged; pay-once-per-role untouched. **No migration, no APK** (app reads stage
+  via API; whole-order resume means no item lingers `onHold`). web `tsc` + `next build` pass.
+- **Fix #2 — status-history showed "On Hold" BELOW "Resumed → …":** the timeline data is chronologically
+  correct in the DB (`… → onHold → readyForQc[resumedFromHold]`), but both Product Status History
+  renderers (`orders/[orderId]/page.tsx` `timelineStamp`, `items/[itemId]/page.tsx` `timelineRows`)
+  stamped the `onHold` row by its `completedAt` — which equals the **resume** time, so it tied with the
+  "Resumed → …" row and stable-sort dropped it underneath. Fix: stamp `onHold` by its **`startedAt`**
+  (when it was held) for sort/dedup/display, so it reads `… X → On Hold → Resumed → Y`. **No data
+  change** — verified against the only held+resumed order (900148928, 2 items): simulating the fixed
+  renderer yields `… inHandwork → On Hold → Resumed → readyForQc`. (Live audit: exactly 2 items ever
+  held, both clean, single onHold + single resume entry each, no duplicates/corruption.)
+

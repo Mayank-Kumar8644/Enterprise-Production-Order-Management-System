@@ -4311,8 +4311,10 @@ function DashboardPageContent() {
     }
   }, [applyInventoryPatch, applyItemPatch, currentUser?.id, loadDashboard, payload?.readyInventory, selectedManufacturingItemIds, selectedManufacturingItems, showNotice, stateId, visibleManufacturingRows]);
 
-  // Hold tab: bulk-release the selected held items. target 'resume' returns each to its stored
-  // pre-hold ready stage; 'readyForCutting'/'readyForQc' are manager overrides. RPC-free path.
+  // Hold tab: bulk-release the selected held items. target 'resume' is a WHOLE-ORDER action —
+  // selecting any held item resumes every held item in its order(s), each back to its stored pre-hold
+  // ready stage (no half-held orders). 'readyForCutting'/'readyForQc' are manager overrides scoped to
+  // the explicitly-selected items. RPC-free path.
   const bulkReleaseHeldItems = useCallback(async (target: 'resume' | 'readyForCutting' | 'readyForQc') => {
     const ids = selectedManufacturingItemIds;
     if (!ids.length) {

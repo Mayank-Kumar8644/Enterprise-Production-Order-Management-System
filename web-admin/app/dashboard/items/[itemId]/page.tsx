@@ -220,19 +220,25 @@ export default function GenericItemDetailsPage() {
         return { ...entry, stage };
       });
 
+    // onHold is stamped by when it was put on hold (startedAt), NOT its completedAt (= the resume time).
+    // Using completedAt would tie it with the resume row and stable-sort it BELOW "Resumed → …"; the
+    // hold must read between the held-from stage and the resume (… X → On Hold → Resumed → Y).
+    const stampOf = (entry: any) =>
+      (entry?.stage === 'onHold' ? (entry.startedAt || entry.completedAt) : (entry?.completedAt || entry?.startedAt)) || '';
+
     // Deduplicate by stage name, keeping the latest timestamp — EXCEPT inQualityCheck, where each
     // pass is kept so its Accepted/Rejected outcome shows (a reworked item is QC'd more than once).
     const bestByStage = new Map<string, any>();
     normalized.forEach((entry) => {
       const key = entry.stage === 'inQualityCheck'
-        ? `inQualityCheck|${entry.completedAt || entry.startedAt || ''}`
+        ? `inQualityCheck|${stampOf(entry)}`
         : entry.stage;
       const existing = bestByStage.get(key);
       if (!existing) {
         bestByStage.set(key, entry);
       } else {
-        const stamp = Date.parse(entry.completedAt || entry.startedAt || '') || 0;
-        const existStamp = Date.parse(existing.completedAt || existing.startedAt || '') || 0;
+        const stamp = Date.parse(stampOf(entry)) || 0;
+        const existStamp = Date.parse(stampOf(existing)) || 0;
         if (stamp > existStamp) {
           bestByStage.set(key, entry);
         }
@@ -245,8 +251,8 @@ export default function GenericItemDetailsPage() {
 
     const sorted = Array.from(bestByStage.values())
       .sort((a, b) => {
-        const aTime = Date.parse(a.completedAt || a.startedAt || '');
-        const bTime = Date.parse(b.completedAt || b.startedAt || '');
+        const aTime = Date.parse(stampOf(a));
+        const bTime = Date.parse(stampOf(b));
         return (Number.isNaN(aTime) ? 0 : aTime) - (Number.isNaN(bTime) ? 0 : bTime);
       });
     // Only the last QC pass may fall back to the item-level qcDecision when the entry itself lacks a
@@ -265,7 +271,7 @@ export default function GenericItemDetailsPage() {
       if ((entry as any).resumedFromHold) label = `Resumed → ${label}`;
       rows.push({
         label,
-        at: String(entry.completedAt || entry.startedAt || ''),
+        at: String(stampOf(entry)),
         worker: formatTimelineActorLabel(entry),
       });
     });

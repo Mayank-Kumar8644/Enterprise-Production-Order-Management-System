@@ -3952,6 +3952,10 @@ export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {
 // keeps the original tailor), a "Resumed → <stage>" timeline entry, hold metadata cleared, and pay
 // is untouched (the held in* entry stays in the timeline, so the wage trigger's pay-once-per-role
 // still prevents a second worker from being paid for an already-paid role).
+//
+// HOLD/RESUME ARE WHOLE-ORDER ACTIONS. For target='resume', selecting ANY held item resumes EVERY
+// held item in its order(s) — you cannot leave a sibling stranded on hold. (Manager overrides
+// 'readyForCutting'/'readyForQc' stay scoped to the explicitly-selected items.)
 export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
   getSupabase();
   if (!supabase) return null;
@@ -3961,11 +3965,32 @@ export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
   if (ids.length > 200) throw new Error('A maximum of 200 items can be processed at once.');
   if (!['resume', 'readyForCutting', 'readyForQc'].includes(target)) throw new Error('Invalid release target.');
 
-  const { data: items, error } = await supabase
-    .from('indubindu_order_items')
-    .select('id, raw, workflow_status, order_id')
-    .in('id', ids);
-  if (error) throw new Error(error.message);
+  let items: any[] = [];
+  if (target === 'resume') {
+    // Resume is whole-order: expand the selected items to every item in their order(s) so the entire
+    // order resumes together (no half-held orders). The per-item loop below still only acts on the
+    // ones actually 'onHold'.
+    const { data: selected, error: selErr } = await supabase
+      .from('indubindu_order_items')
+      .select('order_id')
+      .in('id', ids);
+    if (selErr) throw new Error(selErr.message);
+    const orderIds = Array.from(new Set((selected || []).map((r) => normalizeText(r.order_id)).filter(Boolean)));
+    if (!orderIds.length) return [];
+    const { data: orderItems, error: oiErr } = await supabase
+      .from('indubindu_order_items')
+      .select('id, raw, workflow_status, order_id')
+      .in('order_id', orderIds);
+    if (oiErr) throw new Error(oiErr.message);
+    items = orderItems || [];
+  } else {
+    const { data: rows, error } = await supabase
+      .from('indubindu_order_items')
+      .select('id, raw, workflow_status, order_id')
+      .in('id', ids);
+    if (error) throw new Error(error.message);
+    items = rows || [];
+  }
 
   const updatedRows: any[] = [];
   const affectedOrderIds = new Set<string>();
