@@ -3,7 +3,11 @@ import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { User } from '../types';
 
-const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc']);
+// Full worker app is for production roles only. Everyone else (admin/manager/unregistered Google
+// accounts) is allowed in as a read-only viewer (viewOnly flag) — scan + view image, nothing else.
+const WORKER_ROLES = new Set(['cutting', 'tailor', 'qc']);
+const isAppUser = (user: User | null | undefined) =>
+  !!user && (user.viewOnly === true || WORKER_ROLES.has(String(user.role || '').toLowerCase()));
 
 interface AuthState {
   user: User | null;
@@ -22,15 +26,12 @@ export const useAuthStore = create<AuthState>()(
       token: null,
       hasHydrated: false,
       login: (user, token) => {
-        if (!APP_ALLOWED_ROLES.has(String(user.role || '').toLowerCase())) {
-          throw new Error('This account is web-only. Please use a worker role in the app.');
+        if (!isAppUser(user)) {
+          throw new Error('This account cannot be used in the app.');
         }
         set({ user, token });
       },
       updateUser: (user) => {
-        if (!APP_ALLOWED_ROLES.has(String(user.role || '').toLowerCase())) {
-          throw new Error('This account is web-only. Please use a worker role in the app.');
-        }
         set((state) => ({ user: { ...(state.user || ({} as User)), ...user } }));
       },
       logout: () => set({ user: null, token: null }),
@@ -46,7 +47,7 @@ export const useAuthStore = create<AuthState>()(
           return;
         }
 
-        if (state?.user && !APP_ALLOWED_ROLES.has(String(state.user.role || '').toLowerCase())) {
+        if (state?.user && !isAppUser(state.user)) {
           state.logout();
         }
 

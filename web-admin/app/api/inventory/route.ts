@@ -23,9 +23,19 @@ export async function GET(request: Request) {
     const deduped = new Map<string, any>();
     baseRows.forEach((row) => {
       const key = `${String(row.sku || '').trim().toLowerCase()}::${String(row.size || '').trim().toLowerCase()}`;
-      if (!deduped.has(key) || Number(row.quantity || 0) > Number(deduped.get(key).quantity || 0)) {
+      const existing = deduped.get(key);
+      if (!existing) {
         deduped.set(key, row);
+        return;
       }
+      const winner = Number(row.quantity || 0) > Number(existing.quantity || 0) ? row : existing;
+      const loser = winner === row ? existing : row;
+      // Preserve the saved custom size onto the winning (higher-quantity) row — see the matching
+      // note in getReadyInventoryFromDb; without this the size vanishes on the next dashboard reload.
+      if (!String(winner.customSize || '').trim() && String(loser.customSize || '').trim()) {
+        winner.customSize = loser.customSize;
+      }
+      deduped.set(key, winner);
     });
     let rows: any[] = Array.from(deduped.values());
 

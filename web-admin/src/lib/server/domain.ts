@@ -16,6 +16,7 @@ export type OrderStatus =
   | 'readyForShipping'
   | 'shipped'
   | 'delivered'
+  | 'onHold'
   | 'cancelled';
 
 export type WorkflowStage =
@@ -37,6 +38,7 @@ export type WorkflowStage =
   | 'readyForShipping'
   | 'shipped'
   | 'delivered'
+  | 'onHold'
   | 'cancelled';
 
 export type Priority = 'urgent' | 'high' | 'medium' | 'low';
@@ -52,6 +54,9 @@ export type StageTimelineEntry = {
   // lack this — the UI falls back to the item's qcDecision for the latest QC pass.
   qcApproved?: boolean;
   qcRejectionReason?: string;
+  // Hold/resume markers for Product Status History.
+  heldDuringWork?: boolean;   // the active stage entry that was closed when the order was put on hold
+  resumedFromHold?: boolean;  // the ready-stage entry created when the order was resumed
 };
 
 export type OrderTimelineComment = {

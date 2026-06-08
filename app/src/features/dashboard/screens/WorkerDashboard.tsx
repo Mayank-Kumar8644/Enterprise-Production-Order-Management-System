@@ -13,13 +13,12 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
-import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, type WorkerCancellationNotice } from '../../../mock/mockBackend';
+import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, fetchWorkerHoldNotices, dismissHoldNotice, type WorkerCancellationNotice, type WorkerHoldNotice } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
   cutting:  ['readyForCutting', 'inCutting'],
   tailor:   ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
-  handwork: ['readyForHandwork', 'inHandwork'],
   qc:       ['readyForQc', 'inQualityCheck'],
 };
 
@@ -199,6 +198,35 @@ export const WorkerDashboard = () => {
         // Fetch cancellation history (including dismissed ones) for display in insights tab
         const history = await fetchWorkerCancellationNotices(activeWorkerId, true, workerRow?.role || user?.role).catch(() => [] as WorkerCancellationNotice[]);
         setCancellationHistory(history);
+
+        // Hold notices: one-time popup when the worker's active item was put on hold. The pay is
+        // already in their normal earnings (the wage ledger), so this is purely a notification —
+        // we do NOT fold it into earnings totals.
+        const holdNotices = await fetchWorkerHoldNotices(activeWorkerId, workerRow?.role || user?.role).catch(() => [] as WorkerHoldNotice[]);
+        if (holdNotices.length > 0) {
+          let holdProcessed = 0;
+          const showNextHold = () => {
+            const notice = holdNotices[holdProcessed];
+            if (!notice) return;
+            const earningText = notice.compensationEarnings > 0
+              ? `\n\nYou have been paid ₹${notice.compensationEarnings} for the work done.`
+              : '';
+            Alert.alert(
+              'Order On Hold',
+              `The order for "${notice.productName || 'an item'}" (${notice.orderNumber || notice.orderId}) was put on hold while you were working on it.${earningText}`,
+              [{
+                text: 'OK',
+                onPress: () => {
+                  dismissHoldNotice(notice.id).catch(() => undefined);
+                  holdProcessed += 1;
+                  showNextHold();
+                },
+              }],
+              { cancelable: false }
+            );
+          };
+          showNextHold();
+        }
       }
     } catch (e) {
       console.log('Queue fetch error', e);
@@ -357,13 +385,12 @@ export const WorkerDashboard = () => {
     return completionEntry?.completedAt ? getKolkataLocalDateString(completionEntry.completedAt) : '';
   };
 
-  // Direct productType lookup via mockBackend — returns -1 for handwork (wages hidden)
-  const isHandwork = user?.role === 'handwork';
+  // Direct productType lookup via mockBackend.
   const getMobileItemEarning = (item: ManufacturingItem) => {
     const rate = getWorkerItemEarningRate(user?.role as any, item);
-    return rate < 0 ? 0 : rate; // -1 sentinel for handwork → 0 for sum purposes
+    return rate < 0 ? 0 : rate;
   };
-  const showWages = !isHandwork; // hide wages UI for handwork role
+  const showWages = true;
 
   const completedTodayItems = useMemo(() => {
     const todayStr = todayStamp();
@@ -698,9 +725,6 @@ export const WorkerDashboard = () => {
   const renderItem = ({ item }: { item: ManufacturingItem }) => {
     const isAssigned = item.assignedWorkerId === effectiveWorkerId;
     const primaryImage = getPrimaryItemImage(item);
-    const cutterName = getTimelineWorker(item, 'inCutting') || item.assignedWorkerName || '';
-    const tailorName = getTimelineWorker(item, 'inStitching') || getTimelineWorker(item, 'readyForStitching') || '';
-    const handworkName = getTimelineWorker(item, 'inHandwork') || (item.assignedWorkerName || '');
     return (
       <TouchableOpacity
         style={[s.card, isAssigned && s.cardAssigned]}
@@ -730,13 +754,6 @@ export const WorkerDashboard = () => {
                 <Text style={s.assignedTagText}>Assigned to me</Text>
               </View>
             )}
-            {user?.role === 'handwork' ? (
-              <View style={s.roleMetaWrap}>
-                <Text style={s.roleMetaText}>Cutter: {cutterName || 'Unassigned'}</Text>
-                <Text style={s.roleMetaText}>Tailor: {tailorName || 'Unassigned'}</Text>
-                <Text style={s.roleMetaText}>Assigned to (handwork): {handworkName || 'Unassigned'}</Text>
-              </View>
-            ) : null}
             {item.rejectionReason && (
               <Text style={s.reworkReason} numberOfLines={1}>Rework: {item.rejectionReason}</Text>
             )}
@@ -803,7 +820,7 @@ export const WorkerDashboard = () => {
 
       {activeTab === 'insights' ? (
         <View style={{ flex: 1 }}>
-          {/* Earnings summary cards — hidden for handwork */}
+          {/* Earnings summary cards */}
           {showWages ? (
             <>
               <View style={s.insightsSummaryRow}>

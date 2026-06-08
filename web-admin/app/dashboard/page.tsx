@@ -245,7 +245,7 @@ type ViewTab =
 
 type OrdersTab = 'all' | 'cod' | 'prepaid';
 
-type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc';
+type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc' | 'hold';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -529,8 +529,9 @@ const renderCodeDataUrl = async (
   return canvas.toDataURL('image/png');
 };
 
-const MANAGER_TEAM_ROLES = ['manager', 'cutting', 'tailor', 'handwork', 'qc'];
-const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'handwork', 'qc'];
+// Handwork is no longer a role — removed from the roles selectable when adding/editing a worker.
+const MANAGER_TEAM_ROLES = ['manager', 'cutting', 'tailor', 'qc'];
+const MANUFACTURING_TEAM_ROLES = ['cutting', 'tailor', 'qc'];
 const TEAM_PAGE_SIZE = 6;
 const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 50;
@@ -546,19 +547,30 @@ const normalizeSize = normalizeInventorySizeToken;
 const CUSTOM_SIZE_SEP = ':::';
 
 const parseCustomSize = (value: string | undefined) => {
-  const str = String(value || '').trim();
+  // NOTE: do NOT trim here. This runs on every keystroke to populate the Top/Bottom inputs; trimming
+  // would strip a space the moment it is typed (a space is momentarily trailing), making it impossible
+  // to type spaces in the boxes. Whitespace is normalized once at save time (finalizeCustomSize).
+  const str = String(value ?? '');
   if (str.includes(CUSTOM_SIZE_SEP)) {
-    const [top, btm] = str.split(CUSTOM_SIZE_SEP);
-    return { top: top?.trim() || '', btm: btm?.trim() || '' };
+    const [top, btm = ''] = str.split(CUSTOM_SIZE_SEP);
+    return { top, btm };
   }
   return { top: str, btm: '' };
 };
 
 const combineCustomSize = (top: string, btm: string) => {
+  // Keep the separator while a bottom value is being entered so the two halves stay independent.
+  // No trimming during editing (see parseCustomSize) — spaces must survive each keystroke.
+  if (!btm) return top;
+  return `${top}${CUSTOM_SIZE_SEP}${btm}`;
+};
+
+// Trim each half only when persisting, so stored values stay clean without breaking live typing.
+const finalizeCustomSize = (value: string | undefined) => {
+  const { top, btm } = parseCustomSize(value);
   const t = top.trim();
   const b = btm.trim();
-  if (!b) return t;
-  return `${t}${CUSTOM_SIZE_SEP}${b}`;
+  return b ? `${t}${CUSTOM_SIZE_SEP}${b}` : t;
 };
 
 const extractCatalogCode = (value: unknown) => {
@@ -3972,6 +3984,7 @@ function DashboardPageContent() {
       // A no-tailor QC-reject sends the item back to inventory check ('confirmed') while keeping its
       // qcDecision for history — exclude that stage here so it shows ONLY in the Inventory Check tab,
       // not lingering in the QC queue (rework/decided items at later stages still show via qcDecision).
+      if (manufacturingTab === 'hold') return stage === 'onHold';
       if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && stage !== 'confirmed' && (stage === 'readyForQc' || stage === 'inQualityCheck' || !!entry.qcDecision);
       return ['readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
@@ -4044,7 +4057,7 @@ function DashboardPageContent() {
   }, [visibleManufacturingRows, selectedPendingItems, manufacturingTab]);
 
   const selectedManufacturingItemIds = useMemo(() => {
-    if (!['qr', 'master-cutter', 'tailor', 'handwork', 'qc', 'all'].includes(manufacturingTab)) return [] as string[];
+    if (!['qr', 'master-cutter', 'tailor', 'handwork', 'qc', 'all', 'hold'].includes(manufacturingTab)) return [] as string[];
     return visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]).map((entry) => entry.id);
   }, [visibleManufacturingRows, selectedManufacturingItems, manufacturingTab]);
 
@@ -4165,7 +4178,7 @@ function DashboardPageContent() {
   }, [visibleManufacturingRows, manufacturingTab, selectedPendingItems, showNotice]);
 
   const toggleAllManufacturingItems = useCallback(() => {
-    if (!['qr', 'master-cutter', 'tailor', 'handwork', 'qc', 'all'].includes(manufacturingTab)) return;
+    if (!['qr', 'master-cutter', 'tailor', 'handwork', 'qc', 'all', 'hold'].includes(manufacturingTab)) return;
     if (!visibleManufacturingRows.length) {
       showNotice('info', 'No rows available in this manufacturing stage.');
       return;
@@ -4297,6 +4310,39 @@ function DashboardPageContent() {
       setSaving(false);
     }
   }, [applyInventoryPatch, applyItemPatch, currentUser?.id, loadDashboard, payload?.readyInventory, selectedManufacturingItemIds, selectedManufacturingItems, showNotice, stateId, visibleManufacturingRows]);
+
+  // Hold tab: bulk-release the selected held items. target 'resume' returns each to its stored
+  // pre-hold ready stage; 'readyForCutting'/'readyForQc' are manager overrides. RPC-free path.
+  const bulkReleaseHeldItems = useCallback(async (target: 'resume' | 'readyForCutting' | 'readyForQc') => {
+    const ids = selectedManufacturingItemIds;
+    if (!ids.length) {
+      showNotice('info', 'Select at least one held order first.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    const verb = target === 'resume' ? 'Resuming' : target === 'readyForCutting' ? 'Sending to cutting' : 'Sending to QC';
+    const toastId = 'bulk-hold-release';
+    showNotice('info', `${verb} ${ids.length} item(s)...`, { persist: true, id: toastId });
+    try {
+      const result = await apiPost<{ items: ItemRow[]; count: number }>('/api/items/batch', {
+        action: 'release-held',
+        itemIds: ids,
+        target,
+      }, stateId);
+      (result.items || []).forEach((item) => applyItemPatch(item));
+      setSelectedManufacturingItems({});
+      const n = result.count || result.items?.length || 0;
+      showNotice('success', target === 'resume' ? `${n} order item(s) resumed.` : `${n} item(s) sent for ${target === 'readyForCutting' ? 'cutting' : 'QC'}.`, { id: toastId });
+      void loadDashboard(stateId, false, true);
+    } catch (err) {
+      const message = (err as Error).message || 'Could not release held items.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000, id: toastId });
+    } finally {
+      setSaving(false);
+    }
+  }, [applyItemPatch, loadDashboard, selectedManufacturingItemIds, showNotice, stateId]);
 
   const bulkQcDecision = useCallback(async (approved: boolean) => {
     const selectedIds = selectedManufacturingItemIds;
@@ -4430,7 +4476,7 @@ function DashboardPageContent() {
       return {
         row,
         quantity: hasQty ? Math.floor(Number(qtyDraft)) : row.quantity,
-        customSize: hasSize ? sizeDraft : row.customSize,
+        customSize: hasSize ? finalizeCustomSize(sizeDraft) : row.customSize,
       };
     }).filter((entry): entry is { row: InventoryRow; quantity: number; customSize: string | undefined } => !!entry);
 
@@ -4849,8 +4895,8 @@ function DashboardPageContent() {
                     <button className={manufacturingTab === 'all' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('all')}>All</button>
                     <button className={manufacturingTab === 'master-cutter' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('master-cutter')}>Master Cutter</button>
                     <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
-                    <button className={manufacturingTab === 'handwork' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('handwork')}>Handwork</button>
                     <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>
+                    <button className={manufacturingTab === 'hold' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('hold')}>Hold</button>
                   </div>
                 </div>
 
@@ -4893,11 +4939,20 @@ function DashboardPageContent() {
                   </div>
                 ) : null}
 
+                {manufacturingTab === 'hold' ? (
+                  <div className="action-row" style={{ marginBottom: 12 }}>
+                    <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
+                    <button className="solid-btn" onClick={() => void bulkReleaseHeldItems('resume')} disabled={saving || !selectedManufacturingItemIds.length}>Resume Selected ({selectedManufacturingItemIds.length})</button>
+                    <button className="ghost-btn" onClick={() => void bulkReleaseHeldItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to Cutting ({selectedManufacturingItemIds.length})</button>
+                    <button className="ghost-btn" onClick={() => void bulkReleaseHeldItems('readyForQc')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to QC ({selectedManufacturingItemIds.length})</button>
+                  </div>
+                ) : null}
+
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
                     <thead>
                       <tr>
-                        {['pending', 'qr', 'qc', 'all'].includes(manufacturingTab) ? <th /> : null}
+                        {['pending', 'qr', 'qc', 'all', 'hold'].includes(manufacturingTab) ? <th /> : null}
                         <th>Order</th>
                         <th>Product</th>
                         <th>SKU / Size</th>
@@ -4919,7 +4974,7 @@ function DashboardPageContent() {
                         );
                         return (
                           <tr key={entry.id} className={manufacturingTab === 'pending' && entry.qrDownloadedAt ? 'qr-downloaded-row' : undefined}>
-                            {['pending', 'qr', 'qc', 'all'].includes(manufacturingTab) ? (
+                            {['pending', 'qr', 'qc', 'all', 'hold'].includes(manufacturingTab) ? (
                               <td>
                                 <input
                                   type="checkbox"
@@ -5340,7 +5395,6 @@ function DashboardPageContent() {
                     <option value="manager">manager</option>
                     <option value="cutting">cutting</option>
                     <option value="tailor">tailor</option>
-                    <option value="handwork">handwork</option>
                     <option value="qc">qc</option>
                     <option value="packing">packing</option>
                   </select>
@@ -6151,7 +6205,6 @@ function DashboardPageContent() {
             <div className="stack-list">
               <div className="mini-row"><strong>Cutting</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.cutting.includes(i.currentStage)).length}</span></div>
               <div className="mini-row"><strong>Stitching</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.stitching.includes(i.currentStage)).length}</span></div>
-              <div className="mini-row"><strong>Handwork</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.handwork.includes(i.currentStage)).length}</span></div>
               <div className="mini-row"><strong>QC</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.qc.includes(i.currentStage)).length}</span></div>
               <div className="mini-row"><strong>Packing</strong><span>{payload.allOrders.flatMap((o) => o.items).filter((i) => workflowBuckets.packing.includes(i.currentStage)).length}</span></div>
             </div>
@@ -6500,7 +6553,6 @@ function DashboardPageContent() {
                 <option value="manager">manager</option>
                 <option value="cutting">cutting</option>
                 <option value="tailor">tailor</option>
-                <option value="handwork">handwork</option>
                 <option value="qc">qc</option>
                 <option value="packing">packing</option>
               </select>

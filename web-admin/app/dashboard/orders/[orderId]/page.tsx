@@ -247,6 +247,8 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
       if (approved === true) stageLabel += ' (Accepted)';
       else if (approved === false) stageLabel += ' (Rejected)';
     }
+    // The ready-stage entry created on Resume is shown as "Resumed → <stage>".
+    if ((entry as any).resumedFromHold) stageLabel = `Resumed → ${stageLabel}`;
     return {
       ...entry,
       stageLabel,
@@ -744,6 +746,61 @@ export default function OrderDetailsPage() {
     }
   }, [order, stateId, applyOrderPayload, readyInventory, showNotice]);
 
+  const holdOrder = useCallback(async () => {
+    if (!order || order.status === 'cancelled' || order.status === 'onHold') return;
+    if (typeof window !== 'undefined' && !window.confirm('Put this order on hold? Any worker actively working on it will be paid for the work done and notified. You can resume it later.')) {
+      return;
+    }
+    const actionKey = 'hold';
+    const previousOrder = order;
+    setActionStates((prev) => ({ ...prev, [actionKey]: 'processing' }));
+    setError(null);
+    const toastId = showNotice('info', 'Putting order on hold...', { persist: true });
+    try {
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, { action: 'hold' }, stateId);
+      setActionStates((prev) => ({ ...prev, [actionKey]: 'success' }));
+      setTimeout(() => {
+        setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      }, 1000);
+      applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      if (updated?.order) updateDashboardCache(updated.order);
+      bumpDashboardVersion();
+      showNotice('success', 'Order put on hold.', { id: toastId });
+    } catch (err) {
+      setOrder(previousOrder);
+      setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      const msg = (err as Error).message || 'Unable to hold order.';
+      setError(msg);
+      showNotice('error', msg, { persist: true, id: toastId });
+    }
+  }, [order, stateId, applyOrderPayload, readyInventory, showNotice]);
+
+  const resumeOrder = useCallback(async () => {
+    if (!order || order.status !== 'onHold') return;
+    const actionKey = 'resume';
+    const previousOrder = order;
+    setActionStates((prev) => ({ ...prev, [actionKey]: 'processing' }));
+    setError(null);
+    const toastId = showNotice('info', 'Resuming order...', { persist: true });
+    try {
+      const updated = await apiPatch<OrderDetailsPayload>(`/api/orders/${order.id}`, { action: 'resume' }, stateId);
+      setActionStates((prev) => ({ ...prev, [actionKey]: 'success' }));
+      setTimeout(() => {
+        setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      }, 1000);
+      applyOrderPayload({ ...updated, readyInventory: updated.readyInventory || readyInventory });
+      if (updated?.order) updateDashboardCache(updated.order);
+      bumpDashboardVersion();
+      showNotice('success', 'Order resumed.', { id: toastId });
+    } catch (err) {
+      setOrder(previousOrder);
+      setActionStates((prev) => { const next = { ...prev }; delete next[actionKey]; return next; });
+      const msg = (err as Error).message || 'Unable to resume order.';
+      setError(msg);
+      showNotice('error', msg, { persist: true, id: toastId });
+    }
+  }, [order, stateId, applyOrderPayload, readyInventory, showNotice]);
+
   const saveTimelineComment = useCallback(async () => {
     if (!order) return;
     const message = String(timelineDraft || '').trim();
@@ -865,6 +922,15 @@ export default function OrderDetailsPage() {
                     {canConfirm ? (
                       <button className="solid-btn" onClick={() => void confirmOrder()} disabled={saving || !!actionStates['confirm']}>
                         {actionStates['confirm'] === 'processing' ? 'Confirming...' : actionStates['confirm'] === 'success' ? '✓ Success' : 'Confirm Order'}
+                      </button>
+                    ) : null}
+                    {order.status === 'onHold' ? (
+                      <button className="solid-btn" onClick={() => void resumeOrder()} disabled={saving || !!actionStates['resume']}>
+                        {actionStates['resume'] === 'processing' ? 'Resuming...' : actionStates['resume'] === 'success' ? '✓ Resumed' : 'Resume Order'}
+                      </button>
+                    ) : (!!actionStates['hold'] || (order.status !== 'cancelled' && order.status !== 'delivered' && order.status !== 'shipped')) ? (
+                      <button className="ghost-btn" onClick={() => void holdOrder()} disabled={saving || !!actionStates['hold']}>
+                        {actionStates['hold'] === 'processing' ? 'Holding...' : actionStates['hold'] === 'success' ? 'On Hold' : 'Hold Order'}
                       </button>
                     ) : null}
                     {(!!actionStates['cancel'] || (order.status !== 'cancelled' && order.status !== 'delivered')) ? (

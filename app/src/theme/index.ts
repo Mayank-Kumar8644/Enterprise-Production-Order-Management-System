@@ -44,6 +44,7 @@ export const Colors = {
     readyForQc:        { bg: '#E8F5E9', text: '#2E7D32', border: '#2E7D3230' },
     inQualityCheck:    { bg: '#C8E6C9', text: '#1B5E20', border: '#1B5E2030' },
     rework:            { bg: '#FFEBEE', text: '#C62828', border: '#C6282830' },
+    onHold:            { bg: '#FFF4E0', text: '#9A6A14', border: '#9A6A1430' },
     readyForShipping:  { bg: '#E0F2F1', text: '#1B5E20', border: '#1B5E2030' },
     default:           { bg: '#F5F5F5', text: '#424242', border: '#E0E0E0' },
   },
@@ -110,6 +111,7 @@ export const STAGE_LABELS: Record<string, string> = {
   readyForQc:          'Ready for QC',
   inQualityCheck:      'In Quality Check',
   rework:              'Rework',
+  onHold:              'On Hold',
   inPackaging:         'In Packaging',
   readyForShipping:    'Ready for Shipping',
   shipped:             'Shipped',
@@ -122,7 +124,6 @@ export const ROLE_LABELS: Record<string, string> = {
   manager:               'Manager',
   cutting:               'Cutting Master',
   tailor:                'Tailor',
-  handwork:              'Handwork',
   qc:                    'Quality Control',
   packing:               'Packing',
 };

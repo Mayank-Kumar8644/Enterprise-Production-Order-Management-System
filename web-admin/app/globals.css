@@ -436,6 +436,12 @@ textarea {
   color: #1f7c46;
 }
 
+.status-onHold {
+  background: #fff4e0;
+  border-color: #f3d29a;
+  color: #9a6a14;
+}
+
 .detail-panel {
   padding: 14px;
 }

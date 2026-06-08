@@ -7,8 +7,10 @@ export type UserRole =
   | 'manager'
   | 'cutting'
   | 'tailor'
-  | 'handwork'
-  | 'qc';
+  | 'qc'
+  // 'viewer' is an app-internal, view-only identity for non-worker logins (admins/managers and
+  // unregistered Google accounts). It has no production permissions — scan + view image only.
+  | 'viewer';
 
 export interface User {
   id: number;
@@ -17,6 +19,8 @@ export interface User {
   role: UserRole;
   name: string;
   employeeId?: string;
+  // True for non-worker logins: read-only scan-to-view-image mode, no details/actions/earnings.
+  viewOnly?: boolean;
 }
 
 export type ManufacturingStage =
@@ -39,6 +43,7 @@ export type ManufacturingStage =
   | 'readyForShipping'
   | 'shipped'
   | 'delivered'
+  | 'onHold'
   | 'cancelled';
 
 export type OrderStatus =
@@ -48,6 +53,7 @@ export type OrderStatus =
   | 'readyForShipping'
   | 'shipped'
   | 'delivered'
+  | 'onHold'
   | 'cancelled';
 
 export type Priority = 'low' | 'medium' | 'high' | 'urgent';
@@ -98,6 +104,9 @@ export interface ManufacturingItem {
   childSku?: string;
   subItemLabel?: string;
   size: string;
+  // Custom stitching size entered by the admin in the web Inventory tab. For KS (set) items it is a
+  // "top:::bottom" pair; otherwise a single value. Surfaced as "Measurements" in the app.
+  customSize?: string;
   quantity: number;
   bundleIndex?: number;
   bundleCount?: number;
@@ -108,7 +117,7 @@ export interface ManufacturingItem {
   currentStage: ManufacturingStage;
   workflowStatus?: ManufacturingStage;
   nextStage?: ManufacturingStage;
-  handworkRequired: boolean;
+  handworkRequired?: boolean;
   inventoryAvailable: boolean;
   inventoryReviewed?: boolean;
   inventoryQuantityUsed?: number;

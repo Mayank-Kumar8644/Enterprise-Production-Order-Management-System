@@ -241,3 +241,60 @@ export async function requireRoles(request: Request, allowedRoles: UserRole[]): 
     response: fail('Unauthorized.', 401),
   };
 }
+
+// Authorizes ANY validly signed-in user — including a Google account that is NOT in team_users
+// (and admins/managers). Team membership and role are NOT required. This is intentionally narrow:
+// it powers the mobile app's read-only "scan a QR → view the product image" mode for staff who are
+// not production workers. Routes using this MUST be read-only and MUST NOT return customer/order PII.
+export async function requireAuthenticated(request: Request): Promise<AuthResult> {
+  const apiKey = String(request.headers.get('x-indubindu-api-key') || '').trim();
+  if (WEB_ADMIN_API_KEY && apiKey && apiKey === WEB_ADMIN_API_KEY) {
+    return { ok: true, actor: { userId: 'api-key', role: 'admin', source: 'api-key' } };
+  }
+
+  const sessionActor = getSessionFromRequest(request);
+  if (sessionActor) {
+    return {
+      ok: true,
+      actor: { userId: sessionActor.userId, email: sessionActor.email, role: sessionActor.role, source: 'session' },
+    };
+  }
+
+  const token = parseBearerToken(request);
+  if (token) {
+    const identity = await verifyFirebaseIdToken(token).catch(() => null);
+    if (identity && (identity.email || identity.uid)) {
+      return {
+        ok: true,
+        actor: {
+          userId: String(identity.uid || identity.email),
+          email: identity.email ? String(identity.email).trim().toLowerCase() : undefined,
+          // Not a real team role — these users have no production permissions. Role is unused by
+          // read-only callers; the cast keeps the shared Actor shape without widening UserRole.
+          role: 'viewer' as unknown as UserRole,
+          source: 'supabase-token',
+        },
+      };
+    }
+    if (authClient) {
+      const { data } = await authClient.auth.getUser(token);
+      if (data?.user) {
+        return {
+          ok: true,
+          actor: {
+            userId: data.user.id,
+            email: data.user.email || undefined,
+            role: roleFromUser(data.user) || ('viewer' as unknown as UserRole),
+            source: 'supabase-token',
+          },
+        };
+      }
+    }
+  }
+
+  if (!WEB_ADMIN_AUTH_REQUIRED) {
+    return { ok: true, actor: { userId: 'env-default', role: resolveDefaultRole(), source: 'env-default' } };
+  }
+
+  return { ok: false, response: fail('Unauthorized.', 401) };
+}

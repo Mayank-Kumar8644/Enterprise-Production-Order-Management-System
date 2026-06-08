@@ -22,7 +22,9 @@ const getNativeGoogleAuth = () => NativeModules.InduGoogleAuth as undefined | {
   signOut: () => Promise<boolean>;
 };
 const googleSignInEnabled = Boolean(googleWebClientId);
-const APP_ALLOWED_ROLES = new Set(['cutting', 'tailor', 'handwork', 'qc']);
+// Only production workers get the full app. Admins/managers and unregistered Google accounts are
+// signed in as read-only viewers (scan a QR → see the product image, nothing else).
+const WORKER_ROLES = new Set(['cutting', 'tailor', 'qc']);
 const isTransientSignInDataError = (message: string) => /timeout|network|network request failed|failed to fetch|connect/i.test(message);
 const readableSignInError = (error: any, fallback: string) => {
   const status = error?.response?.status ? ` (${error.response.status})` : '';
@@ -159,16 +161,29 @@ export const LoginScreen = () => {
       const firebaseUser = auth().currentUser;
       const signedInEmail = googleUser.email || firebaseUser?.email || '';
       const teamUser = await loadTeamUserByEmail(signedInEmail);
-      if (!teamUser) {
-        throw new Error(`Google account ${signedInEmail || '(no email returned)'} is not registered in the production team list.`);
-      }
-      if (!teamUser.isActive || !APP_ALLOWED_ROLES.has(String(teamUser.role || '').toLowerCase())) {
-        throw new Error('This account is not allowed in the mobile app.');
-      }
       const token = firebaseUser ? await firebaseUser.getIdToken(true).catch(() => '') : '';
-      setLoadingMessage('Refreshing team list...');
-      await refreshActiveDatabase().catch(() => undefined);
-      login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
+
+      // Production worker → full app.
+      if (teamUser && teamUser.isActive && WORKER_ROLES.has(String(teamUser.role || '').toLowerCase())) {
+        setLoadingMessage('Refreshing team list...');
+        await refreshActiveDatabase().catch(() => undefined);
+        login(toLoginUser(teamUser), token || `firebase-${teamUser.id}`);
+        return;
+      }
+
+      // Everyone else (admin/manager or an unregistered Google account) → read-only viewer mode.
+      // No data prefetch here — viewers only fetch an image when they scan a QR (minimal egress).
+      const viewerUser = teamUser
+        ? { ...toLoginUser(teamUser), viewOnly: true }
+        : {
+            id: 0,
+            name: signedInEmail || 'Viewer',
+            role: 'viewer' as const,
+            phone: '',
+            email: normalizeEmail(signedInEmail) || undefined,
+            viewOnly: true,
+          };
+      login(viewerUser, token || `firebase-viewer-${normalizeEmail(signedInEmail) || 'anon'}`);
     } catch (error: any) {
       const code = String(error?.code || '');
       if (code === 'SIGN_IN_CANCELLED' || code === '12501' || /cancel/i.test(code)) return;

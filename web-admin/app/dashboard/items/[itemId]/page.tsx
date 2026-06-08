@@ -262,6 +262,7 @@ export default function GenericItemDetailsPage() {
         if (approved === true) label += ' (Accepted)';
         else if (approved === false) label += ' (Rejected)';
       }
+      if ((entry as any).resumedFromHold) label = `Resumed → ${label}`;
       rows.push({
         label,
         at: String(entry.completedAt || entry.startedAt || ''),

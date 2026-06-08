@@ -2036,9 +2036,21 @@ export async function getReadyInventoryFromDb(includeOrderDerived = false) {
   [...productRows, ...orderDerivedRows].forEach((row) => {
     const key = `${normalizeText(row.sku)}::${normalizeSize(row.size)}`;
     const existing = mergedByKey.get(key);
-    if (!existing || (existing.source === 'orders' && row.source !== 'orders') || Number(row.quantity || 0) > Number(existing.quantity || 0)) {
+    if (!existing) {
       mergedByKey.set(key, row);
+      return;
     }
+    const preferNew = (existing.source === 'orders' && row.source !== 'orders')
+      || Number(row.quantity || 0) > Number(existing.quantity || 0);
+    const winner = preferNew ? row : existing;
+    const loser = preferNew ? existing : row;
+    // The custom (manual) size lives only on the variant-backed row; the order-derived row never
+    // carries one. Whichever row wins on source/quantity, keep the saved custom size — otherwise a
+    // higher order-derived quantity silently wipes the admin's entered size on the next reload.
+    if (!normalizeText(winner.customSize) && normalizeText(loser.customSize)) {
+      winner.customSize = loser.customSize;
+    }
+    mergedByKey.set(key, winner);
   });
 
   return Array.from(mergedByKey.values());
@@ -2061,7 +2073,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   const { data: locallyConfirmedOrders, error: locallyConfirmedOrdersError } = await supabase
     .from('indubindu_orders')
     .select('id, status, updated_at')
-    .in('status', ['confirmed', 'inManufacturing', 'readyForShipping', 'shipped'])
+    .in('status', ['confirmed', 'inManufacturing', 'readyForShipping', 'shipped', 'onHold'])
     .order('created_at', { ascending: false })
     .limit(2000);
   if (locallyConfirmedOrdersError) throw new Error(locallyConfirmedOrdersError.message);
@@ -2523,6 +2535,190 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
       console.warn('[cancel-notice] Compensation processing failed:', (compensationErr as Error).message);
     }
     // ────────────────────────────────────────────────────────────────────────────
+  } else if (action === 'hold') {
+    // HOLD mirrors CANCEL, but is reversible. A worker mid-active-stage is PAID via the normal wage
+    // ledger (we close their active stage entry with completedAt — the wage trigger then emits one
+    // event for that role) and gets a hold notice (a one-time popup). The item moves to 'onHold' with
+    // the worker nulled, remembering which ready stage to resume to. Because the closed active entry
+    // stays in the timeline, the wage trigger's pay-once-per-role rule means a DIFFERENT worker who
+    // finishes that same stage after resume is NOT paid again for it.
+    orderPatch.status = 'onHold';
+    orderPatch.raw = mergeRaw(existingOrder?.raw, { heldFromStatus: normalizeText(existingOrder?.status) || 'inManufacturing' });
+
+    // Where each held item resumes to:
+    //  - A ready/queue stage stays put (resume to the same stage).
+    //  - An in-progress PRODUCTION step moves FORWARD (the worker was paid, so the step is done):
+    //      inCutting → readyForStitching, inStitching → readyForQc.
+    //  - A verification/loop step goes back to ITS OWN ready queue (redo): inQualityCheck → readyForQc,
+    //      inRework → readyForRework.
+    const resumeReadyStage = (stage: string) => {
+      switch (stage) {
+        case 'inCutting': return 'readyForStitching';
+        case 'inStitching': return 'readyForQc';
+        case 'inQualityCheck': return 'readyForQc';
+        case 'inRework':
+        case 'rework': return 'readyForRework';
+        case 'readyForHandwork':
+        case 'inHandwork': return 'readyForQc'; // handwork is removed — resume to QC queue
+        case 'readyForPackaging':
+        case 'inPackaging': return 'readyForShipping';
+        default: return stage; // ready/queue + pre-manufacturing stages stay where they are
+      }
+    };
+    const ACTIVE_WORK_STAGES = new Set(['inCutting', 'inStitching', 'inHandwork', 'inRework', 'inQualityCheck']);
+    const HOLD_SKIP_STAGES = new Set(['cancelled', 'shipped', 'delivered', 'onHold']);
+
+    let wageRatesCache: Record<string, number> = {};
+    try {
+      const { data: ratesRows } = await supabase.from('indubindu_wages_rates').select('item_category, rate');
+      (ratesRows || []).forEach((row: any) => {
+        wageRatesCache[normalizeText(row.item_category)] = Math.max(0, Number(row.rate || 0));
+      });
+    } catch { /* best-effort */ }
+
+    try {
+      const { data: orderItems } = await supabase
+        .from('indubindu_order_items')
+        .select('id, raw, workflow_status, order_id, order_number, product_name, product_type')
+        .eq('order_id', resolvedOrderId);
+
+      for (const item of orderItems || []) {
+        const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+        const itemStatus = normalizeText(item.workflow_status || currentRaw.currentStage || currentRaw.workflowStatus);
+        if (HOLD_SKIP_STAGES.has(itemStatus)) continue; // already done/held — leave it
+
+        const heldFromStage = resumeReadyStage(itemStatus);
+        const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+        const assignedWorkerId = currentRaw.assignedWorkerId ? Number(currentRaw.assignedWorkerId) : null;
+        const isActive = ACTIVE_WORK_STAGES.has(itemStatus) && !!assignedWorkerId;
+
+        if (isActive) {
+          // Pay the worker: close the active stage entry so the wage trigger records the event.
+          const activeEntry = [...timeline].reverse().find((e: any) => e.stage === itemStatus && !e.completedAt);
+          if (activeEntry) {
+            activeEntry.completedAt = now;
+            activeEntry.heldDuringWork = true;
+          } else {
+            timeline.push({ stage: itemStatus, startedAt: now, completedAt: now, workerId: assignedWorkerId, workerName: currentRaw.assignedWorkerName || undefined, heldDuringWork: true });
+          }
+
+          // Compensation amount — for the popup message only (the real pay is the ledger event above).
+          // Match the DB wage_role mapping: rework and handwork are UNPAID (comp 0), so the popup never
+          // claims a payment that the ledger won't actually make.
+          const wageRole = /(rework|handwork)/i.test(itemStatus) ? null
+            : /cutting/i.test(itemStatus) ? 'cutting'
+            : /(quality|qc)/i.test(itemStatus) ? 'qc'
+            : /stitching/i.test(itemStatus) ? 'stitching'
+            : null;
+          const productType = normalizeText(item.product_type || currentRaw.productType || '') || '__misc__';
+          let comp = 0;
+          if (wageRole) {
+            comp = wageRatesCache[`${wageRole}__${productType}`];
+            if (comp === undefined) {
+              const normPT = productType.toLowerCase().replace(/_/g, '');
+              const matched = Object.keys(wageRatesCache).find((key) => {
+                const sep = key.indexOf('__');
+                return sep >= 0 && key.slice(0, sep) === wageRole && key.slice(sep + 2).toLowerCase().replace(/_/g, '') === normPT;
+              });
+              comp = matched ? wageRatesCache[matched] : (wageRatesCache[`${wageRole}____misc__`] ?? 0);
+            }
+          }
+
+          try {
+            await supabase.from('indubindu_worker_hold_notices').upsert({
+              id: `hold-notice-${item.id}-${now}`,
+              worker_id: assignedWorkerId,
+              item_id: normalizeText(item.id),
+              order_id: normalizeText(item.order_id || id),
+              order_number: normalizeText(item.order_number) || null,
+              product_name: normalizeText(item.product_name) || null,
+              compensation_earnings: comp,
+              stage_at_hold: itemStatus,
+              held_at: now,
+              dismissed_at: null,
+              created_at: now,
+            }, { onConflict: 'id' });
+          } catch (noticeErr) {
+            console.warn('[hold-notice] Failed to write hold notice:', (noticeErr as Error).message);
+          }
+        }
+
+        timeline.push({ stage: 'onHold', startedAt: now });
+        const updatedRaw = mergeRaw(currentRaw, {
+          stageTimeline: timeline,
+          currentStage: 'onHold',
+          workflowStatus: 'onHold',
+          // onHold carries no active worker (integrity trigger). Remember the worker only so a rework
+          // hold can restore the original tailor on resume.
+          heldFromStage,
+          heldWorkerId: assignedWorkerId,
+          heldWorkerName: currentRaw.assignedWorkerName || null,
+          assignedWorkerId: null,
+          assignedWorkerName: null,
+        });
+        try {
+          await supabase
+            .from('indubindu_order_items')
+            .update({ workflow_status: 'onHold', updated_at: now, raw: updatedRaw })
+            .eq('id', item.id);
+        } catch (updateErr) {
+          console.warn('[hold] Failed to update item for hold:', (updateErr as Error).message);
+        }
+      }
+    } catch (holdErr) {
+      console.warn('[hold] Hold processing failed:', (holdErr as Error).message);
+    }
+  } else if (action === 'resume') {
+    // RESUME reverses HOLD: each onHold item returns to the ready stage it was held from, and the
+    // order returns to its pre-hold status. No wage changes — pay-once-per-role is handled by the
+    // ledger trigger walking the (unchanged) timeline.
+    const restoredStatus = normalizeText(existingOrder?.raw?.heldFromStatus) || 'inManufacturing';
+    orderPatch.status = restoredStatus;
+    orderPatch.raw = mergeRaw(existingOrder?.raw, { heldFromStatus: null });
+
+    try {
+      const { data: orderItems } = await supabase
+        .from('indubindu_order_items')
+        .select('id, raw, workflow_status')
+        .eq('order_id', resolvedOrderId);
+
+      for (const item of orderItems || []) {
+        const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+        const itemStatus = normalizeText(item.workflow_status || currentRaw.currentStage || currentRaw.workflowStatus);
+        if (itemStatus !== 'onHold') continue;
+
+        const target = normalizeText(currentRaw.heldFromStage) || 'readyForQc';
+        const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+        // Close the open onHold entry, then record the resume.
+        const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
+        if (holdEntry) holdEntry.completedAt = now;
+        timeline.push({ stage: target, startedAt: now, resumedFromHold: true });
+
+        // readyForRework is the only ready stage that legitimately keeps a worker (rework gating);
+        // restore the original tailor there. All other ready stages stay unassigned.
+        const restoreWorker = target === 'readyForRework';
+        const updatedRaw = mergeRaw(currentRaw, {
+          stageTimeline: timeline,
+          currentStage: target,
+          workflowStatus: target,
+          heldFromStage: null,
+          heldWorkerId: null,
+          heldWorkerName: null,
+          assignedWorkerId: restoreWorker ? (currentRaw.heldWorkerId ?? null) : null,
+          assignedWorkerName: restoreWorker ? (currentRaw.heldWorkerName ?? null) : null,
+        });
+        try {
+          await supabase
+            .from('indubindu_order_items')
+            .update({ workflow_status: target, updated_at: now, raw: updatedRaw })
+            .eq('id', item.id);
+        } catch (updateErr) {
+          console.warn('[resume] Failed to update item for resume:', (updateErr as Error).message);
+        }
+      }
+    } catch (resumeErr) {
+      console.warn('[resume] Resume processing failed:', (resumeErr as Error).message);
+    }
   } else if (action === 'ship') {
     orderPatch.status = 'shipped';
     itemPatch = {
@@ -2779,7 +2975,8 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     'readyForShipping',
     'shipped',
     'delivered',
-    'cancelled'
+    'cancelled',
+    'onHold'
   ].includes(resolvedStage);
 
   if (isQueueOrTerminal && raw.assignedWorkerId !== undefined && raw.assignedWorkerId !== null) {
@@ -2888,19 +3085,39 @@ export async function getItemFromDb(itemId: string) {
   const exact = unique.find((row: any) => variants.includes(normalizeText(row.id)) || variants.includes(normalizeText(row.barcode))) || unique[0];
   if (!exact) return null;
 
-  // Enrich with order-level data (customer name, phone, status) in a parallel lookup
+  // The custom stitching size the admin enters in the Inventory tab is stored on the inventory
+  // variant (product_code + size), NOT on the order item. Look it up here so the worker app can show
+  // it as "Measurements" (single value, or top:::bottom for KS sets). Read-only enrichment.
+  const catalogCode = extractCatalogCode(exact.product_code)
+    || extractCatalogCode(exact.sku)
+    || normalizeText(exact.product_code)
+    || normalizeText(exact.sku);
+  const itemSize = normalizeSize(exact.size);
+
+  // Enrich with order-level data (customer name, phone, status) + the inventory custom size in parallel
   const orderId = normalizeText(exact.order_id);
-  const [mapped, orderResult] = await Promise.all([
+  const [mapped, orderResult, variantResult] = await Promise.all([
     Promise.resolve(mapDbItem(exact)),
     orderId && supabase
       ? supabase.from('indubindu_orders').select('customer_name, customer_phone, status, payment_type, order_notes').eq('id', orderId).maybeSingle()
       : Promise.resolve({ data: null }),
+    catalogCode && supabase
+      ? supabase.from('indubindu_inventory_variants').select('size, custom_size').eq('product_code', catalogCode)
+      : Promise.resolve({ data: null }),
   ]);
+
+  const variantRows = ((variantResult as any)?.data || []) as Array<{ size?: string; custom_size?: string }>;
+  const sizeMatch = variantRows.find(
+    (variant) => normalizeSize(variant.size) === itemSize && normalizeText(variant.custom_size),
+  );
+  const customSize = sizeMatch ? normalizeText(sizeMatch.custom_size) || undefined : undefined;
+
   const orderRow = (orderResult as any)?.data;
-  if (!orderRow) return mapped;
+  if (!orderRow) return customSize ? { ...mapped, customSize } : mapped;
   const raw = exact?.raw && typeof exact.raw === 'object' ? exact.raw as Record<string, any> : {};
   return {
     ...mapped,
+    customSize,
     customer: normalizeText(raw.customer || raw.customerName || orderRow.customer_name) || '',
     customerPhone: normalizeText(raw.customerPhone || orderRow.customer_phone) || undefined,
     orderStatus: normalizeText(orderRow.status) as any || mapped.orderStatus,
@@ -3729,6 +3946,86 @@ export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {
   return Array.isArray(data) ? data.map((row) => mapDbItem(row)) : [];
 }
 
+// Bulk release of held items from the Hold tab. target = 'resume' (back to each item's stored
+// heldFromStage) | 'readyForCutting' | 'readyForQc' (manager override). RPC-free and mirrors the
+// single-order `resume` action's safe direct-update path: worker nulled (except readyForRework, which
+// keeps the original tailor), a "Resumed → <stage>" timeline entry, hold metadata cleared, and pay
+// is untouched (the held in* entry stays in the timeline, so the wage trigger's pay-once-per-role
+// still prevents a second worker from being paid for an already-paid role).
+export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
+  getSupabase();
+  if (!supabase) return null;
+  const now = new Date().toISOString();
+  const ids = Array.from(new Set((itemIds || []).map((x) => normalizeText(x)).filter(Boolean)));
+  if (!ids.length) throw new Error('Select at least one held item.');
+  if (ids.length > 200) throw new Error('A maximum of 200 items can be processed at once.');
+  if (!['resume', 'readyForCutting', 'readyForQc'].includes(target)) throw new Error('Invalid release target.');
+
+  const { data: items, error } = await supabase
+    .from('indubindu_order_items')
+    .select('id, raw, workflow_status, order_id')
+    .in('id', ids);
+  if (error) throw new Error(error.message);
+
+  const updatedRows: any[] = [];
+  const affectedOrderIds = new Set<string>();
+
+  for (const item of items || []) {
+    const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+    const stage = normalizeText(item.workflow_status || currentRaw.currentStage || currentRaw.workflowStatus);
+    if (stage !== 'onHold') continue; // idempotent: only act on still-held items
+
+    const dest = target === 'resume' ? (normalizeText(currentRaw.heldFromStage) || 'readyForQc') : target;
+    const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+    const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
+    if (holdEntry) holdEntry.completedAt = now;
+    timeline.push({ stage: dest, startedAt: now, resumedFromHold: true });
+
+    const restoreWorker = dest === 'readyForRework';
+    const updatedRaw = mergeRaw(currentRaw, {
+      stageTimeline: timeline,
+      currentStage: dest,
+      workflowStatus: dest,
+      heldFromStage: null,
+      heldWorkerId: null,
+      heldWorkerName: null,
+      assignedWorkerId: restoreWorker ? (currentRaw.heldWorkerId ?? null) : null,
+      assignedWorkerName: restoreWorker ? (currentRaw.heldWorkerName ?? null) : null,
+    });
+    const { data: updated, error: updErr } = await supabase
+      .from('indubindu_order_items')
+      .update({ workflow_status: dest, updated_at: now, raw: updatedRaw })
+      .eq('id', item.id)
+      .select('*')
+      .maybeSingle();
+    if (updErr) throw new Error(updErr.message);
+    if (updated) updatedRows.push(updated);
+    if (item.order_id) affectedOrderIds.add(normalizeText(item.order_id));
+  }
+
+  // An order with no remaining held items is active again — restore its pre-hold status.
+  for (const orderId of affectedOrderIds) {
+    if (!orderId) continue;
+    const { count } = await supabase
+      .from('indubindu_order_items')
+      .select('id', { count: 'exact', head: true })
+      .eq('order_id', orderId)
+      .eq('workflow_status', 'onHold');
+    if (!count) {
+      const { data: orderRow } = await supabase
+        .from('indubindu_orders').select('raw, status').eq('id', orderId).maybeSingle();
+      const restored = normalizeText((orderRow as any)?.raw?.heldFromStatus) || 'inManufacturing';
+      await supabase
+        .from('indubindu_orders')
+        .update({ status: restored, raw: mergeRaw((orderRow as any)?.raw, { heldFromStatus: null }), updated_at: now })
+        .eq('id', orderId);
+    }
+  }
+
+  await notifyDashboardRefresh('release-held');
+  return updatedRows.map((row) => mapDbItem(row));
+}
+
 
 export async function updateInventoryInDb(payload: Record<string, any>) {
   if (!supabase) return null;
@@ -3933,7 +4230,7 @@ export async function getRelationalStatePayload(lookbackDays = 120) {
   cutoff.setDate(cutoff.getDate() - lookbackDays);
   const cutoffStr = cutoff.toISOString();
 
-  const ACTIVE_ORDER_STAGES = ['pendingConfirmation', 'confirmed', 'inManufacturing', 'readyForShipping', 'readyForPackaging'];
+  const ACTIVE_ORDER_STAGES = ['pendingConfirmation', 'confirmed', 'inManufacturing', 'readyForShipping', 'readyForPackaging', 'onHold'];
   const ACTIVE_ITEM_STAGES = [
     'pendingConfirmation', 'confirmed', 'readyForQc', 'readyForCutting',
     'inCutting', 'readyForStitching', 'inStitching', 'readyForHandwork',

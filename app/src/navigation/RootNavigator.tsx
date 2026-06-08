@@ -8,6 +8,7 @@ import { WorkerDashboard } from '../features/dashboard/screens/WorkerDashboard';
 import { ScannerScreen } from '../features/manufacturing/screens/ScannerScreen';
 import { ItemDetailScreen } from '../features/manufacturing/screens/ItemDetailScreen';
 import { OrderDetailScreen } from '../features/manufacturing/screens/OrderDetailScreen';
+import { ViewOnlyScannerScreen } from '../features/manufacturing/screens/ViewOnlyScannerScreen';
 import { Colors } from '../theme';
 
 const Stack = createNativeStackNavigator();
@@ -29,6 +30,9 @@ export const RootNavigator = () => {
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         {!user ? (
           <Stack.Screen name="Login" component={LoginScreen} />
+        ) : user.viewOnly ? (
+          // Non-worker login (admin/manager/unregistered): read-only scan-to-view-image only.
+          <Stack.Screen name="ViewOnlyScanner" component={ViewOnlyScannerScreen} />
         ) : (
           <>
             <Stack.Screen name="DashboardRoot" component={WorkerDashboard} />

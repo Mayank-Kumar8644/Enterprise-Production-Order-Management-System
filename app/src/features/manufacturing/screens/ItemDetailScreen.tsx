@@ -17,65 +17,27 @@ import { cancelledOrderMessage, isOrderCancelled } from '../../../utils/orderCan
 import * as Sharing from 'expo-sharing';
 import * as FileSystem from 'expo-file-system/legacy';
 
-const ASSIGNABLE_ROLES_BY_STAGE: Record<string, Array<'cutting' | 'tailor' | 'handwork' | 'qc'>> = {
-  readyForCutting: ['cutting'],
-  inCutting: ['cutting'],
-  readyForStitching: ['tailor'],
-  inStitching: ['tailor'],
-  readyForRework: ['tailor'],
-  inRework: ['tailor'],
-  rework: ['tailor'],
-  readyForHandwork: ['handwork'],
-  inHandwork: ['handwork'],
-  readyForQc: ['qc'],
-  inQualityCheck: ['qc'],
-  inPackaging: [],
-  readyForShipping: [],
-};
-
 type ActionButton = {
   label: string;
-  kind: 'transition' | 'unassign' | 'qcStart' | 'qcApprove' | 'qcReject';
+  kind: 'transition' | 'qcApprove' | 'qcReject';
   nextStage?: string;
   requiresConfirm?: boolean;
 };
 
+// Workers see a single "Finish" button per stage (rendered twice — above and below the details — for
+// ease). Handwork is removed: a tailor finishing stitching goes straight to QC. QC keeps Accept/Reject.
 const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
   cutting: {
-    readyForCutting: [
-      { label: 'Start Cutting', kind: 'transition', nextStage: 'inCutting' },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
-    inCutting: [
-      { label: 'Send to Stitching', kind: 'transition', nextStage: 'readyForStitching', requiresConfirm: true },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
+    readyForCutting: [{ label: 'Finish', kind: 'transition', nextStage: 'inCutting' }],
+    inCutting: [{ label: 'Finish', kind: 'transition', nextStage: 'readyForStitching', requiresConfirm: true }],
   },
   tailor: {
-    readyForStitching: [
-      { label: 'Start Stitching', kind: 'transition', nextStage: 'inStitching' },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
-    inStitching: [
-      { label: 'Send to Handwork', kind: 'transition', nextStage: 'readyForHandwork', requiresConfirm: true },
-      { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
-    ],
+    readyForStitching: [{ label: 'Finish', kind: 'transition', nextStage: 'inStitching' }],
+    inStitching: [{ label: 'Finish', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true }],
     // readyForRework & rework: auto-started on scan/load — no manual button needed.
     readyForRework: [],
-    inRework: [
-      { label: 'Rework Done → Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
-    ],
+    inRework: [{ label: 'Finish', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true }],
     rework: [],
-  },
-  handwork: {
-    readyForHandwork: [
-      { label: 'Start Handwork', kind: 'transition', nextStage: 'inHandwork' },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
-    inHandwork: [
-      { label: 'Send to QC', kind: 'transition', nextStage: 'readyForQc', requiresConfirm: true },
-      { label: 'Unassign', kind: 'unassign' },
-    ],
   },
   qc: {
     readyForQc: [
@@ -88,6 +50,20 @@ const WORKER_ACTIONS: Record<string, Record<string, ActionButton[]>> = {
     ],
   },
 };
+
+// custom_size is stored by the web as a single string: "top:::bottom" for KS sets, otherwise a plain
+// value. Split it for display. (Mirrors the web dashboard's parseCustomSize.)
+const CUSTOM_SIZE_SEP = ':::';
+const parseCustomSize = (value?: string) => {
+  const str = String(value || '').trim();
+  if (str.includes(CUSTOM_SIZE_SEP)) {
+    const [top, btm = ''] = str.split(CUSTOM_SIZE_SEP);
+    return { top: top.trim(), btm: btm.trim() };
+  }
+  return { top: str, btm: '' };
+};
+const isKsItem = (item: ManufacturingItem | null) =>
+  /(KS\d{1,3}[A-Z]\d{2,5}D)/.test(String(item?.displaySku || item?.sku || item?.parentSku || '').toUpperCase());
 
 const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
 
@@ -134,7 +110,9 @@ const mapTimelineRows = (item: ManufacturingItem) => {
     .sort((a, b) => new Date(timelineStamp(a)).getTime() - new Date(timelineStamp(b)).getTime())
     .map((entry) => ({
       ...entry,
-      stageLabel: STAGE_LABELS[entry.stage] || entry.stage,
+      stageLabel: (entry as any).resumedFromHold
+        ? `Resumed → ${STAGE_LABELS[entry.stage] || entry.stage}`
+        : (STAGE_LABELS[entry.stage] || entry.stage),
       timeLabel: formatTimelineStamp(entry),
       actorLabel: entry.workerName
         || (entry.workerId && Number(entry.workerId) === Number(item.assignedWorkerId || 0) ? item.assignedWorkerName : '')
@@ -203,7 +181,7 @@ export const ItemDetailScreen = () => {
   const pinchStartZoomRef = useRef(1);
   const panStartPointRef = useRef<{ x: number; y: number } | null>(null);
   const panStartOffsetRef = useRef({ x: 0, y: 0 });
-  const [workerFilter, setWorkerFilter] = useState<'all' | 'admin' | 'manager' | 'cutting' | 'tailor' | 'handwork' | 'qc'>('all');
+  const [workerFilter, setWorkerFilter] = useState<'all' | 'admin' | 'manager' | 'cutting' | 'tailor' | 'qc'>('all');
 
   const fetchData = useCallback(async () => {
     if (!itemId) {
@@ -239,7 +217,7 @@ export const ItemDetailScreen = () => {
       const activeAssigned = user?.id
         ? assignedList.find((entry: ManufacturingItem) => {
             const stage = resolveEffectiveStage(entry);
-            const isActiveState = ['inCutting', 'inStitching', 'inHandwork', 'inPackaging', 'inRework'].includes(stage);
+            const isActiveState = ['inCutting', 'inStitching', 'inPackaging', 'inRework'].includes(stage);
             return entry.id !== nextItem?.id && isActiveState;
           }) || null
         : null;
@@ -362,7 +340,7 @@ export const ItemDetailScreen = () => {
     !!itemStage &&
     !['readyForShipping', 'shipped', 'delivered'].includes(itemStage);
   const canReviewInventoryDecision = false;
-  const assignableRoles = ASSIGNABLE_ROLES_BY_STAGE[itemStage || ''] || [];
+  const assignableRoles: string[] = [];
   const qcRejectionReason = item?.rejectionReason || item?.qcDecision?.rejectionReason || '';
   const availableWorkers = workers.filter(w => {
     const roleMatch = workerFilter === 'all' ? true : w.role === workerFilter;
@@ -650,6 +628,68 @@ export const ItemDetailScreen = () => {
   }
 
   const primaryImage = getPrimaryItemImage(item);
+  const { top: measurementTop, btm: measurementBottom } = parseCustomSize(item.customSize);
+  const hasMeasurement = !!String(item.customSize || '').trim();
+  // Show the Top/Bottom split for KS sets — or whenever the stored value carries the separator, so a
+  // "top:::bottom" value can never leak onto the screen as a raw string.
+  const showDualMeasurement = isKsItem(item) || String(item.customSize || '').includes(CUSTOM_SIZE_SEP);
+  const itemNote = String(item.adminNote || '').trim();
+
+  // The worker's single forward action ("Finish"), rendered both above and below the details so an
+  // uneducated worker never has to scroll to find it. QC keeps Accept/Reject.
+  const renderActionButtons = (keyPrefix: string) => {
+    if (!item || orderCancelled || !(orderConfirmed || qcReady)) return null;
+    if (assignedToAnother) return <Text style={s.lockNote}>This item is assigned to another worker.</Text>;
+    if (busyWithAnotherItem) return <Text style={s.lockNote}>Finish your current item first.</Text>;
+    if (!actions.length) return <Text style={s.lockNote}>No action available right now.</Text>;
+    return (
+      <View style={s.actionStack}>
+        {actions.map((a, i) => {
+          const key = `${keyPrefix}-${i}`;
+          if (a.kind === 'qcApprove') {
+            return (
+              <TouchableOpacity
+                key={key}
+                style={[s.actionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
+                onPress={() => {
+                  Alert.alert('Confirm QC Approval', 'Approve this item and finish QC?', [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Accept', onPress: () => { void handleQc(true); } },
+                  ]);
+                }}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+              </TouchableOpacity>
+            );
+          }
+          if (a.kind === 'qcReject') {
+            return (
+              <TouchableOpacity
+                key={key}
+                style={[s.actionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
+                onPress={() => { setQcReason(''); setShowQcModal(true); }}
+                disabled={actionLoading || !canAct}
+              >
+                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+              </TouchableOpacity>
+            );
+          }
+          return (
+            <TouchableOpacity
+              key={key}
+              style={[s.actionBtn, !canAct && s.actionBtnDisabled]}
+              onPress={() => handleAction(a.nextStage || '', a.label)}
+              disabled={actionLoading || !canAct}
+            >
+              {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    );
+  };
+
   return (
     <SafeAreaView style={s.safe} edges={['top', 'left', 'right']}>
       <View style={s.header}>
@@ -664,37 +704,33 @@ export const ItemDetailScreen = () => {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={Colors.brand} />}
         showsVerticalScrollIndicator={false}
       >
+        {/* 1. Big product photo (no thumbnail strip) */}
         <View style={s.heroWrapper}>
           <TouchableOpacity activeOpacity={0.85} onPress={() => openImage(primaryImage)}>
             <Image source={{ uri: primaryImage }} style={s.hero} />
           </TouchableOpacity>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.thumbStrip}>
-            {images.map(uri => (
-              <TouchableOpacity key={uri} onPress={() => openImage(uri)}>
-                <Image source={{ uri }} style={s.thumb} />
-              </TouchableOpacity>
-            ))}
-          </ScrollView>
         </View>
 
         <View style={s.infoSection}>
-          <View style={s.titleRow}>
-            <View style={{ flex: 1, marginRight: 16 }}>
-              <Text style={s.prodName}>{item.productName}</Text>
-              <Text style={s.skuSize}>Order: {item.orderNumber}</Text>
-              <Text style={s.skuSize}>{formatDualSku(item.displaySku || item.sku)} · Size {item.size} · Qty {item.quantity}</Text>
-            </View>
-            <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}> 
-              <Text style={[s.stageText, { color: (Colors.stages as any)[itemStage]?.text || Colors.textSecondary }]}> {STAGE_LABELS[itemStage as any] || itemStage}</Text>
-            </View>
-          </View>
-
-          <View style={s.divider} />
-
           {orderCancelled && (
             <View style={s.cancelledCard}>
               <Text style={s.cancelledTitle}>Order cancelled</Text>
               <Text style={s.cancelledText}>{cancelledOrderMessage(item)}</Text>
+              <View style={s.cancelledActions}>
+                <TouchableOpacity style={s.cancelledSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
+                  <Text style={s.cancelledSecondaryText}>Back to queue</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.cancelledPrimaryBtn} onPress={() => navigation.replace('ScannerScreen')}>
+                  <Text style={s.cancelledPrimaryText}>Scan another</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {itemStage === 'onHold' && (
+            <View style={s.cancelledCard}>
+              <Text style={s.cancelledTitle}>Order on hold</Text>
+              <Text style={s.cancelledText}>This order is on hold. You can scan another.</Text>
               <View style={s.cancelledActions}>
                 <TouchableOpacity style={s.cancelledSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
                   <Text style={s.cancelledSecondaryText}>Back to queue</Text>
@@ -715,22 +751,65 @@ export const ItemDetailScreen = () => {
             </View>
           )}
 
-          <View style={s.assignmentBanner}>
-            <Text style={s.assignmentBannerTitle}>Assignment</Text>
-            <Text style={s.assignmentBannerText}>{assignmentLabel}</Text>
-            {assignedToAnother && <Text style={s.assignmentBannerLock}>Another worker owns this item</Text>}
+          {/* 2. Size & measurements */}
+          <View style={s.block}>
+            <Text style={s.blockTitle}>Size & Measurements</Text>
+            <View style={s.sizeRow}>
+              <Text style={s.sizeLabel}>Size</Text>
+              <Text style={s.sizeValue}>{item.size || '—'}</Text>
+            </View>
+            {hasMeasurement ? (
+              showDualMeasurement ? (
+                <>
+                  <View style={s.sizeRow}>
+                    <Text style={s.sizeLabel}>Top Measurement</Text>
+                    <Text style={s.sizeValue}>{measurementTop || '—'}</Text>
+                  </View>
+                  <View style={s.sizeRow}>
+                    <Text style={s.sizeLabel}>Bottom Measurement</Text>
+                    <Text style={s.sizeValue}>{measurementBottom || '—'}</Text>
+                  </View>
+                </>
+              ) : (
+                <View style={s.sizeRow}>
+                  <Text style={s.sizeLabel}>Measurements</Text>
+                  <Text style={s.sizeValue}>{measurementTop || '—'}</Text>
+                </View>
+              )
+            ) : null}
           </View>
 
-
-
-          <View style={s.noteGrid}>
-            <View style={s.noteCard}>
-              <Text style={s.noteLabel}>Order Note</Text>
-              <Text style={s.noteText}>{item.orderNotes || orderNote || item.customerNote || 'No order note provided.'}</Text>
+          {/* 3. Item note — only shown when present */}
+          {!!itemNote && (
+            <View style={s.block}>
+              <Text style={s.blockTitle}>Item Note</Text>
+              <Text style={s.noteText}>{itemNote}</Text>
             </View>
-            <View style={s.noteCard}>
-              <Text style={s.noteLabel}>Item Note</Text>
-              <Text style={s.noteText}>{item.adminNote || 'No item note provided.'}</Text>
+          )}
+
+          {/* 4. Finish (top) */}
+          {renderActionButtons('top')}
+
+          {/* 5. Product name + key details */}
+          <View style={s.block}>
+            <Text style={s.prodName}>{item.productName}</Text>
+            <View style={s.detailRow}>
+              <Text style={s.detailLabel}>Order</Text>
+              <Text style={s.detailValue}>{item.orderNumber}</Text>
+            </View>
+            <View style={s.detailRow}>
+              <Text style={s.detailLabel}>SKU</Text>
+              <Text style={s.detailValue}>{formatDualSku(item.displaySku || item.sku)}</Text>
+            </View>
+            <View style={s.detailRow}>
+              <Text style={s.detailLabel}>Order Date</Text>
+              <Text style={s.detailValue}>{new Date(item.createdAt).toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</Text>
+            </View>
+            <View style={s.detailRow}>
+              <Text style={s.detailLabel}>Status</Text>
+              <View style={[s.stageBadge, { backgroundColor: (Colors.stages as any)[itemStage]?.bg || Colors.bg2 }]}>
+                <Text style={[s.stageText, { color: (Colors.stages as any)[itemStage]?.text || Colors.textSecondary }]}>{STAGE_LABELS[itemStage as any] || itemStage}</Text>
+              </View>
             </View>
           </View>
 
@@ -747,13 +826,7 @@ export const ItemDetailScreen = () => {
             </View>
           )}
 
-          <View style={s.metaGrid}>
-            <Meta label="Customer" value={item.customer || '—'} />
-            <Meta label="Order Date" value={new Date(item.createdAt).toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} />
-            <Meta label="Priority" value={String(item.priority || 'medium').toUpperCase()} color={(Colors.priority as any)[item.priority || 'medium']} />
-            <Meta label="Handwork" value={item.handworkRequired ? 'REQUIRED' : 'NO'} />
-          </View>
-
+          {/* 6. Product status history */}
           <View style={s.timelineCard}>
             <Text style={s.timelineTitle}>Product Status History</Text>
             <Text style={s.timelineSubtitle}>Every stage transition with date/time and actor.</Text>
@@ -783,137 +856,10 @@ export const ItemDetailScreen = () => {
               </>
             ) : null}
           </View>
+
+          {/* 7. Finish (bottom) */}
+          {renderActionButtons('bottom')}
         </View>
-
-        {canManageAssignment && (
-          <View style={s.actionSection}>
-            <Text style={s.sectionTitle}>Assignment</Text>
-            <Text style={s.helperText}>Assign only after scanning the item. Unassign first if someone else is holding it.</Text>
-            {assignableRoles.length === 0 ? (
-              <Text style={s.helperText}>No worker assignment is allowed at this stage.</Text>
-            ) : null}
-            <View style={s.assignmentMeta}>
-              <Text style={s.assignmentText}>Current: {item.assignedWorkerName || 'Unassigned'}</Text>
-              {item.assignedWorkerId && <Text style={s.assignmentBadge}>Locked</Text>}
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.roleStrip}>
-              {(['all', 'cutting', 'tailor', 'handwork', 'qc'] as const).map(role => (
-                <TouchableOpacity key={role} style={[s.roleChip, workerFilter === role && s.roleChipActive]} onPress={() => setWorkerFilter(role)}>
-                  <Text style={[s.roleChipText, workerFilter === role && s.roleChipTextActive]}>{role === 'all' ? 'All' : ROLE_LABELS[role] || role}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <View style={s.workerList}>
-              {assignedToAnother ? (
-                <Text style={s.helperText}>This item is already assigned. Unassign it first before selecting another worker.</Text>
-              ) : availableWorkers.length === 0 ? (
-                <Text style={s.helperText}>No compatible workers for this stage.</Text>
-              ) : availableWorkers.map(w => (
-                <TouchableOpacity
-                  key={w.id}
-                  style={s.workerCard}
-                  onPress={() => handleAssign(w)}
-                  onLongPress={() => Linking.openURL(`tel:${w.phone}`).catch(() => Alert.alert('Call failed', 'Could not open the dialer.'))}
-                  disabled={actionLoading || !canAssignWorkers}
-                >
-                  <View>
-                    <Text style={s.workerName}>{item.assignedWorkerId === w.id ? `Assigned: ${w.name}` : w.name}</Text>
-                    <Text style={s.workerRole}>{ROLE_LABELS[w.role] || w.role} · {w.phone}</Text>
-                    <Text style={s.workerRole}>Active {w.activeItems} · Done {w.completedToday}</Text>
-                  </View>
-                  <Text style={s.workerAssign}>{item.assignedWorkerId === w.id ? 'Assigned' : 'Assign (hold to call)'}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-            {canUnassign && item.assignedWorkerId && (
-              <TouchableOpacity style={s.unassignBtn} onPress={handleUnassign} disabled={actionLoading}>
-                <Text style={s.unassignText}>Unassign Item</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
-
-        {canReviewInventoryDecision && (
-          <View style={s.actionSection}>
-            <Text style={s.sectionTitle}>Inventory Decision</Text>
-            <Text style={s.helperText}>Mark this individual item as inventory or non-inventory.</Text>
-            <View style={s.inventoryDecisionRow}>
-              <TouchableOpacity
-                style={[s.actionBtn, s.inventoryDecisionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
-                onPress={() => handleInventoryUse(true)}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>In Inventory</Text>}
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[s.actionBtn, s.inventoryDecisionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
-                onPress={() => handleInventoryUse(false)}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>Not In Inventory</Text>}
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
-
-        {(orderConfirmed || qcReady) && (
-        <View style={s.actionSection}>
-          <Text style={s.sectionTitle}>Status Update</Text>
-          {actions.length === 0 ? (
-            <Text style={s.helperText}>No workflow action available for your role and current stage.</Text>
-          ) : assignedToAnother ? (
-            <Text style={s.helperText}>This item is assigned to another worker, so actions are locked.</Text>
-          ) : actions.map((a, i) => (
-            'kind' in a && a.kind === 'unassign' ? (
-              canUnassign ? (
-              <TouchableOpacity
-                key={i}
-                style={[s.actionBtn, s.actionBtnSecondary, !canAct && s.actionBtnDisabled]}
-                onPress={handleUnassign}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
-              </TouchableOpacity>
-              ) : null
-            ) : 'kind' in a && a.kind === 'qcApprove' ? (
-              <TouchableOpacity
-                key={i}
-                style={[s.actionBtn, s.actionBtnSuccess, !canAct && s.actionBtnDisabled]}
-                onPress={() => {
-                  Alert.alert('Confirm QC Approval', 'Approve this item and finish QC?', [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Accept', onPress: () => { void handleQc(true); } },
-                  ]);
-                }}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
-              </TouchableOpacity>
-            ) : 'kind' in a && a.kind === 'qcReject' ? (
-              <TouchableOpacity
-                key={i}
-                style={[s.actionBtn, s.actionBtnDanger, !canAct && s.actionBtnDisabled]}
-                onPress={() => {
-                  setQcReason('');
-                  setShowQcModal(true);
-                }}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
-              </TouchableOpacity>
-            ) : (
-              <TouchableOpacity
-                key={i}
-                style={[s.actionBtn, !canAct && s.actionBtnDisabled]}
-                onPress={() => handleAction(a.nextStage || '', a.label)}
-                disabled={actionLoading || !canAct}
-              >
-                {actionLoading ? <ActivityIndicator color={Colors.white} /> : <Text style={s.actionBtnText}>{a.label}</Text>}
-              </TouchableOpacity>
-            )
-          ))}
-        </View>
-        )}
 
         <View style={{ height: 60 }} />
       </ScrollView>
@@ -1069,6 +1015,16 @@ const s = StyleSheet.create({
   measureThumbWrap: { width: 76, height: 76, borderRadius: Radius.md, backgroundColor: Colors.brandDim, alignItems: 'center', justifyContent: 'center', padding: 8 },
   measureThumbText: { ...Typography.xs, color: Colors.brand, fontWeight: '900', textAlign: 'center' },
   infoSection:   { padding: Spacing.xl, backgroundColor: Colors.bg1, marginBottom: Spacing.lg, ...shadow },
+  block:         { backgroundColor: Colors.bg0, borderRadius: Radius.lg, padding: Spacing.lg, marginBottom: Spacing.lg, borderWidth: 1, borderColor: Colors.border },
+  blockTitle:    { ...Typography.xs, color: Colors.textMuted, textTransform: 'uppercase', letterSpacing: 1, marginBottom: 10, fontWeight: '800' },
+  sizeRow:       { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingVertical: 6, gap: 16 },
+  sizeLabel:     { ...Typography.base, color: Colors.textSecondary, fontWeight: '700' },
+  sizeValue:     { ...Typography.lg, color: Colors.textPrimary, fontWeight: '900', flexShrink: 1, textAlign: 'right' },
+  detailRow:     { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, gap: 16, marginTop: 4 },
+  detailLabel:   { ...Typography.sm, color: Colors.textMuted, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 0.5 },
+  detailValue:   { ...Typography.base, color: Colors.textPrimary, fontWeight: '800', flexShrink: 1, textAlign: 'right' },
+  actionStack:   { gap: 12, marginBottom: Spacing.lg },
+  lockNote:      { ...Typography.sm, color: Colors.textMuted, marginBottom: Spacing.lg, lineHeight: 20, fontWeight: '600' },
   titleRow:      { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 16 },
   prodName:      { ...Typography.xl, color: Colors.textPrimary, fontWeight: '900' },
   skuSize:       { ...Typography.base, color: Colors.textSecondary, marginTop: 6, fontWeight: '600' },

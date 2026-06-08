@@ -106,12 +106,10 @@ export const syncMockWagesRates = async () => {
 /**
  * Returns the wage for one completed item for the given worker role.
  * Uses the item's productType directly after canonicalizing case/camel/underscore variants.
- *   - 'handwork' always returns -1 (caller should hide wages for this role)
  *   - Blank/missing productType maps to the '__misc__' bucket
  *   - Returns 0 if the product type is not configured yet
  */
 export const getWorkerItemEarningRate = (role: User['role'], item: ManufacturingItem): number => {
-  if (role === 'handwork') return -1; // wages not tracked for hand workers
   const roleKey = role === 'tailor' ? 'stitching' : role; // tailor → stitching bucket
   const roleRates = mockWagesRates[roleKey];
   if (!roleRates) return 0;
@@ -201,7 +199,7 @@ export const fetchWorkerCancellationNotices = async (workerId: number, includeDi
 
       // Dynamically recompute earnings from current wage rates so admin price changes are reflected
       let computedEarnings = notice.compensationEarnings;
-      if (workerRole && workerRole !== 'handwork') {
+      if (workerRole) {
         const productType = String(item.product_type || raw.productType || '').trim();
         const fakeItem = { productType } as ManufacturingItem;
         const dynamic = getWorkerItemEarningRate(workerRole, fakeItem);
@@ -236,6 +234,89 @@ export const dismissCancellationNotice = async (noticeId: string): Promise<void>
       .eq('id', noticeId);
   } catch (err) {
     console.warn('[cancel-notice] Failed to dismiss notice:', err);
+  }
+};
+
+// ── Hold Notice helpers ─────────────────────────────────────────────────────────
+// Created when an order is put ON HOLD while a worker is actively working. Unlike cancellation, the
+// worker's pay is recorded in the normal wage ledger (the active stage entry is closed), so it shows
+// in their normal earnings. This notice is ONLY a one-time popup ("put on hold, you've been paid") —
+// its earnings are NOT folded into totals (that would double-count the ledger event).
+
+export type WorkerHoldNotice = {
+  id: string;
+  itemId: string;
+  orderId: string;
+  orderNumber: string;
+  productName: string;
+  compensationEarnings: number;
+  stageAtHold: string;
+  heldAt: string;
+};
+
+export const fetchWorkerHoldNotices = async (workerId: number, workerRole?: User['role']): Promise<WorkerHoldNotice[]> => {
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client || !workerId) return [];
+  try {
+    const { data, error } = await client
+      .from('indubindu_worker_hold_notices')
+      .select('id, item_id, order_id, order_number, product_name, compensation_earnings, stage_at_hold, held_at')
+      .eq('worker_id', workerId)
+      .is('dismissed_at', null)
+      .order('held_at', { ascending: false })
+      .limit(20);
+    if (error) {
+      if (error.code === '42P01' || /does not exist|schema cache/i.test(String(error.message || ''))) return [];
+      throw error;
+    }
+    const notices = (data || []).map((row: any): WorkerHoldNotice => ({
+      id: String(row.id || ''),
+      itemId: String(row.item_id || ''),
+      orderId: String(row.order_id || ''),
+      orderNumber: String(row.order_number || ''),
+      productName: String(row.product_name || ''),
+      compensationEarnings: Math.max(0, Number(row.compensation_earnings || 0)),
+      stageAtHold: String(row.stage_at_hold || ''),
+      heldAt: String(row.held_at || ''),
+    }));
+    const itemIds = notices.map((notice) => notice.itemId).filter(Boolean);
+    if (!itemIds.length) return notices;
+
+    const itemRows = await fetchSupabaseRowsByIds('indubindu_order_items', 'id', itemIds);
+    const itemById = new Map(itemRows.map((item: any) => [String(item.id || '').trim(), item]));
+
+    return notices.map((notice) => {
+      const item: any = itemById.get(notice.itemId) || {};
+      const raw = item?.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+      // Recompute from current rates so the popup amount matches what the ledger actually paid.
+      let computedEarnings = notice.compensationEarnings;
+      if (workerRole) {
+        const productType = String(item.product_type || raw.productType || '').trim();
+        const dynamic = getWorkerItemEarningRate(workerRole, { productType } as ManufacturingItem);
+        if (dynamic >= 0) computedEarnings = dynamic;
+      }
+      return {
+        ...notice,
+        compensationEarnings: computedEarnings,
+        productName: notice.productName || String(item.product_name || '').trim() || 'Item',
+      };
+    });
+  } catch (err) {
+    console.warn('[hold-notice] Failed to fetch hold notices:', err);
+    return [];
+  }
+};
+
+export const dismissHoldNotice = async (noticeId: string): Promise<void> => {
+  const client = supabaseWriteClient || supabaseClient;
+  if (!client || !noticeId) return;
+  try {
+    await client
+      .from('indubindu_worker_hold_notices')
+      .update({ dismissed_at: new Date().toISOString() })
+      .eq('id', noticeId);
+  } catch (err) {
+    console.warn('[hold-notice] Failed to dismiss notice:', err);
   }
 };
 

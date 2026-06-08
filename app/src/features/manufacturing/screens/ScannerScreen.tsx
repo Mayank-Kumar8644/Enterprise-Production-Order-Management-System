@@ -161,6 +161,11 @@ export const ScannerScreen = () => {
         showBlockedNotice('Order cancelled', cancelledOrderMessage(resolvedItem));
         return true;
       }
+      const resolvedStage = String(resolvedItem.currentStage || resolvedItem.workflowStatus || '').trim();
+      if (resolvedStage === 'onHold') {
+        showBlockedNotice('Order on hold', 'This order is on hold. Please scan another.');
+        return true;
+      }
       // If user is a manager/admin, bypass production validation rules
       if (role === 'admin' || role === 'manager') {
         markScan(resolvedBarcode, 'scanner');
@@ -178,8 +183,6 @@ export const ScannerScreen = () => {
         readyForRework: ['tailor'],
         inRework: ['tailor'],
         rework: ['tailor'],
-        readyForHandwork: ['handwork'],
-        inHandwork: ['handwork'],
         readyForQc: ['qc'],
         inQualityCheck: ['qc'],
       };
@@ -207,7 +210,7 @@ export const ScannerScreen = () => {
         const assignedRes = await apiClient.get<any[]>('/items', { params: { assignedTo: user.id } });
         const activeAssigned = (assignedRes.data || []).find((entry) => {
           const entryStage = String(entry.currentStage || entry.workflowStatus || '').trim();
-          const isActive = ['inCutting', 'inStitching', 'inHandwork', 'inRework', 'readyForRework', 'rework'].includes(entryStage);
+          const isActive = ['inCutting', 'inStitching', 'inRework', 'readyForRework', 'rework'].includes(entryStage);
           return entry.id !== resolvedItem.id && isActive;
         });
         if (activeAssigned) {
@@ -242,7 +245,6 @@ export const ScannerScreen = () => {
         if (stage === 'readyForCutting') nextStage = 'inCutting';
         else if (stage === 'readyForStitching') nextStage = 'inStitching';
         else if (['readyForRework', 'rework'].includes(stage)) nextStage = 'inRework';
-        else if (stage === 'readyForHandwork') nextStage = 'inHandwork';
         else if (stage === 'readyForQc') nextStage = 'inQualityCheck';
 
         if (nextStage) {
@@ -292,6 +294,10 @@ export const ScannerScreen = () => {
           if (type === 'order' && order) {
             if (isOrderCancelled(order)) {
               showBlockedNotice('Order cancelled', cancelledOrderMessage(order));
+              return true;
+            }
+            if (String(order.status || '').trim() === 'onHold') {
+              showBlockedNotice('Order on hold', 'This order is on hold. Please scan another.');
               return true;
             }
             markScan(orderId, 'scanner');
