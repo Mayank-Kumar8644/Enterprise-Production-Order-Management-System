@@ -94,6 +94,7 @@ type ItemRow = {
   updatedAt?: string;
   qcDecision?: QcDecision;
   previouslyRejected?: boolean;
+  holdResolvedPending?: boolean;
   stageTimeline?: StageTimelineEntry[];
   productionCodes?: string[];
 };
@@ -3984,7 +3985,9 @@ function DashboardPageContent() {
       // A no-tailor QC-reject sends the item back to inventory check ('confirmed') while keeping its
       // qcDecision for history — exclude that stage here so it shows ONLY in the Inventory Check tab,
       // not lingering in the QC queue (rework/decided items at later stages still show via qcDecision).
-      if (manufacturingTab === 'hold') return stage === 'onHold';
+      // Hold tab shows currently-held items AND just-resumed ones (holdResolvedPending) — the latter
+      // stay listed as "Resumed" so the manager can confirm and clear them via "Remove from Hold".
+      if (manufacturingTab === 'hold') return stage === 'onHold' || entry.holdResolvedPending === true;
       if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && stage !== 'confirmed' && (stage === 'readyForQc' || stage === 'inQualityCheck' || !!entry.qcDecision);
       return ['readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
@@ -4339,6 +4342,37 @@ function DashboardPageContent() {
       void loadDashboard(stateId, false, true);
     } catch (err) {
       const message = (err as Error).message || 'Could not release held items.';
+      setError(message);
+      showNotice('error', message, { durationMs: 5000, id: toastId });
+    } finally {
+      setSaving(false);
+    }
+  }, [applyItemPatch, loadDashboard, selectedManufacturingItemIds, showNotice, stateId]);
+
+  // Hold tab: clear resumed orders from the list ("Remove from Hold"). Whole-order — clearing any item
+  // clears every item of its order. Does not change stage/wages; just drops the "Resumed" pending flag.
+  const bulkClearResolvedHolds = useCallback(async () => {
+    const ids = selectedManufacturingItemIds;
+    if (!ids.length) {
+      showNotice('info', 'Select at least one resumed order first.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    const toastId = 'bulk-hold-clear';
+    showNotice('info', `Removing ${ids.length} item(s) from Hold...`, { persist: true, id: toastId });
+    try {
+      const result = await apiPost<{ items: ItemRow[]; count: number }>('/api/items/batch', {
+        action: 'clear-hold-resolved',
+        itemIds: ids,
+      }, stateId);
+      (result.items || []).forEach((item) => applyItemPatch(item));
+      setSelectedManufacturingItems({});
+      const n = result.count || result.items?.length || 0;
+      showNotice('success', n ? `${n} item(s) removed from Hold.` : 'Nothing to remove (only resumed orders can be removed).', { id: toastId });
+      void loadDashboard(stateId, false, true);
+    } catch (err) {
+      const message = (err as Error).message || 'Could not remove items from Hold.';
       setError(message);
       showNotice('error', message, { durationMs: 5000, id: toastId });
     } finally {
@@ -4947,6 +4981,7 @@ function DashboardPageContent() {
                     <button className="solid-btn" onClick={() => void bulkReleaseHeldItems('resume')} disabled={saving || !selectedManufacturingItemIds.length}>Resume Selected ({selectedManufacturingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void bulkReleaseHeldItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to Cutting ({selectedManufacturingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void bulkReleaseHeldItems('readyForQc')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to QC ({selectedManufacturingItemIds.length})</button>
+                    <button className="ghost-btn" onClick={() => void bulkClearResolvedHolds()} disabled={saving || !selectedManufacturingItemIds.length}>Remove from Hold ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
 
@@ -4982,10 +5017,22 @@ function DashboardPageContent() {
                                   type="checkbox"
                                   checked={manufacturingTab === 'pending' ? !!selectedPendingItems[entry.id] : !!selectedManufacturingItems[entry.id]}
                                   onChange={(event) => {
+                                    const checked = event.target.checked;
                                     if (manufacturingTab === 'pending') {
-                                      setSelectedPendingItems((prev) => ({ ...prev, [entry.id]: event.target.checked }));
+                                      setSelectedPendingItems((prev) => ({ ...prev, [entry.id]: checked }));
+                                    } else if (manufacturingTab === 'hold') {
+                                      // Hold/Resume/Remove are WHOLE-ORDER — toggling any item toggles every
+                                      // item of that order, so it's clear the action applies to the whole order.
+                                      const orderItemIds = visibleManufacturingRows
+                                        .filter((r) => r.order.id === entry.order.id)
+                                        .map((r) => r.id);
+                                      setSelectedManufacturingItems((prev) => {
+                                        const next = { ...prev };
+                                        orderItemIds.forEach((id) => { next[id] = checked; });
+                                        return next;
+                                      });
                                     } else {
-                                      setSelectedManufacturingItems((prev) => ({ ...prev, [entry.id]: event.target.checked }));
+                                      setSelectedManufacturingItems((prev) => ({ ...prev, [entry.id]: checked }));
                                     }
                                   }}
                                 />
@@ -5008,6 +5055,19 @@ function DashboardPageContent() {
                                 >
                                   Rejected earlier
                                 </span>
+                              ) : null}
+                              {manufacturingTab === 'hold' ? (
+                                String(entry.currentStage || entry.workflowStatus || '') === 'onHold' ? (
+                                  <span className="status-pill status-onHold" style={{ marginLeft: 8 }}>On Hold</span>
+                                ) : (
+                                  <span
+                                    className="status-pill status-confirmed"
+                                    style={{ marginLeft: 8 }}
+                                    title="This order was resumed. Select it and click 'Remove from Hold' to clear it from this list."
+                                  >
+                                    Resumed → {formatStageLabel(String(entry.currentStage || entry.workflowStatus || ''))}
+                                  </span>
+                                )
                               ) : null}
                             </td>
                             <td>{entry.displaySku || entry.sku} • {entry.size}</td>

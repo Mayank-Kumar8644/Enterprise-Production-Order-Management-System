@@ -2689,10 +2689,13 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
 
         const target = normalizeText(currentRaw.heldFromStage) || 'readyForQc';
         const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
-        // Close the open onHold entry, then record the resume.
+        // Close the open onHold entry (its completedAt = resume time → the renderer derives a separate
+        // "Resumed" history row from it), then push the target stage as a CLEAN, ordinary stage entry.
+        // No combined "resumedFromHold" flag: the resumed target is a normal stage, recognised and paid
+        // (or not) exactly like any other transition — nothing special to mis-handle.
         const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
         if (holdEntry) holdEntry.completedAt = now;
-        timeline.push({ stage: target, startedAt: now, resumedFromHold: true });
+        timeline.push({ stage: target, startedAt: now });
 
         // readyForRework is the only ready stage that legitimately keeps a worker (rework gating);
         // restore the original tailor there. All other ready stages stay unassigned.
@@ -2704,6 +2707,7 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
           heldFromStage: null,
           heldWorkerId: null,
           heldWorkerName: null,
+          holdResolvedPending: true, // stays in the Hold tab as "Resumed" until a manager clears it
           assignedWorkerId: restoreWorker ? (currentRaw.heldWorkerId ?? null) : null,
           assignedWorkerName: restoreWorker ? (currentRaw.heldWorkerName ?? null) : null,
         });
@@ -3059,6 +3063,9 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     qcQueueRemovedAt: normalizeText(raw.qcQueueRemovedAt) || undefined,
     qcDecision: raw.qcDecision || undefined,
     previouslyRejected: raw.previouslyRejected === true || undefined,
+    // Set on resume; keeps a just-resumed item visible in the Hold tab (marked "Resumed") until a
+    // manager clears it there. Independent of workflow_status (the item is back at a real ready stage).
+    holdResolvedPending: raw.holdResolvedPending === true || undefined,
     stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
     productType: normalizeText(item.product_type) || normalizeText(raw.productType) || undefined,
   };
@@ -4002,11 +4009,15 @@ export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
 
     const dest = target === 'resume' ? (normalizeText(currentRaw.heldFromStage) || 'readyForQc') : target;
     const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+    // Close the open onHold entry (completedAt = resume time → renderer derives a separate "Resumed"
+    // row), then push the destination as a CLEAN ordinary stage entry (no combined resumedFromHold flag).
     const holdEntry = [...timeline].reverse().find((e: any) => e.stage === 'onHold' && !e.completedAt);
     if (holdEntry) holdEntry.completedAt = now;
-    timeline.push({ stage: dest, startedAt: now, resumedFromHold: true });
+    timeline.push({ stage: dest, startedAt: now });
 
     const restoreWorker = dest === 'readyForRework';
+    // 'resume' returns to the pre-hold queue → keep visible in the Hold tab as "Resumed" until cleared.
+    // Manager overrides (cutting/QC) route the item elsewhere intentionally → don't keep it in Hold.
     const updatedRaw = mergeRaw(currentRaw, {
       stageTimeline: timeline,
       currentStage: dest,
@@ -4014,6 +4025,7 @@ export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
       heldFromStage: null,
       heldWorkerId: null,
       heldWorkerName: null,
+      holdResolvedPending: target === 'resume' ? true : false,
       assignedWorkerId: restoreWorker ? (currentRaw.heldWorkerId ?? null) : null,
       assignedWorkerName: restoreWorker ? (currentRaw.heldWorkerName ?? null) : null,
     });
@@ -4048,6 +4060,51 @@ export async function releaseHeldItemsInDb(itemIds: string[], target: string) {
   }
 
   await notifyDashboardRefresh('release-held');
+  return updatedRows.map((row) => mapDbItem(row));
+}
+
+// "Remove from Hold" — clears the `holdResolvedPending` flag so a resumed order leaves the Hold tab.
+// Whole-ORDER: selecting any item clears every item in its order(s). Does NOT change workflow_status
+// (the items already advanced to their resumed stage on resume), no wage/timeline change at all.
+export async function clearResolvedHoldsInDb(itemIds: string[]) {
+  getSupabase();
+  if (!supabase) return null;
+  const now = new Date().toISOString();
+  const ids = Array.from(new Set((itemIds || []).map((x) => normalizeText(x)).filter(Boolean)));
+  if (!ids.length) throw new Error('Select at least one resumed item.');
+  if (ids.length > 200) throw new Error('A maximum of 200 items can be processed at once.');
+
+  // Expand to every item in the selected items' order(s) — Hold is a whole-order concept.
+  const { data: selected, error: selErr } = await supabase
+    .from('indubindu_order_items')
+    .select('order_id')
+    .in('id', ids);
+  if (selErr) throw new Error(selErr.message);
+  const orderIds = Array.from(new Set((selected || []).map((r) => normalizeText(r.order_id)).filter(Boolean)));
+  if (!orderIds.length) return [];
+
+  const { data: items, error } = await supabase
+    .from('indubindu_order_items')
+    .select('id, raw, workflow_status')
+    .in('order_id', orderIds);
+  if (error) throw new Error(error.message);
+
+  const updatedRows: any[] = [];
+  for (const item of items || []) {
+    const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+    if (currentRaw.holdResolvedPending !== true) continue; // only clear the flagged (resumed) ones
+    const updatedRaw = mergeRaw(currentRaw, { holdResolvedPending: false });
+    const { data: updated, error: updErr } = await supabase
+      .from('indubindu_order_items')
+      .update({ raw: updatedRaw, updated_at: now })
+      .eq('id', item.id)
+      .select('*')
+      .maybeSingle();
+    if (updErr) throw new Error(updErr.message);
+    if (updated) updatedRows.push(updated);
+  }
+
+  await notifyDashboardRefresh('clear-hold-resolved');
   return updatedRows.map((row) => mapDbItem(row));
 }
 

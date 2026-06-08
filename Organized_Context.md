@@ -943,3 +943,30 @@ selected order stayed half-held. Hold and resume are whole-order operations by d
   renderer yields `… inHandwork → On Hold → Resumed → readyForQc`. (Live audit: exactly 2 items ever
   held, both clean, single onHold + single resume entry each, no duplicates/corruption.)
 
+### 20.6 Hold/Resume — split history rows, resumed-stays-in-Hold, whole-order selection (2026-06-08, web, pushed)
+Three follow-ups from the user (all web-only, no migration, no APK):
+- **"Resumed → X" split into two separate history rows ("Resumed" then "X").** User wanted the resume
+  marker decoupled from the actual stage row so the resumed stage is an ordinary, unambiguous stage
+  (zero chance of mis-recognition / double-pay — though verified there never was any: ready stages are
+  unpaid and the resumed target is a ready stage; live held order had 1 QC event, no double-count).
+  - Backend (`updateOrderInDb` resume + `releaseHeldItemsInDb`): resume now pushes a **clean**
+    `{stage: target, startedAt}` entry — the `resumedFromHold` flag is **gone**. The "Resumed" row is
+    **derived in the renderer** from the `onHold` entry's `completedAt` (= resume time).
+  - Renderers (`orders/[orderId]` `mapTimelineRows` + `items/[itemId]` `timelineRows`): for an `onHold`
+    entry with `completedAt`, emit TWO rows — "On Hold" (at `startedAt`) and "Resumed" (at `completedAt`)
+    — then the target stage renders as its own normal row. `onHold` is now keyed by timestamp in the
+    dedup (like `inQualityCheck`) so multiple hold cycles each show. Old data's lingering
+    `resumedFromHold` flag is ignored (renders plainly) — fully backward-compatible (old held order
+    renders identically: `… On Hold → Resumed → Ready For Qc`).
+- **Resumed orders stay in the Hold tab until manually cleared.** New `raw.holdResolvedPending` flag set
+  on resume (exposed via `mapDbItem`, `ItemRow.holdResolvedPending`). Hold-tab filter = `stage==='onHold'
+  || holdResolvedPending`. Resumed rows show a green "Resumed → <stage>" pill (held rows show "On Hold").
+  New **"Remove from Hold"** bulk button → batch action `clear-hold-resolved` → `clearResolvedHoldsInDb`
+  (whole-order; clears the flag only, no stage/wage/timeline change). Manager overrides (Send to
+  Cutting/QC) set the flag false (routed away intentionally, not "resumed"). Note: the clear path's
+  returned item has `holdResolvedPending:undefined` which `JSON.stringify` drops (the §19.2 pattern), so
+  `applyItemPatch` won't optimistically clear it — but the `loadDashboard` full refresh right after does.
+- **Whole-order selection in the Hold tab (request).** Toggling any item's checkbox in the Hold tab now
+  selects/deselects **every item of that order** (since Hold/Resume/Remove are whole-order). Other tabs
+  keep per-item selection. The "Toggle Selection" (select-all) button already existed.
+

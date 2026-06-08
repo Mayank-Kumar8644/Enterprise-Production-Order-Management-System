@@ -1,6 +1,6 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { bulkRouteItemsInDb, releaseHeldItemsInDb } from '@/lib/server/normalizedDb';
+import { bulkRouteItemsInDb, clearResolvedHoldsInDb, releaseHeldItemsInDb } from '@/lib/server/normalizedDb';
 
 const MAX_BATCH_ITEMS = 200;
 
@@ -30,6 +30,15 @@ export async function POST(request: Request) {
       const released = await releaseHeldItemsInDb(ids, target);
       if (!released) throw new Error('Database connection failed while releasing held items.');
       return ok({ items: released, count: released.length });
+    }
+
+    if (action === 'clear-hold-resolved') {
+      const ids = toIdArray(payload?.itemIds || payload?.items);
+      if (!ids.length) return fail('Select at least one resumed item.', 400);
+      if (ids.length > MAX_BATCH_ITEMS) return fail(`A maximum of ${MAX_BATCH_ITEMS} items can be processed at once.`, 400);
+      const cleared = await clearResolvedHoldsInDb(ids);
+      if (!cleared) throw new Error('Database connection failed while clearing resumed items.');
+      return ok({ items: cleared, count: cleared.length });
     }
 
     if (action !== 'bulk-route') {

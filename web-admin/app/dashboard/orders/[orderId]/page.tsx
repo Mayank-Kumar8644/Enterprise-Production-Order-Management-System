@@ -217,8 +217,10 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
   // is kept (a reworked item is QC'd more than once and each outcome must show in the history).
   const bestByStage = new Map<string, any>();
   normalized.forEach((entry) => {
-    const key = entry.stage === 'inQualityCheck'
-      ? `inQualityCheck|${timelineStamp(entry)}`
+    // inQualityCheck (each QC pass) and onHold (each hold cycle) are kept distinct by timestamp so
+    // every pass / hold shows; all other stages collapse to their latest entry.
+    const key = (entry.stage === 'inQualityCheck' || entry.stage === 'onHold')
+      ? `${entry.stage}|${timelineStamp(entry)}`
       : entry.stage;
     const existing = bestByStage.get(key);
     if (!existing) {
@@ -243,7 +245,7 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
   let lastQcIdx = -1;
   sorted.forEach((entry, idx) => { if (entry.stage === 'inQualityCheck') lastQcIdx = idx; });
 
-  return sorted.map((entry, idx) => {
+  return sorted.flatMap((entry, idx) => {
     let stageLabel = formatStageLabel(entry.stage);
     if (entry.stage === 'inQualityCheck') {
       let approved: boolean | undefined = typeof entry.qcApproved === 'boolean' ? entry.qcApproved : undefined;
@@ -251,9 +253,7 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
       if (approved === true) stageLabel += ' (Accepted)';
       else if (approved === false) stageLabel += ' (Rejected)';
     }
-    // The ready-stage entry created on Resume is shown as "Resumed → <stage>".
-    if ((entry as any).resumedFromHold) stageLabel = `Resumed → ${stageLabel}`;
-    return {
+    const baseRow = {
       ...entry,
       stageLabel,
       timeLabel: formatTimelineStamp(entry),
@@ -263,6 +263,16 @@ const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
         assignedWorkerName: item.assignedWorkerName,
       }),
     };
+    // A resolved hold becomes TWO separate rows: "On Hold" (when held) and "Resumed" (when released).
+    // The stage it resumed to is a normal stage row of its own — nothing combined onto it. (Older data
+    // may also carry a now-ignored `resumedFromHold` flag on that stage row; it renders plainly.)
+    if (entry.stage === 'onHold' && entry.completedAt) {
+      return [
+        baseRow,
+        { ...entry, stageLabel: 'Resumed', timeLabel: formatShopifyDateTime(entry.completedAt), actorLabel: '' },
+      ];
+    }
+    return [baseRow];
   });
 };
 

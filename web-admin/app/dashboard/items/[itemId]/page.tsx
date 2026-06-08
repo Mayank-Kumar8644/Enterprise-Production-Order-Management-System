@@ -230,8 +230,10 @@ export default function GenericItemDetailsPage() {
     // pass is kept so its Accepted/Rejected outcome shows (a reworked item is QC'd more than once).
     const bestByStage = new Map<string, any>();
     normalized.forEach((entry) => {
-      const key = entry.stage === 'inQualityCheck'
-        ? `inQualityCheck|${stampOf(entry)}`
+      // inQualityCheck (each QC pass) and onHold (each hold cycle) keyed by timestamp so every one
+      // shows; all other stages collapse to their latest entry.
+      const key = (entry.stage === 'inQualityCheck' || entry.stage === 'onHold')
+        ? `${entry.stage}|${stampOf(entry)}`
         : entry.stage;
       const existing = bestByStage.get(key);
       if (!existing) {
@@ -268,12 +270,17 @@ export default function GenericItemDetailsPage() {
         if (approved === true) label += ' (Accepted)';
         else if (approved === false) label += ' (Rejected)';
       }
-      if ((entry as any).resumedFromHold) label = `Resumed → ${label}`;
       rows.push({
         label,
         at: String(stampOf(entry)),
         worker: formatTimelineActorLabel(entry),
       });
+      // A resolved hold renders as two separate rows: "On Hold" (above) and "Resumed". The stage it
+      // resumed to is its own normal row — nothing combined. (Older data's `resumedFromHold` flag on
+      // that stage row is now ignored and renders plainly.)
+      if (entry.stage === 'onHold' && entry.completedAt) {
+        rows.push({ label: 'Resumed', at: String(entry.completedAt), worker: '' });
+      }
     });
 
     return rows;
