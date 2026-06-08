@@ -3615,12 +3615,15 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
   }
 
   if (action === 'inventory-decision' || (action === 'generate-qr' && payload.inventoryDecision === true)) {
-    const useInventory = !!payload.useInventory;
     const requestedNextStage = normalizeText(payload.nextStage);
     // Inventory routing: use stock → skip straight to readyForQc; otherwise make → readyForCutting.
     const routedStage = requestedNextStage === 'readyForCutting' || requestedNextStage === 'readyForQc'
       ? requestedNextStage
-      : (useInventory ? 'readyForQc' : 'readyForCutting');
+      : (payload.useInventory ? 'readyForQc' : 'readyForCutting');
+    // CUTTING must never consult or consume ready stock — it only queues the item to be made. Force
+    // useInventory off for the cutting target so a stray client flag can't deduct inventory (the
+    // "send for cutting also deducted stock" bug). Only the QC target consumes one unit of stock.
+    const useInventory = routedStage === 'readyForQc' ? !!payload.useInventory : false;
     // Guard against re-routing an item that already advanced past the cutting/QC decision point.
     // Without this, an inventory-decision firing on an item already in QC silently rewound its
     // workflow_status back to readyForCutting (the "QC went back to cutting" report).

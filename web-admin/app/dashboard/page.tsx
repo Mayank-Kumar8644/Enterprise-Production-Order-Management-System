@@ -2023,44 +2023,49 @@ function DashboardPageContent() {
 
   const routeManufacturingItem = useCallback(async (item: ItemRow, nextStage: 'readyForCutting' | 'readyForQc') => {
     if (!payload) return null;
-    const candidates = (payload.readyInventory || [])
-      .filter((inv) => String(inv.sku || '').trim() === String(item.sku || '').trim() && Number(inv.quantity || 0) > 0)
-      .sort((a, b) => {
-        const aExact = normalizeInventorySizeToken(a.size) === normalizeInventorySizeToken(item.size) ? 0 : 1;
-        const bExact = normalizeInventorySizeToken(b.size) === normalizeInventorySizeToken(item.size) ? 0 : 1;
-        if (aExact !== bExact) return aExact - bExact;
-        return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
-      });
-    const exactCandidate = candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(item.size));
-    if (nextStage === 'readyForQc' && !exactCandidate) {
+    const isQc = nextStage === 'readyForQc';
+    // Cutting NEVER consults or consumes ready stock — it simply queues the item to be cut. Only the
+    // QC ("use stock") path matches inventory and deducts it. (Previously cutting also looked up a
+    // matching variant and deducted it whenever the size happened to match — a bug.)
+    const candidates = isQc
+      ? (payload.readyInventory || [])
+          .filter((inv) => String(inv.sku || '').trim() === String(item.sku || '').trim() && Number(inv.quantity || 0) > 0)
+          .sort((a, b) => {
+            const aExact = normalizeInventorySizeToken(a.size) === normalizeInventorySizeToken(item.size) ? 0 : 1;
+            const bExact = normalizeInventorySizeToken(b.size) === normalizeInventorySizeToken(item.size) ? 0 : 1;
+            if (aExact !== bExact) return aExact - bExact;
+            return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
+          })
+      : [];
+    const exactCandidate = isQc
+      ? candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(item.size))
+      : undefined;
+    if (isQc && !exactCandidate) {
       throw new Error('QC routing is only available when the exact size exists in inventory.');
     }
+    // Each order item is a single piece, so a QC route deducts exactly ONE unit of ready stock.
+    const useInventory = isQc && !!exactCandidate;
+    const inventoryQuantityUsed = useInventory ? 1 : 0;
 
     const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
       action: 'generate-qr',
       inventoryDecision: true,
       nextStage,
-      useInventory: !!exactCandidate,
-      inventoryId: exactCandidate?.id,
-      inventoryQuantityUsed: exactCandidate
-        ? Math.max(1, Math.min(Math.floor(Number(item.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
-        : 0,
+      useInventory,
+      inventoryId: useInventory ? exactCandidate!.id : undefined,
+      inventoryQuantityUsed,
       workerId: currentUser?.id,
     }, stateId);
 
     applyItemPatch(updatedItem);
-    if (exactCandidate) {
+    if (useInventory && exactCandidate) {
       applyInventoryPatch({
         ...exactCandidate,
-        quantity: Math.max(
-          0,
-          Math.floor(Number(exactCandidate.quantity || 0))
-            - Math.max(1, Math.min(Math.floor(Number(item.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
-        ),
+        quantity: Math.max(0, Math.floor(Number(exactCandidate.quantity || 0)) - inventoryQuantityUsed),
         isManualQuantity: true,
       });
     }
-    return { updatedItem, matchedInventory: exactCandidate };
+    return { updatedItem, matchedInventory: useInventory ? exactCandidate : undefined };
   }, [payload, stateId, currentUser?.id, applyItemPatch, applyInventoryPatch]);
 
   const routeFromInventoryCheck = useCallback(async (item: ItemRow, nextStage: 'readyForCutting' | 'readyForQc') => {
@@ -2072,9 +2077,11 @@ function DashboardPageContent() {
       const result = await routeManufacturingItem(item, nextStage);
       showNotice(
         'success',
-        result?.matchedInventory
-          ? `Routed to ${nextStage === 'readyForCutting' ? 'cutting' : 'QC'} and inventory matched.`
-          : `Routed to ${nextStage === 'readyForCutting' ? 'cutting' : 'QC'}. No matching inventory size was available.`
+        nextStage === 'readyForCutting'
+          ? 'Sent for cutting.'
+          : result?.matchedInventory
+            ? 'Sent for QC and one unit deducted from ready stock.'
+            : 'Sent for QC.'
       );
     } catch (err) {
       const message = (err as Error).message || 'Routing failed.';
@@ -4208,47 +4215,57 @@ function DashboardPageContent() {
     try {
       const selectedRows = visibleManufacturingRows.filter((entry) => selectedManufacturingItems[entry.id]);
       const isQc = nextStage === 'readyForQc';
-      // QC routing requires matching ready stock. Previously a single selected row
-      // without exact-size inventory THREW here, aborting the WHOLE batch — so
-      // "Send Selected to QC" over a mixed selection sent nothing. Now we simply
-      // skip the rows that can't go to QC (they keep their selection so the user
-      // can send them for cutting next) and route only the in-stock ones.
-      const skippedRowIds: string[] = [];
-      const routeRequests = selectedRows.map((row) => {
-        const candidates = isQc
-          ? (payload?.readyInventory || [])
-              .filter((inv) => String(inv.sku || '').trim() === String(row.sku || '').trim() && Number(inv.quantity || 0) > 0)
-              .sort((a, b) => {
-                const aExact = normalizeInventorySizeToken(a.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
-                const bExact = normalizeInventorySizeToken(b.size) === normalizeInventorySizeToken(row.size) ? 0 : 1;
-                if (aExact !== bExact) return aExact - bExact;
-                return displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size));
-              })
-          : [];
-        const exactCandidate = isQc
-          ? candidates.find((inv) => normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(row.size))
-          : undefined;
-        if (isQc && !exactCandidate) {
-          skippedRowIds.push(row.id);
-          return null;
+      // CUTTING never touches inventory — it just queues every selected item to be cut, regardless of
+      // whether ready stock happens to exist for its SKU/size. QC ("use stock") is the only path that
+      // matches and consumes inventory.
+      //
+      // QC allocation is done ACROSS the whole selection, not per-row in isolation: each QC route
+      // consumes exactly ONE unit, so when several selected rows share the same SKU+size we hand out
+      // the available units one-by-one and SKIP the rows that can't be covered (they stay selected and
+      // in Inventory Check, untouched). Previously every such row independently saw the same "stock > 0"
+      // and all claimed it, so the server routed the first and then failed/rolled-back the rest — the
+      // "send for QC, nothing happens / they come back" bug.
+      // Running, per-variant remaining stock for this batch (only used for QC).
+      const remainingById = new Map<string, number>();
+      if (isQc) {
+        (payload?.readyInventory || []).forEach((inv) => {
+          remainingById.set(inv.id, Math.max(0, Math.floor(Number(inv.quantity || 0))));
+        });
+      }
+      type RouteEntry = {
+        row: typeof selectedRows[number];
+        inventoryId: string | null;
+        inventoryQuantityUsed: number;
+        request: Record<string, any>;
+      };
+      const routeRequests: RouteEntry[] = [];
+      for (const row of selectedRows) {
+        if (!isQc) {
+          routeRequests.push({
+            row,
+            inventoryId: null,
+            inventoryQuantityUsed: 0,
+            request: { itemId: row.id, nextStage, useInventory: false, inventoryId: null, inventoryQuantityUsed: 0, workerId: currentUser?.id },
+          });
+          continue;
         }
-        const inventoryQuantityUsed = exactCandidate
-          ? Math.max(1, Math.min(Math.floor(Number(row.quantity || 1)), Math.floor(Number(exactCandidate.quantity || 0))))
-          : 0;
-        return {
+        // Exact-size, same-SKU variant that still has an unallocated unit left in this batch.
+        const candidate = (payload?.readyInventory || [])
+          .filter((inv) => String(inv.sku || '').trim() === String(row.sku || '').trim()
+            && normalizeInventorySizeToken(inv.size) === normalizeInventorySizeToken(row.size)
+            && (remainingById.get(inv.id) || 0) > 0)
+          .sort((a, b) => displaySizeLabel(a.size).localeCompare(displaySizeLabel(b.size)))[0];
+        if (!candidate) {
+          continue;
+        }
+        remainingById.set(candidate.id, (remainingById.get(candidate.id) || 0) - 1);
+        routeRequests.push({
           row,
-          matchedInventory: exactCandidate,
-          inventoryQuantityUsed,
-          request: {
-            itemId: row.id,
-            nextStage,
-            useInventory: !!exactCandidate,
-            inventoryId: exactCandidate?.id || null,
-            inventoryQuantityUsed,
-            workerId: currentUser?.id,
-          },
-        };
-      }).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+          inventoryId: candidate.id,
+          inventoryQuantityUsed: 1,
+          request: { itemId: row.id, nextStage, useInventory: true, inventoryId: candidate.id, inventoryQuantityUsed: 1, workerId: currentUser?.id },
+        });
+      }
 
       if (!routeRequests.length) {
         showNotice('info', isQc
@@ -4269,25 +4286,42 @@ function DashboardPageContent() {
         items: routeRequests.map((entry) => entry.request),
       }, stateId);
 
+      // The server returns ONLY the rows it actually routed (a QC row whose variant was exhausted —
+      // e.g. lost a race to a concurrent admin — is skipped server-side and won't appear here).
+      const routedItemIds = new Set<string>();
       (result.items || []).forEach((item) => {
+        routedItemIds.add(item.id);
         applyItemPatch(item);
         setBulkStatuses(prev => ({ ...prev, [item.id]: { status: 'success' } }));
       });
 
-      routeRequests.forEach(({ matchedInventory, inventoryQuantityUsed }) => {
-        if (!matchedInventory) return;
+      // Optimistically reflect the inventory deduction — exactly ONE unit per CONFIRMED QC route,
+      // aggregated per variant so several rows sharing a variant don't each reset it to original-1.
+      const inventoryIdByRow = new Map<string, string>();
+      routeRequests.forEach((entry) => { if (entry.inventoryId) inventoryIdByRow.set(entry.row.id, entry.inventoryId); });
+      const deductedByVariant = new Map<string, number>();
+      routedItemIds.forEach((itemId) => {
+        const invId = inventoryIdByRow.get(itemId);
+        if (invId) deductedByVariant.set(invId, (deductedByVariant.get(invId) || 0) + 1);
+      });
+      deductedByVariant.forEach((deducted, invId) => {
+        const variant = (payload?.readyInventory || []).find((inv) => inv.id === invId);
+        if (!variant) return;
         applyInventoryPatch({
-          ...matchedInventory,
-          quantity: Math.max(0, Math.floor(Number(matchedInventory.quantity || 0)) - inventoryQuantityUsed),
+          ...variant,
+          quantity: Math.max(0, Math.floor(Number(variant.quantity || 0)) - deducted),
           isManualQuantity: true,
         });
       });
 
-      // Keep any skipped (no-stock) rows selected so the user can immediately send
-      // them for cutting; clear only the rows we actually routed.
+      // Keep selected anything we did NOT route: client-skipped (no/insufficient stock) rows AND any
+      // row the server skipped — so the user can act on them again (e.g. send for cutting). Clear only
+      // the rows that were actually routed.
       setSelectedManufacturingItems((prev) => {
         const next: Record<string, boolean> = {};
-        skippedRowIds.forEach((id) => { if (prev[id]) next[id] = true; });
+        Object.keys(prev).forEach((id) => {
+          if (prev[id] && !routedItemIds.has(id)) next[id] = true;
+        });
         return next;
       });
       const routedCount = result.count || result.items?.length || 0;
