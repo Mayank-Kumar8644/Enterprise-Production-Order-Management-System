@@ -205,35 +205,45 @@ export const ScannerScreen = () => {
         return true;
       }
 
-      // 3. Busy with another item check
+      // 3. Capacity / priority checks against the worker's other assigned items.
       try {
         const assignedRes = await apiClient.get<any[]>('/items', { params: { assignedTo: user.id } });
-        const activeAssigned = (assignedRes.data || []).find((entry) => {
-          const entryStage = String(entry.currentStage || entry.workflowStatus || '').trim();
-          const isActive = ['inCutting', 'inStitching', 'inRework', 'readyForRework', 'rework'].includes(entryStage);
-          return entry.id !== resolvedItem.id && isActive;
-        });
-        if (activeAssigned) {
-          const activeStage = String(activeAssigned.currentStage || activeAssigned.workflowStatus || '').trim();
-          if (['readyForRework', 'inRework', 'rework'].includes(activeStage)) {
-            alertAndResume(
-              'Rework pending',
-              `You have pending rework on item #${activeAssigned.id.split('-').pop() || activeAssigned.id}. Complete that rework before starting new work.`
+        const assigned = assignedRes.data || [];
+        const stageOf = (entry: any) => String(entry.currentStage || entry.workflowStatus || '').trim();
+        const isReworkScan = ['readyForRework', 'inRework', 'rework'].includes(stage);
+        // Pending rework the worker still owns (other than the item being scanned).
+        const reworkItems = assigned.filter((entry) =>
+          entry.id !== resolvedItem.id && ['readyForRework', 'inRework', 'rework'].includes(stageOf(entry)));
+        // An active NORMAL job in progress (rework excluded — several reworks may run at once).
+        const activeNormal = assigned.find((entry) =>
+          entry.id !== resolvedItem.id && ['inCutting', 'inStitching'].includes(stageOf(entry)));
+
+        if (isReworkScan) {
+          // Any rework item can be picked up freely — other pending rework never blocks it. Only an
+          // in-progress NORMAL stitching/cutting job must be finished (and sent to QC) first.
+          if (activeNormal) {
+            showBlockedNotice(
+              'Finish your current item first',
+              `You still have '${activeNormal.orderNumber || activeNormal.id}' in progress. Complete it and send it to QC before starting rework.`
             );
-          } else if (['readyForRework', 'inRework', 'rework'].includes(stage)) {
-            // Worker is scanning their own rework item, but still has an active stitching job.
-            // They must finish stitching first, then come back to scan the rework.
-            alertAndResume(
-              'Finish stitching first',
-              `You still have an active item '${activeAssigned.orderNumber || activeAssigned.id}' in progress. Please complete it and send it to QC before starting rework.`
-            );
-          } else {
-            alertAndResume(
-              'Not eligible',
-              `You are not eligible to scan this. Finish your currently active assigned garment '${activeAssigned.orderNumber || activeAssigned.id}' first.`
-            );
+            return true;
           }
-          return true;
+        } else {
+          // Scanning a NEW normal order. Rework has priority — it must be cleared first.
+          if (reworkItems.length > 0) {
+            showBlockedNotice(
+              'Complete your rework first',
+              `You have ${reworkItems.length} rework item${reworkItems.length !== 1 ? 's' : ''} to finish before taking a new order. Complete your rework, then scan this again.`
+            );
+            return true;
+          }
+          if (activeNormal) {
+            showBlockedNotice(
+              'Finish your current item first',
+              `Finish your currently active garment '${activeNormal.orderNumber || activeNormal.id}' before starting another item.`
+            );
+            return true;
+          }
         }
       } catch (e) {
         // Fall through on API error

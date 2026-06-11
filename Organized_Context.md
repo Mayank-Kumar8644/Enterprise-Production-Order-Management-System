@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-11 (see §24 — newest session).
+> already says. Last refreshed: 2026-06-11 (see §25 — newest session).
 
 ---
 
@@ -1235,3 +1235,52 @@ their `readyForRework` items in the queue alongside any currently-assigned order
   **`from`/`to`** query params (ISO or `YYYY-MM-DD` → IST work-date keys) that override the rolling
   2-month window on both the wage-events and cancellation queries (backward-compatible: absent =
   unchanged rolling window; also added the missing upper bound on both queries).
+
+## 25. Session 2026-06-11 (later) — rework: scan any, rework-priority gate, faster Finish
+
+Follow-ups to §24.3/§24.4. **App-only — no web/server change** (verified: transitions are per-item
+and there is **no server-side single-active guard**, so a worker holding multiple `inRework` items at
+once is already allowed; rework is also UNPAID so no wage interaction). APK bumped (see below).
+
+### 25.1 Scan ANY rework freely; rework blocks NEW normal orders (`ScannerScreen.tsx`)
+The old scanner "busy" check treated **any** of `inCutting/inStitching/inRework/readyForRework/rework`
+as a blocking active item, so a tailor with one rework pending got a native-alert **"Rework pending …
+complete that rework first"** and could **not** start a *different* rework — i.e. forced to do a
+*particular* rework first. Rewritten into two intents:
+- **Scanning a rework item** (`stage ∈ {readyForRework,inRework,rework}`): other pending rework
+  **never blocks** it — any rework can be picked up in any order. Only an in-progress **normal** job
+  (`inCutting`/`inStitching`) blocks ("Finish your current item first … send it to QC before rework").
+- **Scanning a NEW normal order**: **rework has priority** — if the worker has N pending rework items
+  the scan is blocked with **"Complete your rework first — you have N rework item(s) to finish before
+  taking a new order."** Else the normal single-active gate applies.
+- The block now renders via **`showBlockedNotice`** (the white in-camera card with *Back to queue* /
+  *Scan another*, same style as the cancelled / role-mismatch cards) instead of the old grey/native
+  `Alert` — this is the "newer white box with buttons" the client asked for, and it states the count.
+
+### 25.2 ItemDetail gates made consistent (`ItemDetailScreen.tsx`)
+`activeAssignedItem` no longer counts `inRework` (only `inCutting/inStitching/inPackaging`), so a
+rework-in-progress never locks another item. New `isReworkItem` exempts rework from
+`busyWithAnotherItem`; new `reworkBlocked` (= has pending rework AND current item is a *new normal*
+one) blocks new orders. Both lock states now render **white `cancelledCard`-style boxes** (with the
+rework count) instead of the yellow `scanWarning`. `reworkPendingItems` is derived from the existing
+`/items?assignedTo` fetch.
+
+### 25.3 Finish feels instant — optimistic queue removal (`useScanStore.ts` + both screens)
+Client complaint: after Finish (cutter/tailor) the card lingered ~1–3 s before vanishing (QC felt
+faster). Root cause: the card only disappears once the focus-refresh round trips complete, and the
+focus effect **awaited `refreshActiveDatabase()` (wage-rate sync) before `fetchQueue()`**. Fixes:
+- **`useScanStore`** gains `exitingItemIds` + `markItemExiting(id)` + `pruneExitingItems(presentIds)`.
+- **`ItemDetailScreen`** calls `markItemExiting(itemId)` on a successful Finish/QC **when the target
+  stage leaves the worker's queue** (target ∉ `ROLE_QUEUE_STAGES[role]`; QC decisions always leave) —
+  including the slow-Wi-Fi network-recovery success path. (Cancel/undo-scan keeps the item in queue,
+  so it is NOT marked.)
+- **`WorkerDashboard`** filters `visibleItems` by `exitingItemIds` (instant hide) and, after each
+  fresh `fetchQueue`, calls `pruneExitingItems(unique ids)` — an id is kept hidden only while the
+  server still reports it (write not yet visible) and dropped once it's gone, so a stale read can
+  never resurrect a finished card and a later rework loop-back reappears normally.
+- The focus effect now fires `fetchQueue()` **immediately** and runs `refreshActiveDatabase()` in the
+  background (rates only feed Insights, not the queue), removing a round trip from the refresh path.
+
+### 25.4 Build
+APK rebuilt for distribution (versionCode/Name bump in `android/app/build.gradle`), sent to the phone
+via KDE Connect (manual install — ADB not connected).

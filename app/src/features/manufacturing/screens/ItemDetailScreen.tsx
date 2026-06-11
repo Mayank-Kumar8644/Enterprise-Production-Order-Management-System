@@ -65,6 +65,16 @@ const parseCustomSize = (value?: string) => {
 const isKsItem = (item: ManufacturingItem | null) =>
   /(KS\d{1,3}[A-Z]\d{2,5}D)/.test(String(item?.displaySku || item?.sku || item?.parentSku || '').toUpperCase());
 
+// The stages each role keeps in its own queue. A Finish whose target stage is NOT in this list moves
+// the item out of the worker's queue, so we optimistically hide it on the dashboard right away.
+// (Mirrors ROLE_STAGES in WorkerDashboard.)
+const ROLE_QUEUE_STAGES: Record<string, string[]> = {
+  cutting: ['readyForCutting', 'inCutting'],
+  tailor: ['readyForStitching', 'inStitching', 'readyForRework', 'inRework', 'rework'],
+  qc: ['readyForQc', 'inQualityCheck'],
+};
+const REWORK_STAGES = ['readyForRework', 'inRework', 'rework'];
+
 const timelineStamp = (entry: StageTimestamp) => entry.completedAt || entry.startedAt || '';
 
 const formatTimelineStamp = (entry: StageTimestamp) => {
@@ -154,6 +164,7 @@ export const ItemDetailScreen = () => {
   const navigation = useNavigation<any>();
   const { user } = useAuthStore();
   const hasValidScanFor = useScanStore(state => state.hasValidScanFor);
+  const markItemExiting = useScanStore(state => state.markItemExiting);
   const itemId = String(route.params?.itemId || route.params?.id || route.params?.barcode || '').trim();
   // The scanner already resolved the full item (customer, order number, image, stage) via
   // /lookup. Use it to render the screen instantly, then refresh details in the background.
@@ -177,6 +188,9 @@ export const ItemDetailScreen = () => {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [activeAssignedItem, setActiveAssignedItem] = useState<ManufacturingItem | null>(null);
+  // Rework items still assigned to this worker (other than the one on screen). Rework has priority:
+  // a tailor must clear these before picking up a NEW normal order — but can do them in any order.
+  const [reworkPendingItems, setReworkPendingItems] = useState<ManufacturingItem[]>([]);
   const pinchStartDistanceRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef(1);
   const panStartPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -214,14 +228,24 @@ export const ItemDetailScreen = () => {
       setWorkers(workerRes.data || []);
 
       const assignedList = Array.isArray(assignedRes.data) ? assignedRes.data : [];
+      // An active NORMAL in-progress item (NOT rework). Rework is intentionally excluded: a worker may
+      // have several rework items going at once, and none of them should lock the others — or block a
+      // different rework. The single-active gate only applies to normal cutting/stitching work.
       const activeAssigned = user?.id
         ? assignedList.find((entry: ManufacturingItem) => {
             const stage = resolveEffectiveStage(entry);
-            const isActiveState = ['inCutting', 'inStitching', 'inPackaging', 'inRework'].includes(stage);
+            const isActiveState = ['inCutting', 'inStitching', 'inPackaging'].includes(stage);
             return entry.id !== nextItem?.id && isActiveState;
           }) || null
         : null;
       setActiveAssignedItem(activeAssigned);
+      // Pending rework owned by this worker (excluding the one on screen) — must be cleared before a
+      // new normal order, but workable in any order among themselves.
+      const reworkPending = user?.id
+        ? assignedList.filter((entry: ManufacturingItem) =>
+            entry.id !== nextItem?.id && REWORK_STAGES.includes(resolveEffectiveStage(entry)))
+        : [];
+      setReworkPendingItems(reworkPending);
       void prefetchItemMedia(nextItem);
 
       // Order timeline depends on the resolved item's orderId — fetch after.
@@ -330,11 +354,16 @@ export const ItemDetailScreen = () => {
   const images = useMemo(() => (item ? getItemImages(item) : []), [item]);
   const assignedToMe = !!item?.assignedWorkerId && item.assignedWorkerId === user?.id;
   const assignedToAnother = !!item?.assignedWorkerId && item.assignedWorkerId !== user?.id;
-  const busyWithAnotherItem = !!activeAssignedItem && activeAssignedItem.id !== item?.id;
   const orderCancelled = isOrderCancelled(item);
-  const canAct = !!item && !orderCancelled && !assignedToAnother && !busyWithAnotherItem;
   const itemStage = resolveDisplayStage(item);
-  
+  // A rework item is never blocked by the worker's other work — any rework can be picked up freely.
+  const isReworkItem = REWORK_STAGES.includes(itemStage);
+  // Single-active gate (normal flow only): can't start a new normal item while one is in progress.
+  const busyWithAnotherItem = !isReworkItem && !!activeAssignedItem && activeAssignedItem.id !== item?.id;
+  // Rework priority: a worker with pending rework can't take a NEW normal order until it's cleared.
+  const reworkBlocked = !isReworkItem && reworkPendingItems.length > 0;
+  const canAct = !!item && !orderCancelled && !assignedToAnother && !busyWithAnotherItem && !reworkBlocked;
+
   const orderConfirmed = !orderCancelled && item?.orderStatus !== 'pendingConfirmation';
   const qcReady = itemStage === 'readyForQc' || itemStage === 'inQualityCheck';
   // A worker can "cancel" (undo) a task they scanned into an active in* stage — it releases the
@@ -446,6 +475,10 @@ export const ItemDetailScreen = () => {
         // calls) before showing "Success", so the worker stared at a spinner and often pressed
         // Back before the popup ever rendered ("the OK only shows when I go back").
         setActionLoading(false);
+        // If this Finish moves the item out of the worker's queue (e.g. inStitching → readyForQc),
+        // optimistically hide it on the dashboard so the card vanishes instantly instead of lingering
+        // through the refresh round trip.
+        if (!(ROLE_QUEUE_STAGES[user?.role || ''] || []).includes(nextStage)) markItemExiting(itemId);
         // No success popup (client request). Send the worker straight back to the home queue so
         // they can scan the next item; the dashboard refreshes its queue on focus.
         goHome();
@@ -461,6 +494,7 @@ export const ItemDetailScreen = () => {
             const latest = check.data?.item || check.data;
             if (latest && resolveEffectiveStage(latest) === nextStage) {
               // The write actually landed despite the network error — treat as success and go home.
+              if (!(ROLE_QUEUE_STAGES[user?.role || ''] || []).includes(nextStage)) markItemExiting(itemId);
               goHome();
               return;
             }
@@ -524,6 +558,9 @@ export const ItemDetailScreen = () => {
         });
         setShowQcModal(false);
         setActionLoading(false);
+        // A QC decision (approve → readyForShipping, reject → readyForRework) always leaves the QC
+        // queue — hide it immediately so the card vanishes the instant the decision is made.
+        markItemExiting(itemId);
         // No success popup (client request) — go home so QC can scan the next item.
         goHome();
       } catch (err: any) {
@@ -711,6 +748,7 @@ export const ItemDetailScreen = () => {
   const renderActionButtons = (keyPrefix: string) => {
     if (!item || orderCancelled || !(orderConfirmed || qcReady)) return null;
     if (assignedToAnother) return <Text style={s.lockNote}>This item is assigned to another worker.</Text>;
+    if (reworkBlocked) return <Text style={s.lockNote}>Complete your pending rework first.</Text>;
     if (busyWithAnotherItem) return <Text style={s.lockNote}>Finish your current item first.</Text>;
     if (!actions.length) return <Text style={s.lockNote}>No action available right now.</Text>;
     return (
@@ -813,12 +851,37 @@ export const ItemDetailScreen = () => {
             </View>
           )}
 
-          {busyWithAnotherItem && orderConfirmed && (
-            <View style={s.scanWarning}>
-              <Text style={s.scanWarningTitle}>Finish assigned item first</Text>
-              <Text style={s.scanWarningText}>
-                Actions are locked because {activeAssignedItem?.orderNumber || 'another item'} is already assigned to you.
+          {reworkBlocked && (
+            <View style={s.cancelledCard}>
+              <Text style={s.cancelledTitle}>Complete your rework first</Text>
+              <Text style={s.cancelledText}>
+                You have {reworkPendingItems.length} rework item{reworkPendingItems.length !== 1 ? 's' : ''} to finish before taking a new order. Complete your rework, then come back to this one.
               </Text>
+              <View style={s.cancelledActions}>
+                <TouchableOpacity style={s.cancelledSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
+                  <Text style={s.cancelledSecondaryText}>Back to queue</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.cancelledPrimaryBtn} onPress={() => navigation.replace('ScannerScreen')}>
+                  <Text style={s.cancelledPrimaryText}>Scan another</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {busyWithAnotherItem && !reworkBlocked && orderConfirmed && (
+            <View style={s.cancelledCard}>
+              <Text style={s.cancelledTitle}>Finish your current item first</Text>
+              <Text style={s.cancelledText}>
+                Actions are locked because {activeAssignedItem?.orderNumber || 'another item'} is already in progress and assigned to you. Finish it, then come back to this one.
+              </Text>
+              <View style={s.cancelledActions}>
+                <TouchableOpacity style={s.cancelledSecondaryBtn} onPress={() => navigation.navigate('DashboardRoot')}>
+                  <Text style={s.cancelledSecondaryText}>Back to queue</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={s.cancelledPrimaryBtn} onPress={() => navigation.replace('ScannerScreen')}>
+                  <Text style={s.cancelledPrimaryText}>Scan another</Text>
+                </TouchableOpacity>
+              </View>
             </View>
           )}
 

@@ -53,7 +53,7 @@ function PriorityBar({ priority }: { priority: string }) {
 
 export const WorkerDashboard = () => {
   const { user, logout, updateUser } = useAuthStore();
-  const { scannedBarcode } = useScanStore();
+  const { scannedBarcode, exitingItemIds, pruneExitingItems } = useScanStore();
   const navigation = useNavigation<any>();
   const [allItems, setAllItems] = useState<ManufacturingItem[]>([]);
   const [filtered, setFiltered]   = useState<ManufacturingItem[]>([]);
@@ -121,6 +121,10 @@ export const WorkerDashboard = () => {
       });
       setAllItems(unique);
       setFiltered(unique);
+      // Reconcile the optimistic "just finished" hide-list against this fresh result: drop any id the
+      // server no longer returns (confirmed gone). Items the server still reports stay hidden until the
+      // write lands, then fall off on a later refresh.
+      pruneExitingItems(unique.map((i) => i.id));
       InteractionManager.runAfterInteractions(() => {
         // Warm the first screenful+ of thumbnails so scrolling feels instant. Capped at 24 to avoid
         // a download storm on mobile data; the OS image cache (Fresco/NSURLCache) keeps them on disk
@@ -235,7 +239,7 @@ export const WorkerDashboard = () => {
       setRefreshing(false);
       setCompletedLoading(false);
     }
-  }, [user, stagesForRole, effectiveWorkerId, updateUser]);
+  }, [user, stagesForRole, effectiveWorkerId, updateUser, pruneExitingItems]);
 
 
   // Lazy-loaded completed items for the Insights tab. Only pulled when Insights is actually shown,
@@ -265,13 +269,15 @@ export const WorkerDashboard = () => {
 
   useFocusEffect(
     useCallback(() => {
-      void refreshActiveDatabase().catch(() => undefined).finally(() => {
-        void fetchQueue();
-        // Keep Insights fresh on navigation-back too, but only if it's the tab being shown.
-        // Force here so a just-completed item always appears (matches the old always-fresh-on-focus
-        // behavior); the freshness window only de-dupes rapid Queue<->Insights toggles.
-        if (activeTabRef.current === 'insights') void fetchCompletedItems({ force: true });
-      });
+      // Refresh the queue IMMEDIATELY on focus — don't wait on refreshActiveDatabase (wage-rate sync),
+      // which only feeds the Insights earnings display, not the queue. Awaiting it previously added a
+      // round trip before a just-finished item could disappear; the rates refresh in the background.
+      void fetchQueue();
+      void refreshActiveDatabase().catch(() => undefined);
+      // Keep Insights fresh on navigation-back too, but only if it's the tab being shown.
+      // Force here so a just-completed item always appears (matches the old always-fresh-on-focus
+      // behavior); the freshness window only de-dupes rapid Queue<->Insights toggles.
+      if (activeTabRef.current === 'insights') void fetchCompletedItems({ force: true });
       return undefined;
     }, [fetchQueue, fetchCompletedItems])
   );
@@ -319,7 +325,13 @@ export const WorkerDashboard = () => {
     });
     // Only show items assigned to the current worker
     base = base.filter((i) => i.assignedWorkerId === effectiveWorkerId);
-    
+    // Optimistic removal: hide items the worker just finished (they leave this queue) so the card
+    // vanishes instantly on Finish, rather than lingering through the refresh round trip.
+    if (exitingItemIds.length) {
+      const exiting = new Set(exitingItemIds);
+      base = base.filter((i) => !exiting.has(i.id));
+    }
+
     if (scannedBarcode) {
       const token = String(scannedBarcode || '').trim().toLowerCase();
       return [...base].sort((a, b) => {
@@ -329,7 +341,7 @@ export const WorkerDashboard = () => {
       });
     }
     return base;
-  }, [filtered, getEffectiveStage, effectiveWorkerId, scannedBarcode]);
+  }, [filtered, getEffectiveStage, effectiveWorkerId, scannedBarcode, exitingItemIds]);
 
   // Kolkata timezone-aware helpers for completed items filtering
   const getKolkataLocalDateString = (dateInput: Date | string) => {
