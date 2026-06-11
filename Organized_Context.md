@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-09 (see §23 — newest session).
+> already says. Last refreshed: 2026-06-11 (see §24 — newest session).
 
 ---
 
@@ -1136,4 +1136,102 @@ correct, which pointed at local cache/selective-refresh state, not the DB transi
 
 ### 23.3 Verification
 - Live DB audit: `confirmed` parent + progressed child mismatch count is now 0.
-- Web verification should include `npm run lint` + `npm run build` before pushing.
+- Web verification completed before push: `npm run lint` passed, `npm run build` passed, and
+  `git diff --check` passed.
+- Pushed to `main` as `ff12f64 Fix inventory routing cache bounce`.
+
+### 23.4 Bulk routing stability note
+- Bulk **Send Selected to Cutting** and **Send Selected to QC** both route through
+  `bulkRouteManufacturingItems` → `POST /api/items/batch` → `indubindu_bulk_route_items`.
+- Bulk cutting is stable against the inventory bug because both client and RPC force
+  `useInventory=false` for `readyForCutting`; it never matches/deducts ready stock.
+- Bulk QC is stable against shared-stock rollbacks because the client pre-allocates available stock across
+  selected rows and the RPC skips any QC row whose variant is exhausted by a concurrent action instead of
+  raising/rolling back the whole batch.
+- Bulk routed rows call the same `applyItemPatch` cache repair used by the individual row buttons, so routed
+  items immediately update React state, the per-order detail cache, and dashboard cache with parent
+  `confirmed -> inManufacturing` when applicable.
+- Unlike individual row sends, bulk still uses the global `saving` lock intentionally because it is a single
+  atomic batch button action. The parallel-click fix in §23 applies to one-by-one Inventory Check row routing.
+
+### 23.5 Follow-up — individual and bulk Inventory Check share the same safe RPC
+- `routeManufacturingItem` (the one-by-one **Send for Cutting/QC** buttons) now calls
+  `POST /api/items/batch` with one item instead of the older `/api/items/:id` `generate-qr` path.
+- This means individual cutting/QC and bulk cutting/QC now share the same locked
+  `indubindu_bulk_route_items` implementation: no cutting stock deduction, QC one-unit deduction, QC skip on
+  exhausted stock, and order-status reconciliation after successful routes.
+- Bulk requests also mark their routed row IDs in `routingInventoryItemIds`, so while a bulk batch is running
+  those same rows cannot be clicked again individually. Other rows are still free for one-by-one routing.
+- Verification after this follow-up: `git diff --check` passed, web `npm run lint` passed, and web
+  `npm run build` passed.
+
+## 24. Session 2026-06-11 — Finish-goes-home, Top/Bottom labels, Cancel-state, rework-in-queue, Wages export
+
+Seven client-requested changes across the app + web Wages tab. Web `tsc` + `npm run lint` +
+`npm run build` pass; app `tsc` passes. APK bumped to **versionCode 7 / versionName 1.7.0**.
+No DB migration (the undo-scan action reuses the existing engine; no schema change). All changes
+in this session were pushed to `main` (Vercel) and the APK built + installed to the phone.
+
+### 24.1 App — "Finish" goes straight home, no success popup (`ItemDetailScreen.tsx`)
+Client: the "Success" confirmation popup isn't needed; finishing a task should return the worker to
+the home queue (where they scan the next item). Removed the `Alert.alert('Success'|'Approved'|
+'Rejected', …)` from `handleAction`, its network-recovery branch, and `handleQc` success paths. Added
+a `goHome()` helper (`navigation.popToTop()`, falling back to `navigate('DashboardRoot')`) called on
+every successful Finish/QC — `DashboardRoot` (WorkerDashboard) is "home" and carries the **Scan Code**
+button. The pre-action "Confirm Status Change" / "Confirm QC Approval" prompts are KEPT (those are
+safety confirms, not the success message). The dashboard refreshes its queue on focus, so dropping the
+now-pointless `setItem`/`void fetchData()` on the leaving screen is fine.
+
+### 24.2 App — measurement labels shortened to "Top"/"Bottom" (`ItemDetailScreen.tsx`)
+The KS (set) dual-measurement rows now read **"Top"** and **"Bottom"** (were "Top Measurement" /
+"Bottom Measurement"). Non-KS items already show a single **"Measurements"** row (the existing
+`showDualMeasurement` = `isKsItem || customSize.includes(':::')` logic is unchanged) — that's the
+"accordingly handle for non-KS" case, left as-is.
+
+### 24.3 App + backend — "Cancel" button (undo a scan) below the lower Finish
+**Use case:** a master/tailor/QC scanned an item into an active `in*` stage and now wants to release
+it (change the task) — previously there was no way; it was stuck at the current state.
+- **Backend (`normalizedDb.ts`, new `updateItemInDb` action `undo-scan`):** reverts an `in*` item to
+  its preceding `readyFor*` queue stage via a reverse map (`inCutting→readyForCutting`,
+  `inStitching→readyForStitching`, `inQualityCheck→readyForQc`, `inRework→readyForRework`,
+  `inHandwork→readyForHandwork`). It **REMOVES** the open `in*` timeline entry (does NOT close it —
+  closing would stamp `completedAt` and the wage trigger would pay it), **re-opens** the preceding
+  ready entry (clears its `completedAt`) so the queue "waiting since" timestamp is preserved (or
+  appends a fresh ready entry for legacy rows), sets `pendingStage` to the ready stage, and **nulls
+  the worker** — EXCEPT for `readyForRework`, which keeps the gated tailor (the integrity-trigger
+  exception; matches the pre-scan state). **Wages are provably unaffected**: the removed entry never
+  had a `completedAt`, so the rebuild trigger produces the same (empty for that stage) result. Gated:
+  only the assigned worker (or manager/admin) may cancel.
+- **Route:** new `app/api/items/[itemId]/undo-scan/route.ts` (mirrors `transition/route.ts`,
+  `action: 'undo-scan'`, all production roles).
+- **App (`ItemDetailScreen.tsx`):** a `canCancelState` flag (`canAct` && stage ∈ the in* set) gates a
+  new outlined-danger **"Cancel"** button rendered **below the bottom Finish**. `handleCancelState`
+  confirms ("This undoes your scan: the item goes back to its previous queue and is unassigned from
+  you."), POSTs `/items/{id}/undo-scan`, then `goHome()`. Same slow-Wi-Fi network-recovery re-check as
+  Finish (if the item is no longer `in*`, treat as success).
+
+### 24.4 App — rework items show in the Tailor's queue (`WorkerDashboard.tsx`)
+`visibleItems` used to filter out `readyForRework` (`effStage !== 'readyForRework'`), so a tailor's
+rework items were hidden. Removed that exclusion (kept the `!== 'confirmed'` one): a tailor now sees
+their `readyForRework` items in the queue alongside any currently-assigned order, for clarity. Safe:
+`activeAssignedItem` (the "finish your current item first" gate) only counts `in*` stages, so a
+`readyForRework` item is not treated as active work; the rework still starts via a QR scan
+(`readyForRework→inRework`), which is the existing gated loop-back.
+
+### 24.5 Web Wages tab (`dashboard/page.tsx` + `api/workers/[workerId]/route.ts`)
+- **Default duration = Today.** `wagesDatePreset` initial state `'rollingTwoMonths'` → `'today'`.
+- **Pagination 100 rows** (was 10). New `WAGES_PAGE_SIZE = 100` constant replaces the hard-coded `10`
+  in `wagesPageCount`/`pagedWagesRows` and the `wagesRows.length > 10` pager guard.
+- **Bulk Excel export.** New checkbox column in the Wages table (per-worker) + a header select-all +
+  a "Select All"/"Clear Selection" toggle and a **"Download Excel (N)"** button (select-all spans
+  every filtered worker across pages, not just the current page; handwork is never selectable). The
+  export (`exportSelectedWages`) fetches each selected worker's `/api/workers/{id}` in batches of 6,
+  filters `workerEvents` to the selected period by `stamp`, and writes **one sheet** with rows
+  **grouped per worker in the table's alphabetical order** (worker 1's orders first, then worker 2,
+  …). Columns mirror the **individual-worker export** (`workers/[workerId]/page.tsx`
+  `exportWorkerReport`) with **one column prepended**: `WORKER, ORDER, ITEM, EARNINGS, TIME` (₹
+  rounded; TIME in IST via the same `+5:30` shift). To make "selected period" correct for ranges
+  outside the default rolling window, `api/workers/[workerId]/route.ts` now accepts optional
+  **`from`/`to`** query params (ISO or `YYYY-MM-DD` → IST work-date keys) that override the rolling
+  2-month window on both the wage-events and cancellation queries (backward-compatible: absent =
+  unchanged rolling window; also added the missing upper bound on both queries).

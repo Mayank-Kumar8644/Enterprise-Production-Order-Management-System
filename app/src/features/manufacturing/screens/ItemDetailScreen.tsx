@@ -305,6 +305,18 @@ export const ItemDetailScreen = () => {
     return true;
   }, [navigation, showImageViewer, showQcModal]);
 
+  // After a Finish / QC action (or a Cancel-state), return all the way to the home queue
+  // (DashboardRoot) — that's where the worker scans the next item. popToTop unwinds the
+  // Scanner → ItemDetail push stack so Back doesn't return to the finished item.
+  const goHome = useCallback(() => {
+    if (navigation.canGoBack?.()) {
+      navigation.popToTop?.();
+      if (!navigation.popToTop) navigation.goBack();
+    } else {
+      navigation.navigate('DashboardRoot');
+    }
+  }, [navigation]);
+
   // Android hardware back button. Without an explicit handler, an open Modal that lacks
   // onRequestClose swallows the back press and the screen feels "locked" — the reported bug.
   // Returning true from leaveScreen marks the event handled so default behavior never double-fires.
@@ -325,6 +337,9 @@ export const ItemDetailScreen = () => {
   
   const orderConfirmed = !orderCancelled && item?.orderStatus !== 'pendingConfirmation';
   const qcReady = itemStage === 'readyForQc' || itemStage === 'inQualityCheck';
+  // A worker can "cancel" (undo) a task they scanned into an active in* stage — it releases the
+  // item back to its ready queue and unassigns them. Only shown for the worker actually on it.
+  const canCancelState = canAct && ['inCutting', 'inStitching', 'inRework', 'inQualityCheck', 'inHandwork'].includes(itemStage);
 
   const actions = useMemo(() => {
     if (!item) return [];
@@ -430,10 +445,10 @@ export const ItemDetailScreen = () => {
         // refresh the screen in the background — previously we awaited fetchData() (4 more API
         // calls) before showing "Success", so the worker stared at a spinner and often pressed
         // Back before the popup ever rendered ("the OK only shows when I go back").
-        setItem(res.data?.item || res.data);
         setActionLoading(false);
-        Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
-        void fetchData();
+        // No success popup (client request). Send the worker straight back to the home queue so
+        // they can scan the next item; the dashboard refreshes its queue on focus.
+        goHome();
       } catch (err: any) {
         setActionLoading(false);
         // On a network/timeout error the write may actually have landed server-side (slow Wi-Fi
@@ -445,8 +460,8 @@ export const ItemDetailScreen = () => {
             const check = await apiClient.get<any>(`/items/${itemId}`);
             const latest = check.data?.item || check.data;
             if (latest && resolveEffectiveStage(latest) === nextStage) {
-              setItem(latest);
-              Alert.alert('Success', `Item moved to ${STAGE_LABELS[nextStage] || nextStage}`);
+              // The write actually landed despite the network error — treat as success and go home.
+              goHome();
               return;
             }
           } catch {
@@ -509,8 +524,8 @@ export const ItemDetailScreen = () => {
         });
         setShowQcModal(false);
         setActionLoading(false);
-        Alert.alert(approved ? 'Approved' : 'Rejected', approved ? 'QC completed.' : 'Sent to rework queue.');
-        void fetchData();
+        // No success popup (client request) — go home so QC can scan the next item.
+        goHome();
       } catch (err: any) {
         setActionLoading(false);
         const serverMsg = err.response?.data?.message;
@@ -525,6 +540,62 @@ export const ItemDetailScreen = () => {
     };
 
     await run();
+  };
+
+  // "Cancel" — undo the scan that pulled this item into its current active (in*) stage. It deletes
+  // the open in* status-history entry, unassigns the worker, and returns the item to the preceding
+  // ready queue (ReadyForCutting/Stitching/Qc/Rework). Use case: a master/tailor/QC picked up a
+  // task and now wants to change it. No wage is affected (the removed entry was never completed).
+  const handleCancelState = () => {
+    if (!item || !canCancelState) {
+      Alert.alert('Cannot cancel', 'There is no in-progress task to cancel on this item.');
+      return;
+    }
+    const run = async () => {
+      setActionLoading(true);
+      try {
+        await apiClient.post<any>(`/items/${itemId}/undo-scan`, {
+          workerId: user?.id,
+          workerName: user?.name,
+          actorRole: user?.role,
+          scanBarcode: item.barcode,
+        }, { timeout: 20000 });
+        setActionLoading(false);
+        // Released back to the queue — go home so the worker can pick/scan something else.
+        goHome();
+      } catch (err: any) {
+        setActionLoading(false);
+        // Like Finish, a network error may mean the undo actually landed. Re-check before alarming.
+        if (!err.response) {
+          try {
+            const check = await apiClient.get<any>(`/items/${itemId}`);
+            const latest = check.data?.item || check.data;
+            if (latest && !resolveEffectiveStage(latest).startsWith('in')) {
+              goHome();
+              return;
+            }
+          } catch {
+            // still offline — fall through to the message below
+          }
+        }
+        const serverMsg = err.response?.data?.message;
+        const isNetworkErr = !err.response;
+        Alert.alert(
+          isNetworkErr ? 'Network issue' : 'Cannot cancel',
+          isNetworkErr
+            ? 'Could not connect to the server. Please check your internet connection and try again.'
+            : (serverMsg || 'Could not cancel this task. Please try again.')
+        );
+      }
+    };
+    Alert.alert(
+      'Cancel this task?',
+      'This undoes your scan: the item goes back to its previous queue and is unassigned from you.',
+      [
+        { text: 'No', style: 'cancel' },
+        { text: 'Yes, cancel', style: 'destructive', onPress: run },
+      ],
+    );
   };
 
   const handleInventoryUse = async (useInventory: boolean) => {
@@ -762,11 +833,11 @@ export const ItemDetailScreen = () => {
               showDualMeasurement ? (
                 <>
                   <View style={s.sizeRow}>
-                    <Text style={s.sizeLabel}>Top Measurement</Text>
+                    <Text style={s.sizeLabel}>Top</Text>
                     <Text style={s.sizeValue}>{measurementTop || '—'}</Text>
                   </View>
                   <View style={s.sizeRow}>
-                    <Text style={s.sizeLabel}>Bottom Measurement</Text>
+                    <Text style={s.sizeLabel}>Bottom</Text>
                     <Text style={s.sizeValue}>{measurementBottom || '—'}</Text>
                   </View>
                 </>
@@ -859,6 +930,17 @@ export const ItemDetailScreen = () => {
 
           {/* 7. Finish (bottom) */}
           {renderActionButtons('bottom')}
+
+          {/* 8. Cancel state — undo the scan, release the item back to its queue */}
+          {canCancelState ? (
+            <TouchableOpacity
+              style={[s.cancelStateBtn, actionLoading && s.actionBtnDisabled]}
+              onPress={handleCancelState}
+              disabled={actionLoading}
+            >
+              <Text style={s.cancelStateBtnText}>Cancel</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         <View style={{ height: 60 }} />
@@ -1088,6 +1170,9 @@ const s = StyleSheet.create({
   actionBtnDanger: { backgroundColor: Colors.danger },
   actionBtnDisabled: { opacity: 0.45 },
   actionBtnText: { color: Colors.white, fontWeight: '900', ...Typography.lg },
+  // Cancel-state button: secondary/outlined look so it never competes with Finish.
+  cancelStateBtn: { backgroundColor: 'transparent', borderWidth: 1.5, borderColor: Colors.danger, paddingVertical: 14, borderRadius: Radius.lg, alignItems: 'center', marginTop: 4, marginBottom: 12 },
+  cancelStateBtnText: { color: Colors.danger, fontWeight: '800', ...Typography.base },
   inventoryDecisionRow: { flexDirection: 'row', gap: 12 },
   inventoryDecisionBtn: { flex: 1, minWidth: 140 },
   assignmentMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },

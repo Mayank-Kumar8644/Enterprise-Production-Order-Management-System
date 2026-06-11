@@ -313,7 +313,9 @@ export const WorkerDashboard = () => {
   const visibleItems = useMemo(() => {
     let base = filtered.filter(i => {
       const effStage = getEffectiveStage(i);
-      return effStage !== 'confirmed' && effStage !== 'readyForRework';
+      // readyForRework items are kept visible (was hidden): a tailor should see their rework
+      // items in the queue, as ReadyForRework, alongside any currently-assigned order — for clarity.
+      return effStage !== 'confirmed';
     });
     // Only show items assigned to the current worker
     base = base.filter((i) => i.assignedWorkerId === effectiveWorkerId);

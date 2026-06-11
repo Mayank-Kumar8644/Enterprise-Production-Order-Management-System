@@ -625,6 +625,7 @@ const REVIEW_PAGE_SIZE = 8;
 const WORKBENCH_ORDER_PAGE_SIZE = 50;
 const READY_INVENTORY_PAGE_SIZE = 12;
 const SHIPMENT_PAGE_SIZE = 50;
+const WAGES_PAGE_SIZE = 100;
 const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
@@ -1053,11 +1054,13 @@ function DashboardPageContent() {
   const [manageFrom, setManageFrom] = useState('');
   const [manageTo, setManageTo] = useState('');
   const [wagesSearch, setWagesSearch] = useState('');
-  const [wagesDatePreset, setWagesDatePreset] = useState<OrderDatePreset>('rollingTwoMonths');
+  const [wagesDatePreset, setWagesDatePreset] = useState<OrderDatePreset>('today');
   const [wagesFrom, setWagesFrom] = useState('');
   const [wagesTo, setWagesTo] = useState('');
   const [wagesPage, setWagesPage] = useState(1);
   const [wagesPageDraft, setWagesPageDraft] = useState('1');
+  const [selectedWagesWorkers, setSelectedWagesWorkers] = useState<Record<number, boolean>>({});
+  const [exportingWages, setExportingWages] = useState(false);
   const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
   const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting' | 'qc'>('stitching');
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
@@ -2142,15 +2145,24 @@ function DashboardPageContent() {
     const useInventory = isQc && !!exactCandidate;
     const inventoryQuantityUsed = useInventory ? 1 : 0;
 
-    const updatedItem = await apiPatch<ItemRow>(`/api/items/${item.id}`, {
-      action: 'generate-qr',
-      inventoryDecision: true,
-      nextStage,
-      useInventory,
-      inventoryId: useInventory ? exactCandidate!.id : undefined,
-      inventoryQuantityUsed,
-      workerId: currentUser?.id,
+    const result = await apiPost<{ items: ItemRow[]; count: number }>('/api/items/batch', {
+      action: 'bulk-route',
+      items: [{
+        itemId: item.id,
+        nextStage,
+        useInventory,
+        inventoryId: useInventory ? exactCandidate!.id : null,
+        inventoryQuantityUsed,
+        workerId: currentUser?.id,
+      }],
     }, stateId);
+    const updatedItem = (result.items || []).find((row) => row.id === item.id) || result.items?.[0];
+    if (!updatedItem) {
+      void loadDashboard(stateId, false, true);
+      throw new Error(isQc
+        ? 'No matching ready inventory is available for this SKU/size.'
+        : 'This item was already routed. Refreshing the dashboard...');
+    }
 
     applyItemPatch(updatedItem);
     if (useInventory && exactCandidate) {
@@ -2161,7 +2173,7 @@ function DashboardPageContent() {
       });
     }
     return { updatedItem, matchedInventory: useInventory ? exactCandidate : undefined };
-  }, [payload, stateId, currentUser?.id, applyItemPatch, applyInventoryPatch]);
+  }, [payload, stateId, currentUser?.id, applyItemPatch, applyInventoryPatch, loadDashboard]);
 
   const routeFromInventoryCheck = useCallback(async (item: ItemRow, nextStage: 'readyForCutting' | 'readyForQc') => {
     if (!ensureWritableState()) return;
@@ -2669,10 +2681,10 @@ function DashboardPageContent() {
       .sort((a, b) => String(a.name).localeCompare(String(b.name)));
   }, [payload, teamUsers, wagesDateRange.dateFrom, wagesDateRange.dateTo, wagesSearch]);
 
-  const wagesPageCount = useMemo(() => Math.max(1, Math.ceil(wagesRows.length / 10)), [wagesRows.length]);
+  const wagesPageCount = useMemo(() => Math.max(1, Math.ceil(wagesRows.length / WAGES_PAGE_SIZE)), [wagesRows.length]);
   const pagedWagesRows = useMemo(() => {
-    const start = (Math.min(wagesPage, wagesPageCount) - 1) * 10;
-    return wagesRows.slice(start, start + 10);
+    const start = (Math.min(wagesPage, wagesPageCount) - 1) * WAGES_PAGE_SIZE;
+    return wagesRows.slice(start, start + WAGES_PAGE_SIZE);
   }, [wagesPage, wagesPageCount, wagesRows]);
 
   useEffect(() => {
@@ -2683,6 +2695,115 @@ function DashboardPageContent() {
   useEffect(() => {
     setWagesPageDraft(String(Math.min(wagesPage, wagesPageCount)));
   }, [wagesPage, wagesPageCount]);
+
+  // Rows eligible for selection/export (handwork is hidden in the table, so it is
+  // never selectable). Select-all spans every filtered worker, not just the page.
+  const selectableWagesRows = useMemo(
+    () => wagesRows.filter((worker) => worker.role !== 'handwork'),
+    [wagesRows],
+  );
+  const selectedWagesWorkerIds = useMemo(
+    () => selectableWagesRows.filter((worker) => selectedWagesWorkers[Number(worker.id)]).map((worker) => Number(worker.id)),
+    [selectableWagesRows, selectedWagesWorkers],
+  );
+  const toggleAllWagesWorkers = useCallback(() => {
+    if (!selectableWagesRows.length) {
+      showNotice('info', 'No workers to select.');
+      return;
+    }
+    const allSelected = selectableWagesRows.every((worker) => selectedWagesWorkers[Number(worker.id)]);
+    const next: Record<number, boolean> = {};
+    if (!allSelected) {
+      selectableWagesRows.forEach((worker) => { next[Number(worker.id)] = true; });
+    }
+    setSelectedWagesWorkers(next);
+  }, [selectableWagesRows, selectedWagesWorkers, showNotice]);
+
+  const exportSelectedWages = useCallback(async () => {
+    if (!selectedWagesWorkerIds.length) {
+      showNotice('info', 'Select at least one worker to export.');
+      return;
+    }
+    setExportingWages(true);
+    try {
+      // Format helpers mirror the individual-worker export (IST, ₹ rounded).
+      const formatMoney = (value: number) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`;
+      const formatExcelTime = (value?: string) => {
+        if (!value) return 'N/A';
+        const parsed = new Date(value);
+        if (Number.isNaN(parsed.getTime())) return value;
+        const date = new Date(parsed.getTime() + 19800000); // +5:30 → read with UTC getters
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        let hours = date.getUTCHours();
+        const minutes = date.getUTCMinutes();
+        const ampm = hours >= 12 ? 'pm' : 'am';
+        hours = hours % 12 || 12;
+        const minStr = minutes < 10 ? `0${minutes}` : minutes;
+        return `${date.getUTCDate()} ${months[date.getUTCMonth()]}, ${hours}:${minStr} ${ampm}`;
+      };
+
+      const fromMs = wagesDateRange.dateFrom ? Date.parse(wagesDateRange.dateFrom) : Number.NEGATIVE_INFINITY;
+      const toMs = wagesDateRange.dateTo ? Date.parse(wagesDateRange.dateTo) : Number.POSITIVE_INFINITY;
+      const fromQuery = wagesDateRange.dateFrom ? `?from=${encodeURIComponent(wagesDateRange.dateFrom)}&to=${encodeURIComponent(wagesDateRange.dateTo || '')}` : '';
+
+      // Preserve the table's (alphabetical) order so worker 1's orders come first,
+      // then worker 2's, etc. Fetch in small batches to avoid a 100-request burst.
+      const orderedSelected = selectableWagesRows.filter((worker) => selectedWagesWorkers[Number(worker.id)]);
+      const rows: Array<Record<string, string>> = [];
+      let failures = 0;
+      const BATCH = 6;
+      for (let i = 0; i < orderedSelected.length; i += BATCH) {
+        const slice = orderedSelected.slice(i, i + BATCH);
+        const results = await Promise.all(slice.map(async (worker) => {
+          try {
+            const data = await apiGet<{ workerEvents?: Array<any> }>(
+              `/api/workers/${encodeURIComponent(String(worker.id))}${fromQuery}`,
+              stateId,
+            );
+            return { worker, events: Array.isArray(data?.workerEvents) ? data.workerEvents : [] };
+          } catch {
+            failures += 1;
+            return { worker, events: [] as Array<any> };
+          }
+        }));
+        results.forEach(({ worker, events }) => {
+          events
+            .filter((row) => Number(row.stamp || 0) >= fromMs && Number(row.stamp || 0) <= toMs)
+            .sort((a, b) => Number(b.stamp || 0) - Number(a.stamp || 0))
+            .forEach((row) => {
+              rows.push({
+                WORKER: worker.name || `Worker-${worker.id}`,
+                ORDER: row.order?.orderNumber || '',
+                ITEM: `${row.item?.productName || ''} • ${row.item?.sku || ''} • ${row.item?.size || ''}`,
+                EARNINGS: formatMoney(Number(row.earnings || 0)),
+                TIME: formatExcelTime(row.entry?.completedAt || row.entry?.startedAt),
+              });
+            });
+        });
+      }
+
+      if (!rows.length) {
+        showNotice('info', 'No wage entries for the selected workers in this period.');
+        return;
+      }
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), 'Wages');
+      XLSX.writeFile(workbook, `Wages_${orderedSelected.length}-workers_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      showNotice(
+        failures ? 'info' : 'success',
+        failures
+          ? `Exported ${rows.length} row(s); ${failures} worker(s) could not be fetched.`
+          : `Exported ${rows.length} wage row(s) for ${orderedSelected.length} worker(s).`,
+        { durationMs: 5000 },
+      );
+    } catch (err) {
+      console.error(err);
+      showNotice('error', 'Failed to export wages.');
+    } finally {
+      setExportingWages(false);
+    }
+  }, [selectedWagesWorkerIds, selectableWagesRows, selectedWagesWorkers, wagesDateRange, stateId, showNotice]);
 
   const managePageCount = useMemo(
     () => Math.max(1, Math.ceil(manageOrders.length / SHIPMENT_PAGE_SIZE)),
@@ -4300,6 +4421,7 @@ function DashboardPageContent() {
       return;
     }
 
+    let routingIdsForBatch: string[] = [];
     setSaving(true);
     setError(null);
     try {
@@ -4363,6 +4485,16 @@ function DashboardPageContent() {
           : 'No items to route.');
         return;
       }
+
+      routingIdsForBatch = routeRequests.map(({ row }) => row.id);
+      routingInventoryItemIdsRef.current = {
+        ...routingInventoryItemIdsRef.current,
+        ...Object.fromEntries(routingIdsForBatch.map((id) => [id, true])),
+      };
+      setRoutingInventoryItemIds((prev) => ({
+        ...prev,
+        ...Object.fromEntries(routingIdsForBatch.map((id) => [id, true])),
+      }));
 
       const newStatuses: Record<string, any> = {};
       routeRequests.forEach(({ row }) => newStatuses[row.id] = { status: 'processing' });
@@ -4434,6 +4566,14 @@ function DashboardPageContent() {
         return next;
       });
     } finally {
+      setRoutingInventoryItemIds((prev) => {
+        const next = { ...prev };
+        routingIdsForBatch.forEach((id) => {
+          delete next[id];
+        });
+        routingInventoryItemIdsRef.current = next;
+        return next;
+      });
       setSaving(false);
     }
   }, [applyInventoryPatch, applyItemPatch, currentUser?.id, loadDashboard, payload?.readyInventory, selectedManufacturingItemIds, selectedManufacturingItems, showNotice, stateId, visibleManufacturingRows]);
@@ -5825,10 +5965,31 @@ function DashboardPageContent() {
 
                 {teamLoading ? <p className="empty-text">Loading workers...</p> : null}
 
+                <div className="action-row" style={{ marginBottom: 12, display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button className="ghost-btn" onClick={toggleAllWagesWorkers} disabled={!selectableWagesRows.length}>
+                    {selectableWagesRows.length && selectableWagesRows.every((w) => selectedWagesWorkers[Number(w.id)]) ? 'Clear Selection' : 'Select All'}
+                  </button>
+                  <button
+                    className="solid-btn"
+                    onClick={() => void exportSelectedWages()}
+                    disabled={exportingWages || !selectedWagesWorkerIds.length}
+                  >
+                    {exportingWages ? 'Exporting…' : `Download Excel (${selectedWagesWorkerIds.length})`}
+                  </button>
+                </div>
+
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
                     <thead>
                       <tr>
+                        <th style={{ width: 36 }}>
+                          <input
+                            type="checkbox"
+                            aria-label="Select all workers"
+                            checked={!!selectableWagesRows.length && selectableWagesRows.every((w) => selectedWagesWorkers[Number(w.id)])}
+                            onChange={toggleAllWagesWorkers}
+                          />
+                        </th>
                         <th>Worker</th>
                         <th>Role</th>
                         <th>Employee / Bank</th>
@@ -5842,6 +6003,17 @@ function DashboardPageContent() {
                         ? pagedWagesRows.filter((worker) => worker.role !== 'handwork').map((worker) => (
                         <tr key={worker.id}>
                           <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`Select ${worker.name || 'worker'}`}
+                              checked={!!selectedWagesWorkers[Number(worker.id)]}
+                              onChange={(event) => {
+                                const checked = event.target.checked;
+                                setSelectedWagesWorkers((prev) => ({ ...prev, [Number(worker.id)]: checked }));
+                              }}
+                            />
+                          </td>
+                          <td>
                             <Link className="link-btn" href={`/dashboard/workers/${encodeURIComponent(String(worker.id))}`} onClick={(e) => { e.preventDefault(); openWorkerDetails(worker); }}>
                               {worker.name || 'Unnamed worker'}
                             </Link>
@@ -5852,11 +6024,11 @@ function DashboardPageContent() {
                           <td>Rs {worker.earningsInRange.toLocaleString('en-IN')}</td>
                           <td>{worker.activeAssignment}</td>
                         </tr>
-                      )) : <tr><td colSpan={6}><p className="empty-text">No workers match these filters.</p></td></tr>}
+                      )) : <tr><td colSpan={7}><p className="empty-text">No workers match these filters.</p></td></tr>}
                     </tbody>
                   </table>
                 </div>
-                {wagesRows.length > 10 ? (
+                {wagesRows.length > WAGES_PAGE_SIZE ? (
                   <div className="pager-row">
                     <button className="ghost-btn" onClick={() => setWagesPage((prev) => Math.max(1, prev - 1))} disabled={wagesPage <= 1}>Previous</button>
                     <span>Page {Math.min(wagesPage, wagesPageCount)} / {wagesPageCount} • {wagesRows.length.toLocaleString('en-IN')} workers</span>

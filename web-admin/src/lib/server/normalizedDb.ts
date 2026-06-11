@@ -3886,6 +3886,58 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     }
   }
 
+  if (action === 'undo-scan') {
+    // "Cancel the scan" — a worker (cutting/tailor/QC) who scanned an item into an active in*
+    // stage wants to undo that and release the item back to its queue. We REMOVE the open in*
+    // timeline entry (not close it — closing would stamp completedAt and the wage trigger would
+    // pay it), re-open the preceding ready entry so the queue "waiting since" timestamp is
+    // preserved, revert the stage, and unassign the worker. No wage event is created or destroyed
+    // because the removed entry never had a completedAt.
+    const fromStage = pendingStage;
+    const UNDO_TARGET: Record<string, string> = {
+      inCutting: 'readyForCutting',
+      inStitching: 'readyForStitching',
+      inHandwork: 'readyForHandwork',
+      inQualityCheck: 'readyForQc',
+      inRework: 'readyForRework',
+    };
+    const target = UNDO_TARGET[fromStage];
+    if (!target) {
+      throw new Error(`Nothing to cancel: the item is not in an active in-progress stage (it is at '${fromStage}').`);
+    }
+    // Gate: only the worker who picked it up (or a manager/admin) may cancel it.
+    const assignedId = currentRaw.assignedWorkerId ? Number(currentRaw.assignedWorkerId) : null;
+    const requestWorkerId = payload.workerId ? Number(payload.workerId) : null;
+    if (!isManagerOrAdmin && assignedId && requestWorkerId && assignedId !== requestWorkerId) {
+      throw new Error('This task is being worked on by another worker and cannot be cancelled.');
+    }
+    // Remove the open in* entry for the current stage (the one the scan added).
+    for (let i = pendingTimeline.length - 1; i >= 0; i--) {
+      const entry = pendingTimeline[i];
+      if (normalizeText(entry?.stage) === fromStage && !entry?.completedAt) {
+        pendingTimeline.splice(i, 1);
+        break;
+      }
+    }
+    // Re-open the preceding ready entry (its completedAt was set when the scan advanced past it),
+    // preserving the original queue timestamp; if none exists (legacy), append a fresh one.
+    const prevReady = [...pendingTimeline].reverse().find((entry: any) => normalizeText(entry?.stage) === target);
+    if (prevReady) {
+      delete prevReady.completedAt;
+    } else {
+      pendingTimeline.push({ stage: target, startedAt: now });
+    }
+    pendingStage = target;
+    stageChanged = true;
+    // readyForRework legitimately carries the gated tailor (integrity-trigger exception) — keep the
+    // worker there so the rework stays assigned to them, exactly as it was before the scan. Every
+    // other ready/queue stage MUST have a null worker (integrity trigger), so unassign.
+    if (target !== 'readyForRework') {
+      rawPatch.assignedWorkerId = null;
+      rawPatch.assignedWorkerName = null;
+    }
+  }
+
   // Single-pass commit of the final computed state. workflow_status (the tag), raw.currentStage,
   // raw.workflowStatus, and raw.stageTimeline (the Product Status History) are all derived from the
   // SAME pending model, so they can no longer drift apart.

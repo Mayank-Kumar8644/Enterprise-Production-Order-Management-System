@@ -29,11 +29,27 @@ export async function GET(request: Request, { params }: { params: { workerId: st
     // String formatter YYYY-MM-DD
     const dateKey = (d: Date) => d.toISOString().slice(0, 10);
     
-    const endOfRollingStr = dateKey(istNow);
-    
+    // Optional explicit window (used by the bulk wages export so an arbitrary
+    // selected period — incl. ranges older than the default rolling window — is
+    // honoured). Accepts ISO timestamps or YYYY-MM-DD; falls back to the rolling
+    // (previous + current month) window when absent. Both are IST work-date keys.
+    const url = new URL(request.url);
+    const toIstDateKey = (raw: string | null): string | null => {
+      if (!raw) return null;
+      const trimmed = raw.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+      const parsed = new Date(trimmed);
+      if (Number.isNaN(parsed.getTime())) return null;
+      return dateKey(getIstDate(parsed));
+    };
+    const fromOverride = toIstDateKey(url.searchParams.get('from'));
+    const toOverride = toIstDateKey(url.searchParams.get('to'));
+
+    const endOfRollingStr = toOverride || dateKey(istNow);
+
     // Calculate start of previous month in IST
     const istStartOfRolling = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1));
-    const startOfRollingStr = dateKey(istStartOfRolling);
+    const startOfRollingStr = fromOverride || dateKey(istStartOfRolling);
 
     const [teamUserResult, ratesResult, assignedItemsResult, wageEventsResult, cancellationResult] = await Promise.all([
       supabase
@@ -54,6 +70,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         .select('item_id, order_id, order_number, stage, earnings, completed_at, work_date')
         .eq('worker_id', workerId)
         .gte('work_date', startOfRollingStr)
+        .lte('work_date', endOfRollingStr)
         .order('completed_at', { ascending: false })
         .limit(1000),
       // Cancellation compensation lives ONLY in this table (never in the wage-events
@@ -65,6 +82,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         .select('id, item_id, order_id, order_number, product_name, compensation_earnings, stage_at_cancel, cancelled_at')
         .eq('worker_id', workerId)
         .gte('cancelled_at', startOfRollingStr)
+        .lte('cancelled_at', `${endOfRollingStr}T23:59:59.999`)
         .order('cancelled_at', { ascending: false })
         .limit(500),
     ]);
