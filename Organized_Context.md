@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-11 (see §26 — newest session).
+> already says. Last refreshed: 2026-06-12 (see §27 — newest session).
 
 ---
 
@@ -1323,3 +1323,38 @@ The 15 s window is a **pure in-memory comparison threshold** — no timer, no fe
 invocation or Supabase query. It only changes how an already-occurring `loadDashboard` reconciles its
 result. (Distinct from the **75 s poll**, `POLL_MS`, which *is* a real recurring network request and is
 the main path that was surfacing the stale read.) `tsc --noEmit` and `next lint` pass clean.
+
+---
+
+## §27 Wages-list staleness + Finish auto-retry (2026-06-12, shipped d82e50a)
+
+Two client reports, both diagnosed against the live DB (107 wage events in the rolling 2-month window
+— the 10k query cap is NOT being hit; data is small).
+
+### 27.1 Wages list showed less than the worker detail (e.g. Rs 120 vs 240)
+NOT a calculation bug. The Wages **list** (`dashboard/page.tsx` `wagesRows`) reads
+`payload.workers[].dailySeries`; the per-worker **detail** (`/api/workers/[workerId]`) fetches fresh on
+every open. Both use the *same* `getWorkerItemEarningRate` over the *same* events+rates, so on an
+identical range they are equal **when the list is fresh**. But the list's worker data only refreshes on
+the **75 s poll** or a scoped realtime signal that names the worker (`item-update` signals do carry the
+finishing worker via `lastCompleted.workerId`, normalizedDb.ts ~4060). Cold cache / not-yet-polled →
+the list lagged: worker 6 (Rishi, cutting) had completed **4** items (=Rs 240, what the detail showed)
+but the list still had the **2** from its last poll (=Rs 120). **Fix:** on Wages-tab entry, fire a silent
+`loadDashboard(stateId, false, true)` so the list re-pulls fresh and matches the detail immediately.
+
+### 27.2 Worker-detail date filter
+Defaulted to `rollingTwoMonths`; the outside list defaults to `today`, which is why the two views also
+disagreed by *range*. Changed detail default → `today` and added a **Yesterday** preset
+(`workers/[workerId]/page.tsx`: `DatePreset` union, `getDateRange`, the `<select>`).
+
+### 27.3 Finish needed a manual redo ("finished but stayed in stitching", same for cutting)
+Item 900149787 / KS30J2974D timeline is **clean and linear** (inStitching closed → readyForQc, no dup
+or reverted entries) → the first Finish never committed (dropped write on shop Wi-Fi); the redo
+succeeded. **No data corruption; server transition logic is correct.** Fix is app-side resilience
+(`app/.../ItemDetailScreen.tsx` `handleAction`): the forward transition is idempotent server-side, so on
+a **network** error the app now re-checks and, if it truly didn't advance, **retries the transition once
+automatically** before alarming — the manual redo becomes an invisible self-heal. Server **rejections**
+(`err.response` present, e.g. a 400 from the forward-only guard) are NOT retried. QC left untouched
+(not reported; involves rejection reason + inventory restore, so auto-retry is unsafe there). App change
+needs a manual APK rebuild — done & installed this session (release variant, debug-keystore-signed like
+all distributed builds). `tsc --noEmit` passes clean on both web-admin and app.
