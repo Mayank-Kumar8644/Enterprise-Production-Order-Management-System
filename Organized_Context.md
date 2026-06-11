@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-11 (see §25 — newest session).
+> already says. Last refreshed: 2026-06-11 (see §26 — newest session).
 
 ---
 
@@ -1284,3 +1284,42 @@ focus effect **awaited `refreshActiveDatabase()` (wage-rate sync) before `fetchQ
 ### 25.4 Build
 APK rebuilt for distribution (versionCode/Name bump in `android/app/build.gradle`), sent to the phone
 via KDE Connect (manual install — ADB not connected).
+
+## 26. Session 2026-06-11 (later) — cutting/QC bounce-back: the TRUE root cause
+
+Follow-up to §23 (`ff12f64`, "Fix inventory routing cache bounce"). The client still saw routed items
+**bounce back to Inventory Check on refresh, then re-advance to cutting with the QR regenerated**. §23
+only hardened the **localStorage** layer (version-gating + per-row routing locks); the actual revert
+was in the **in-memory dashboard merge**, which §23 never touched. **Web-only — `app/dashboard/page.tsx`.**
+
+### 26.1 Root cause
+`mergeFreshDashboardPayload` / `mergeFreshOrderList` only freshness-protected items belonging to a
+**"dirty" order** — one with a recent *order-level* optimistic patch (Confirm/Cancel/Ship, tracked in
+`optimisticPatchesRef`, 15 s window). **Routing for cutting/QC goes through `applyItemPatch`, which
+never registers an order-level patch**, so the merge took the server snapshot **verbatim** for routed
+items. A background `loadDashboard` (the 75 s safety-net poll, or a realtime signal fired by *any*
+other mutation in the shop) whose Postgres read snapshot was taken **before** the route committed
+resolves **after** the optimistic patch and clobbers the routed item back to `confirmed`. That reverted
+`payload` is then persisted to `DASHBOARD_CACHE_KEY` with a *current* `savedAt`, so version-gating
+treats it as fresh (exactly why §23's gate missed it) — on refresh the page hydrates the stale state
+(item in Inventory Check), and the next poll/signal re-reads post-commit data → item jumps back to
+cutting, QR "regenerated". Affected single-click, the Inventory-Check Send buttons, and bulk-select
+(all funnel through `applyItemPatch`).
+
+### 26.2 Fix
+- New `recentlyPatchedItemsRef` (`itemId → Date.now()`), written inside `applyItemPatch`.
+- `loadDashboard` builds a `dirtyItemIds` set from it (within `OPTIMISTIC_PATCH_WINDOW_MS = 15000`,
+  the named constant now shared with the order-level filter that previously hardcoded `15000`), pruning
+  expired entries in the same pass, and passes it to `mergeFreshDashboardPayload`.
+- `mergeFreshOrderList` now freshness-protects a routed item **even when its parent order is not
+  order-dirty**, and reconciles the parent order `confirmed → inManufacturing` so a protected item
+  can't leave the order stuck in the Inventory-Check list while its item shows cutting.
+- **Skew-immune:** both compared timestamps come straight from server responses (`updatedAt` /
+  timeline), so this does NOT reintroduce the admin-clock-skew problem that originally forced the
+  freshness guard to be scoped to dirty orders (see the comment block above `mergeFreshOrderList`).
+
+### 26.3 Cost note (asked by owner)
+The 15 s window is a **pure in-memory comparison threshold** — no timer, no fetch, no extra Vercel
+invocation or Supabase query. It only changes how an already-occurring `loadDashboard` reconciles its
+result. (Distinct from the **75 s poll**, `POLL_MS`, which *is* a real recurring network request and is
+the main path that was surfacing the stale read.) `tsc --noEmit` and `next lint` pass clean.

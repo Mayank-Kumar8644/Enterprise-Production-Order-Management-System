@@ -290,27 +290,59 @@ const itemFreshness = (item: Pick<ItemRow, 'updatedAt' | 'createdAt' | 'stageTim
 // "newer" forever and permanently discarded valid server updates (stale-until-
 // manual-refresh). Trusting the server for clean orders makes the merge immune to
 // client clock skew.
-const mergeFreshOrderList = (incoming: OrderRow[], previousItems: Map<string, ItemRow>, dirtyOrderIds: Set<string>) => {
+// How long after a client-side optimistic patch we keep protecting that order/item from being
+// reverted by an in-flight server snapshot that was read before the write committed.
+const OPTIMISTIC_PATCH_WINDOW_MS = 15000;
+
+const mergeFreshOrderList = (
+  incoming: OrderRow[],
+  previousItems: Map<string, ItemRow>,
+  dirtyOrderIds: Set<string>,
+  dirtyItemIds: Set<string>,
+) => {
   return incoming.map((order) => {
-    if (!dirtyOrderIds.has(order.id)) return order;
-    return {
-      ...order,
-      items: order.items.map((item) => {
-        const previous = previousItems.get(item.id);
-        return previous && itemFreshness(previous) > itemFreshness(item) ? previous : item;
-      }),
-    };
+    const orderDirty = dirtyOrderIds.has(order.id);
+    // An order is also "dirty" if it contains an item the user just acted on directly (e.g. routed
+    // for cutting/QC via applyItemPatch). Those routes never register an order-level optimistic
+    // patch, so without this a background fetch whose DB snapshot was read BEFORE the route
+    // committed clobbers the freshly-routed item straight back to `confirmed` — the item "bounces"
+    // back to Inventory Check, that stale payload is persisted to the dashboard cache, and the next
+    // poll/signal then re-advances it (re-showing its QR). See routeFromInventoryCheck.
+    const hasDirtyItem = !orderDirty && order.items.some((item) => dirtyItemIds.has(item.id));
+    if (!orderDirty && !hasDirtyItem) return order;
+    const items = order.items.map((item) => {
+      // Only freshness-guard the protected items: for a fully order-dirty order that's every item;
+      // otherwise just the specific routed item(s). Both `previous` and `incoming` timestamps are
+      // server-authoritative, so this compare is immune to admin client clock skew (the reason the
+      // guard is scoped rather than applied to every item on every merge).
+      if (!orderDirty && !dirtyItemIds.has(item.id)) return item;
+      const previous = previousItems.get(item.id);
+      return previous && itemFreshness(previous) > itemFreshness(item) ? previous : item;
+    });
+    // If keeping a fresher routed item left it past Inventory Check, the parent order cannot still be
+    // `confirmed` (a stale snapshot would otherwise keep the order in the Inventory Check list while
+    // its item shows cutting). Reconcile to match the optimistic applyItemPatch behaviour.
+    const status = order.status === 'confirmed'
+      && items.some((item) => ITEM_STAGES_AFTER_INVENTORY_CHECK.has(String(item.currentStage || item.workflowStatus || '')))
+      ? 'inManufacturing'
+      : order.status;
+    return { ...order, status, items };
   });
 };
 
-const mergeFreshDashboardPayload = (previous: DashboardPayload | null, incoming: DashboardPayload, dirtyOrderIds: Set<string>) => {
+const mergeFreshDashboardPayload = (
+  previous: DashboardPayload | null,
+  incoming: DashboardPayload,
+  dirtyOrderIds: Set<string>,
+  dirtyItemIds: Set<string>,
+) => {
   if (!previous) return incoming;
   const previousItems = new Map(previous.allOrders.flatMap((order) => order.items.map((item) => [item.id, item] as const)));
   return {
     ...incoming,
-    allOrders: mergeFreshOrderList(incoming.allOrders, previousItems, dirtyOrderIds),
-    codPendingOrders: mergeFreshOrderList(incoming.codPendingOrders, previousItems, dirtyOrderIds),
-    prepaidPendingOrders: mergeFreshOrderList(incoming.prepaidPendingOrders, previousItems, dirtyOrderIds),
+    allOrders: mergeFreshOrderList(incoming.allOrders, previousItems, dirtyOrderIds, dirtyItemIds),
+    codPendingOrders: mergeFreshOrderList(incoming.codPendingOrders, previousItems, dirtyOrderIds, dirtyItemIds),
+    prepaidPendingOrders: mergeFreshOrderList(incoming.prepaidPendingOrders, previousItems, dirtyOrderIds, dirtyItemIds),
   };
 };
 
@@ -1092,6 +1124,11 @@ function DashboardPageContent() {
   const [toasts, setToasts] = useState<Array<{ id: string, type: 'info' | 'success' | 'error', message: string, persist?: boolean }>>([]);
   const [actionStates, setActionStates] = useState<Record<string, 'processing' | 'success'>>({});
   const optimisticPatchesRef = useRef<Record<string, { timestamp: number, patch: any }>>({});
+  // itemId → wall-clock ms of the last client-side applyItemPatch. Routing/QC patches an item
+  // without an order-level optimistic patch, so this lets the dashboard merge protect just-acted-on
+  // items from being reverted by a server snapshot read before the write committed (the cutting/QC
+  // "bounce back to Inventory Check" report). Entries are honoured only inside OPTIMISTIC_PATCH_WINDOW_MS.
+  const recentlyPatchedItemsRef = useRef<Record<string, number>>({});
   const [syncingOrders, setSyncingOrders] = useState(false);
   const [backgroundRefreshing, setBackgroundRefreshing] = useState(false);
   const activeOrderIdRef = useRef<string | null>(null);
@@ -1359,12 +1396,19 @@ function DashboardPageContent() {
       const dirtyNow = Date.now();
       const dirtyOrderIds = new Set(
         Object.entries(optimisticPatchesRef.current)
-          .filter(([, value]) => dirtyNow - Number(value?.timestamp || 0) < 15000)
+          .filter(([, value]) => dirtyNow - Number(value?.timestamp || 0) < OPTIMISTIC_PATCH_WINDOW_MS)
           .map(([orderId]) => orderId),
       );
+      // Items the user routed/acted on within the protection window. Also prune expired entries so
+      // the ref doesn't grow unbounded across a long-lived dashboard session.
+      const dirtyItemIds = new Set<string>();
+      for (const [itemId, stamp] of Object.entries(recentlyPatchedItemsRef.current)) {
+        if (dirtyNow - Number(stamp || 0) < OPTIMISTIC_PATCH_WINDOW_MS) dirtyItemIds.add(itemId);
+        else delete recentlyPatchedItemsRef.current[itemId];
+      }
       let mergedPayload = data;
       setPayload((previous) => {
-        mergedPayload = mergeFreshDashboardPayload(previous, data, dirtyOrderIds);
+        mergedPayload = mergeFreshDashboardPayload(previous, data, dirtyOrderIds, dirtyItemIds);
         return mergedPayload;
       });
       setFabricRules(data.productFabricRules || []);
@@ -1439,6 +1483,9 @@ function DashboardPageContent() {
   const applyItemPatch = useCallback((updatedItem: ItemRow | null | undefined) => {
     if (!updatedItem?.id) return;
     const cacheSavedAt = bumpDashboardVersion();
+    // Mark this item as recently acted-on so the next background merge protects it from a stale
+    // in-flight server snapshot (prevents the routed item bouncing back to Inventory Check).
+    recentlyPatchedItemsRef.current[updatedItem.id] = Date.now();
     setItemStageDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.currentStage }));
     setItemSizeDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.size || '' }));
     setItemNoteDraft((prev) => ({ ...prev, [updatedItem.id]: updatedItem.itemNotes || '' }));
