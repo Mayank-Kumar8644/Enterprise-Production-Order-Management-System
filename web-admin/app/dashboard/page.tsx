@@ -1872,6 +1872,17 @@ function DashboardPageContent() {
     void loadRates();
   }, [viewTab]);
 
+  // Worker wages on the list are computed fresh from the DB by /api/dashboard, but the open
+  // dashboard only recomputes them on the 75s safety-net poll (or a scoped signal that names the
+  // worker). That let the Wages LIST lag behind reality — a worker who had completed 4 items showed
+  // only the 2 from the last poll (Rs 120 instead of Rs 240) — while the per-worker detail page,
+  // which fetches fresh on every open, showed the correct total. Re-pull a fresh snapshot whenever
+  // the Wages tab is opened so the list matches the detail the moment the manager looks at it.
+  useEffect(() => {
+    if (viewTab !== 'wages') return;
+    void loadDashboard(stateId, false, true);
+  }, [viewTab, loadDashboard, stateId]);
+
   const logout = async () => {
     setSaving(true);
     try {

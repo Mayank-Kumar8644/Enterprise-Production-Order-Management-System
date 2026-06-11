@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 
-type DatePreset = 'today' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
+type DatePreset = 'today' | 'yesterday' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
 
 type WorkerRow = {
   id: number;
@@ -151,6 +151,11 @@ const getDateRange = (preset: DatePreset, fromDraft: string, toDraft: string) =>
   if (preset === 'today') {
     from = startOfDay(now);
     to = endOfDay(now);
+  } else if (preset === 'yesterday') {
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    from = startOfDay(yesterday);
+    to = endOfDay(yesterday);
   } else if (preset === 'week') {
     // Monday→Sunday of the current week (matches the mobile app), not last 7 days.
     from = startOfDay(new Date(now));
@@ -222,7 +227,7 @@ export default function WorkerDetailsPage() {
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>(cachedData?.workers || []);
   const [loading, setLoading] = useState(!cachedData?.workers?.length);
   const [error, setError] = useState<string | null>(null);
-  const [preset, setPreset] = useState<DatePreset>('rollingTwoMonths');
+  const [preset, setPreset] = useState<DatePreset>('today');
   const [fromDraft, setFromDraft] = useState('');
   const [toDraft, setToDraft] = useState('');
 
@@ -425,6 +430,7 @@ export default function WorkerDetailsPage() {
                   <div className="action-row">
                     <select value={preset} onChange={(event) => setPreset(event.target.value as DatePreset)}>
                       <option value="today">Today</option>
+                      <option value="yesterday">Yesterday</option>
                       <option value="week">This week (Mon–Sun)</option>
                       <option value="month">This month</option>
                       <option value="rollingTwoMonths">Previous + current month</option>

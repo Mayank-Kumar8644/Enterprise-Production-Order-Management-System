@@ -483,25 +483,48 @@ export const ItemDetailScreen = () => {
         // they can scan the next item; the dashboard refreshes its queue on focus.
         goHome();
       } catch (err: any) {
-        setActionLoading(false);
-        // On a network/timeout error the write may actually have landed server-side (slow Wi-Fi
-        // ack). Re-check before alarming the worker: if the item already advanced to the target
-        // stage, it succeeded — show success instead of a scary error that makes them retry (and
-        // then hit a confusing "action blocked" from the forward-only guard).
-        if (!err.response) {
+        // A network/timeout error has two causes: (a) the write landed but the ack was lost on slow
+        // Wi-Fi, or (b) the request never reached the server — the dropped FIRST write behind the
+        // "I finished it but it stayed in stitching, had to do it again" report. The forward
+        // transition is idempotent server-side (re-finishing an item already at the target stage is
+        // a safe no-op that returns the same stage), so we can re-check and, if it truly didn't
+        // advance, retry ONCE automatically — turning the worker's manual redo into an invisible
+        // self-heal. A real server rejection (err.response present, e.g. a 400 from the forward-only
+        // guard) is NOT retried; it falls straight through to the message below.
+        const didAdvance = async () => {
           try {
             const check = await apiClient.get<any>(`/items/${itemId}`);
             const latest = check.data?.item || check.data;
-            if (latest && resolveEffectiveStage(latest) === nextStage) {
-              // The write actually landed despite the network error — treat as success and go home.
-              if (!(ROLE_QUEUE_STAGES[user?.role || ''] || []).includes(nextStage)) markItemExiting(itemId);
-              goHome();
-              return;
-            }
+            return !!(latest && resolveEffectiveStage(latest) === nextStage);
           } catch {
-            // still offline — fall through to the network-issue message below
+            return false;
+          }
+        };
+        const finishSucceeded = () => {
+          setActionLoading(false);
+          if (!(ROLE_QUEUE_STAGES[user?.role || ''] || []).includes(nextStage)) markItemExiting(itemId);
+          goHome();
+        };
+        if (!err.response) {
+          // (a) Did the first write land despite the lost ack?
+          if (await didAdvance()) { finishSucceeded(); return; }
+          // (b) It never landed — retry the idempotent transition once, then confirm.
+          try {
+            await apiClient.post<any>(`/items/${itemId}/transition`, {
+              nextStage,
+              workerId: user?.id,
+              workerName: user?.name,
+              actorRole: user?.role,
+              scanBarcode: item.barcode,
+            }, { timeout: 20000 });
+            finishSucceeded();
+            return;
+          } catch {
+            // Retry also failed. It may still have landed (another lost ack) — confirm once more.
+            if (await didAdvance()) { finishSucceeded(); return; }
           }
         }
+        setActionLoading(false);
         const serverMsg = err.response?.data?.message;
         const isNetworkErr = !err.response;
         Alert.alert(
