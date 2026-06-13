@@ -3015,7 +3015,15 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   const updatedDetails = await getOrderDetailsFromDb(resolvedOrderId);
   if (updatedDetails) {
     await refreshRecentOrderSearchIndex([updatedDetails.order.id]);
-    await notifyDashboardRefresh('order-update');
+    // 'confirm' only flips item stage→'confirmed' and order→'confirmed' with NO worker/wage
+    // side effects, so a scoped per-item refresh (lightweight /api/items/<id> patch on the
+    // client) is sufficient and skips the heavy full dashboard reload that is slow on DO.
+    // Every other action (cancel/ship/deliver/hold/resume) touches worker wages/notices that a
+    // per-item patch wouldn't reflect, so it keeps the null payload → full reload (unchanged).
+    const scopedPayload = action === 'confirm'
+      ? { orderId: updatedDetails.order.id, itemIds: (updatedDetails.order.items || []).map((it: any) => String(it?.id || '')).filter(Boolean) }
+      : null;
+    await notifyDashboardRefresh('order-update', scopedPayload);
     return updatedDetails;
   }
 
@@ -3035,7 +3043,11 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
   if (itemsError) throw new Error(itemsError.message);
 
   await refreshRecentOrderSearchIndex([order.id]);
-  await notifyDashboardRefresh('order-update');
+  // See the note above: scope only 'confirm'; all other actions keep the full-reload signal.
+  const scopedPayload = action === 'confirm'
+    ? { orderId: String(order.id), itemIds: (items || []).map((it: any) => String(it?.id || '')).filter(Boolean) }
+    : null;
+  await notifyDashboardRefresh('order-update', scopedPayload);
   return {
     order,
     items: items || [],

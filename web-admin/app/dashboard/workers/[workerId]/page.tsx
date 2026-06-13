@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 
-type DatePreset = 'today' | 'yesterday' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
+type DatePreset = 'today' | 'yesterday' | 'week' | 'month' | 'rollingTwoMonths' | 'custom';
 
 type WorkerRow = {
   id: number;
@@ -167,10 +167,6 @@ const getDateRange = (preset: DatePreset, fromDraft: string, toDraft: string) =>
     to = endOfDay(now);
   } else if (preset === 'rollingTwoMonths') {
     from = startOfDay(new Date(now.getFullYear(), now.getMonth() - 1, 1));
-    to = endOfDay(now);
-  } else if (preset === 'year') {
-    from = startOfDay(new Date(now));
-    from.setFullYear(from.getFullYear() - 1);
     to = endOfDay(now);
   } else if (preset === 'custom') {
     from = fromDraft ? startOfDay(new Date(fromDraft)) : null;
@@ -374,17 +370,49 @@ export default function WorkerDetailsPage() {
     const XLSX = await import('xlsx');
     const safeName = String(worker.name || `Worker-${worker.id}`).replace(/[^a-z0-9]+/gi, '_').replace(/^_+|_+$/g, '') || `Worker-${worker.id}`;
 
-    const detailRows = workerEvents.map((row) => ({
-      ORDER: row.order.orderNumber || '',
-      ITEM: `${row.item.productName || ''} • ${row.item.sku || ''} • ${row.item.size || ''}`,
-      EARNINGS: formatMoney(Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null)) || 0),
-      TIME: formatExcelTime(row.entry.completedAt || row.entry.startedAt),
-    }));
+    const name = String(worker.name || `Worker-${worker.id}`);
+
+    // Pull the worker's wage events for the EXACT selected interval (today / yesterday / week /
+    // month / custom / year) via from/to, so the sheet always matches the chosen range — even a
+    // custom range older than the profile's default rolling fetch window. Mirrors the multi-worker
+    // export; on a network error we fall back to the already-loaded, range-filtered screen events.
+    const fromMs = Number.isFinite(range.fromMs) ? range.fromMs : Number.NEGATIVE_INFINITY;
+    const toMs = Number.isFinite(range.toMs) ? range.toMs : Number.POSITIVE_INFINITY;
+    const fromQuery = Number.isFinite(range.fromMs)
+      ? `?from=${encodeURIComponent(new Date(range.fromMs).toISOString())}&to=${encodeURIComponent(Number.isFinite(range.toMs) ? new Date(range.toMs).toISOString() : '')}`
+      : '';
+    let events: any[] = workerEvents;
+    try {
+      const data = await apiGet<{ workerEvents?: any[] }>(`/api/workers/${encodeURIComponent(String(worker.id))}${fromQuery}`, stateId);
+      if (Array.isArray(data?.workerEvents)) {
+        events = data.workerEvents.filter((row: any) => Number(row.stamp || 0) >= fromMs && Number(row.stamp || 0) <= toMs);
+      }
+    } catch {
+      // keep the on-screen, range-filtered events as a fallback
+    }
+
+    // Same format and authoritative source as the multi-worker export on the wages tab: one row,
+    // the worker's period total from the server wage ledger, beneficiary = their Team bank ID.
+    const total = events.reduce(
+      (sum, row) => sum + (Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null)) || 0),
+      0,
+    );
+    const rows = [{
+      'S.No.': 1,
+      WORKER: name,
+      EARNINGS: Math.round(total),
+      BENEFICIARYID: String(worker.bankId || '').trim(),
+      REMARKS: `PAYMENT ${name}`,
+    }];
 
     const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(detailRows), 'Wages');
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(rows, { header: ['S.No.', 'WORKER', 'EARNINGS', 'BENEFICIARYID', 'REMARKS'] }),
+      'Wages',
+    );
     XLSX.writeFile(workbook, `${safeName}_Wages_${new Date().toISOString().slice(0, 10)}.xlsx`);
-  }, [worker, workerEvents, getItemEarning]);
+  }, [worker, workerEvents, getItemEarning, range, stateId]);
 
   return (
     <main className="page-shell">
@@ -434,7 +462,6 @@ export default function WorkerDetailsPage() {
                       <option value="week">This week (Mon–Sun)</option>
                       <option value="month">This month</option>
                       <option value="rollingTwoMonths">Previous + current month</option>
-                      <option value="year">Last year</option>
                       <option value="custom">Custom range</option>
                     </select>
                     <button className="solid-btn" type="button" onClick={exportWorkerReport}>

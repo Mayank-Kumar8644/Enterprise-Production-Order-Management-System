@@ -1657,8 +1657,19 @@ function DashboardPageContent() {
   const refreshScopedFromSignal = useCallback((version: number, signalPayload: any) => {
     const numericVersion = Number(version || 0);
     if (numericVersion > 0 && numericVersion <= dashboardSignalVersionRef.current) return;
-    const itemId = signalPayload?.itemId ? String(signalPayload.itemId) : '';
-    if (!itemId) {
+    // Accept both a single `itemId` (item-scan signals) and an `itemIds` array (order-action
+    // signals such as bulk confirm). Either form takes the lightweight per-item patch path;
+    // if neither is present we fall back to the full dashboard reload exactly as before, so any
+    // non-scoped signal is completely unchanged. flushScopedRefresh still escalates to a full
+    // reload when the buffered item count exceeds SELECTIVE_REFRESH_ITEM_CAP, and the 75s poll
+    // remains the backstop — so an oversized or dropped scoped signal can never strand the UI.
+    const scopedItemIds = [
+      ...(signalPayload?.itemId ? [String(signalPayload.itemId)] : []),
+      ...(Array.isArray(signalPayload?.itemIds)
+        ? signalPayload.itemIds.map((raw: any) => String(raw || '')).filter(Boolean)
+        : []),
+    ];
+    if (!scopedItemIds.length) {
       refreshFromDashboardSignal(numericVersion);
       return;
     }
@@ -1666,7 +1677,7 @@ function DashboardPageContent() {
       dashboardTargetVersionRef.current = Math.max(dashboardTargetVersionRef.current, numericVersion);
     }
     const buffer = scopedSignalBufferRef.current || { items: new Set<string>(), workers: new Set<number>(), targetVersion: 0 };
-    buffer.items.add(itemId);
+    scopedItemIds.forEach((id) => buffer.items.add(id));
     (Array.isArray(signalPayload?.workerIds) ? signalPayload.workerIds : []).forEach((raw: any) => {
       const workerId = Number(raw) || 0;
       if (workerId) buffer.workers.add(workerId);
@@ -2807,7 +2818,7 @@ function DashboardPageContent() {
       // Preserve the table's (alphabetical) order so worker 1's orders come first,
       // then worker 2's, etc. Fetch in small batches to avoid a 100-request burst.
       const orderedSelected = selectableWagesRows.filter((worker) => selectedWagesWorkers[Number(worker.id)]);
-      const rows: Array<Record<string, string>> = [];
+      const rows: Array<Record<string, string | number>> = [];
       let failures = 0;
       const BATCH = 6;
       for (let i = 0; i < orderedSelected.length; i += BATCH) {
@@ -2825,18 +2836,20 @@ function DashboardPageContent() {
           }
         }));
         results.forEach(({ worker, events }) => {
-          events
+          // One row per worker: the authoritative period total from the server wage ledger
+          // (indubindu_worker_wage_events), so the payment sheet matches the worker-detail page.
+          const total = events
             .filter((row) => Number(row.stamp || 0) >= fromMs && Number(row.stamp || 0) <= toMs)
-            .sort((a, b) => Number(b.stamp || 0) - Number(a.stamp || 0))
-            .forEach((row) => {
-              rows.push({
-                WORKER: worker.name || `Worker-${worker.id}`,
-                ORDER: row.order?.orderNumber || '',
-                ITEM: `${row.item?.productName || ''} • ${row.item?.sku || ''} • ${row.item?.size || ''}`,
-                EARNINGS: formatMoney(Number(row.earnings || 0)),
-                TIME: formatExcelTime(row.entry?.completedAt || row.entry?.startedAt),
-              });
-            });
+            .reduce((sum, row) => sum + (Number(row.earnings || 0) || 0), 0);
+          if (total <= 0) return; // no earnings in this period → omit from the payment sheet
+          const name = worker.name || `Worker-${worker.id}`;
+          rows.push({
+            'S.No.': rows.length + 1,
+            WORKER: name,
+            EARNINGS: Math.round(total),
+            BENEFICIARYID: String((worker as any).bankId || '').trim(),
+            REMARKS: `PAYMENT ${name}`,
+          });
         });
       }
 
@@ -2846,13 +2859,17 @@ function DashboardPageContent() {
       }
 
       const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), 'Wages');
-      XLSX.writeFile(workbook, `Wages_${orderedSelected.length}-workers_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.json_to_sheet(rows, { header: ['S.No.', 'WORKER', 'EARNINGS', 'BENEFICIARYID', 'REMARKS'] }),
+        'Wages',
+      );
+      XLSX.writeFile(workbook, `Wages_${rows.length}-workers_${new Date().toISOString().slice(0, 10)}.xlsx`);
       showNotice(
         failures ? 'info' : 'success',
         failures
-          ? `Exported ${rows.length} row(s); ${failures} worker(s) could not be fetched.`
-          : `Exported ${rows.length} wage row(s) for ${orderedSelected.length} worker(s).`,
+          ? `Exported ${rows.length} worker(s); ${failures} worker(s) could not be fetched.`
+          : `Exported wages for ${rows.length} worker(s).`,
         { durationMs: 5000 },
       );
     } catch (err) {
@@ -4192,6 +4209,15 @@ function DashboardPageContent() {
       updates.forEach((update) => {
         applyOrderPatch(update?.order);
         (update?.order?.items || []).forEach((item) => applyItemPatch(item));
+        // Register order-level optimistic protection, exactly like single-order confirm
+        // (runOrderAction) does. Without this the just-confirmed order is NOT in dirtyOrderIds,
+        // so a full dashboard reload — fired by the `order-update` realtime signal and slow on
+        // DO (heavy 120-day getRelationalStatePayload) — can momentarily revert it to
+        // pendingConfirmation, making its items disappear from Inventory Check for ~30s until a
+        // later reload renders the committed state. Honoured only within OPTIMISTIC_PATCH_WINDOW_MS.
+        if (update?.order?.id) {
+          optimisticPatchesRef.current[update.order.id] = { timestamp: Date.now(), patch: update.order };
+        }
       });
       bumpDashboardVersion();
       setSelectedOrderRows({});
@@ -5867,7 +5893,6 @@ function DashboardPageContent() {
                       <option value="week">This week (Mon–Sun)</option>
                       <option value="month">This month</option>
                       <option value="rollingTwoMonths">Previous + current month</option>
-                      <option value="year">This year</option>
                       <option value="custom">Custom range</option>
                     </select>
                   </div>
@@ -7067,7 +7092,6 @@ function DashboardPageContent() {
                 <option value="week">Last week</option>
                 <option value="month">This month</option>
                 <option value="rollingTwoMonths">Previous + current month</option>
-                <option value="year">Last year</option>
                 <option value="custom">Custom range</option>
               </select>
               {wagesDatePreset === 'custom' ? (
