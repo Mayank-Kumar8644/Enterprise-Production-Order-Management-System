@@ -111,7 +111,13 @@ export async function GET(request: Request) {
     const labels: Record<string, string> = {};
     for (const pt of productTypes) labels[pt] = productTypeLabel(pt);
 
-    return ok({ productTypes, rates, labels });
+    // Rejection wage: a SINGLE global rate (not per role/product type), stored under the
+    // sentinel item_category 'rejection'. Paid extra to QC on every rejection and deducted
+    // from the tailor on every rework. See migration 20260613120000_rejection_wage.sql.
+    const rejectionRow = (rateRows || []).find((row) => String(row.item_category) === 'rejection');
+    const rejectionRate = Number(rejectionRow?.rate ?? 0) || 0;
+
+    return ok({ productTypes, rates, labels, rejectionRate });
   } catch (error) {
     return fail('Unable to load wages data.', 500, (error as Error).message);
   }
@@ -126,8 +132,11 @@ export async function POST(request: Request) {
 
   try {
     const body = await request.json();
-    // Expect: { rates: { stitching: { KURTAS: 120, ... }, cutting: {...}, qc: {...} } }
-    const { rates } = body as { rates: Record<string, Record<string, number>> };
+    // Expect: { rates: { stitching: { KURTAS: 120, ... }, cutting: {...}, qc: {...} }, rejectionRate?: number }
+    const { rates, rejectionRate } = body as {
+      rates: Record<string, Record<string, number>>;
+      rejectionRate?: number;
+    };
 
     if (!rates || typeof rates !== 'object') {
       return fail('Invalid request: rates must be an object.', 400);
@@ -146,6 +155,16 @@ export async function POST(request: Request) {
           updated_at: now,
         });
       }
+    }
+
+    // The single rejection wage (sentinel key 'rejection'). Always upsert when provided so the
+    // admin can set it to 0 (feature off) and have the rebuild clear the adjustment rows.
+    if (rejectionRate !== undefined) {
+      upsertRows.push({
+        item_category: 'rejection',
+        rate: typeof rejectionRate === 'number' && rejectionRate >= 0 ? rejectionRate : 0,
+        updated_at: now,
+      });
     }
 
     if (upsertRows.length === 0) return fail('No rates provided.', 400);

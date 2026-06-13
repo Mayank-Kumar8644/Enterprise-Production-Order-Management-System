@@ -62,6 +62,11 @@ export const mockWagesRates: Record<string, Record<string, number>> = {
   qc: {},
 };
 
+// Single global rejection wage: paid EXTRA to QC on every rejection, DEDUCTED from the tailor
+// on every rework (every occurrence). Stored under the sentinel rate key 'rejection'.
+let mockRejectionRate = 0;
+export const getRejectionRate = () => mockRejectionRate;
+
 const canonicalWageProductType = (value: unknown) => {
   const token = String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
   if (token === 'misc' || token === '__misc__') {
@@ -88,8 +93,14 @@ export const syncMockWagesRates = async () => {
       mockWagesRates.stitching = {};
       mockWagesRates.cutting = {};
       mockWagesRates.qc = {};
+      mockRejectionRate = 0;
       data.forEach((row: any) => {
         const key = String(row.item_category || '');
+        // The single global rejection wage (no role/product split).
+        if (key === 'rejection') {
+          mockRejectionRate = Number(row.rate ?? 0) || 0;
+          return;
+        }
         const sep = key.indexOf('__');
         if (sep < 0) return;
         const role = key.slice(0, sep);           // 'stitching' | 'cutting' | 'qc'

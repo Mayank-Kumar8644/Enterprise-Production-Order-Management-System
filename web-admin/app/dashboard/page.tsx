@@ -1094,7 +1094,7 @@ function DashboardPageContent() {
   const [selectedWagesWorkers, setSelectedWagesWorkers] = useState<Record<number, boolean>>({});
   const [exportingWages, setExportingWages] = useState(false);
   const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
-  const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting' | 'qc'>('stitching');
+  const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting' | 'qc' | 'rejection'>('stitching');
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
   // canonical key → original Shopify product-type label (shown verbatim for clarity)
   const [wagesProductTypeLabels, setWagesProductTypeLabels] = useState<Record<string, string>>({});
@@ -1104,6 +1104,8 @@ function DashboardPageContent() {
     qc: {},
   });
   const [savingWagesRates, setSavingWagesRates] = useState(false);
+  // Single global rejection wage: +this to QC on every rejection, -this from the tailor on every rework.
+  const [rejectionRate, setRejectionRate] = useState(0);
   const [managePages, setManagePages] = useState<Record<ShipmentTab, number>>({
     all: 1,
     partiallyReady: 1,
@@ -1864,7 +1866,7 @@ function DashboardPageContent() {
         if (response.ok) {
           const data = await response.json();
           if (data?.data) {
-            const { productTypes, rates, labels } = data.data;
+            const { productTypes, rates, labels, rejectionRate: loadedRejectionRate } = data.data;
             if (Array.isArray(productTypes)) setWagesProductTypes(productTypes);
             if (labels && typeof labels === 'object') setWagesProductTypeLabels(labels);
             if (rates && typeof rates === 'object') {
@@ -1874,6 +1876,7 @@ function DashboardPageContent() {
                 qc: rates.qc || {},
               });
             }
+            setRejectionRate(Number(loadedRejectionRate || 0) || 0);
           }
         }
       } catch (err) {
@@ -2795,63 +2798,29 @@ function DashboardPageContent() {
     }
     setExportingWages(true);
     try {
-      // Format helpers mirror the individual-worker export (IST, ₹ rounded).
-      const formatMoney = (value: number) => `Rs ${Math.round(value || 0).toLocaleString('en-IN')}`;
-      const formatExcelTime = (value?: string) => {
-        if (!value) return 'N/A';
-        const parsed = new Date(value);
-        if (Number.isNaN(parsed.getTime())) return value;
-        const date = new Date(parsed.getTime() + 19800000); // +5:30 → read with UTC getters
-        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-        let hours = date.getUTCHours();
-        const minutes = date.getUTCMinutes();
-        const ampm = hours >= 12 ? 'pm' : 'am';
-        hours = hours % 12 || 12;
-        const minStr = minutes < 10 ? `0${minutes}` : minutes;
-        return `${date.getUTCDate()} ${months[date.getUTCMonth()]}, ${hours}:${minStr} ${ampm}`;
-      };
-
-      const fromMs = wagesDateRange.dateFrom ? Date.parse(wagesDateRange.dateFrom) : Number.NEGATIVE_INFINITY;
-      const toMs = wagesDateRange.dateTo ? Date.parse(wagesDateRange.dateTo) : Number.POSITIVE_INFINITY;
-      const fromQuery = wagesDateRange.dateFrom ? `?from=${encodeURIComponent(wagesDateRange.dateFrom)}&to=${encodeURIComponent(wagesDateRange.dateTo || '')}` : '';
-
-      // Preserve the table's (alphabetical) order so worker 1's orders come first,
-      // then worker 2's, etc. Fetch in small batches to avoid a 100-request burst.
+      // The wages table already shows each worker's authoritative period total
+      // (`earningsInRange`, derived from the server wage ledger's daily series for the exact
+      // selected range — cancellations included, §16.3). No need to re-fetch per worker or
+      // re-parse individual orders; that per-worker fan-out is what made exporting many
+      // workers slow. Read the already-computed value straight off the selected rows.
       const orderedSelected = selectableWagesRows.filter((worker) => selectedWagesWorkers[Number(worker.id)]);
       const rows: Array<Record<string, string | number>> = [];
-      let failures = 0;
-      const BATCH = 6;
-      for (let i = 0; i < orderedSelected.length; i += BATCH) {
-        const slice = orderedSelected.slice(i, i + BATCH);
-        const results = await Promise.all(slice.map(async (worker) => {
-          try {
-            const data = await apiGet<{ workerEvents?: Array<any> }>(
-              `/api/workers/${encodeURIComponent(String(worker.id))}${fromQuery}`,
-              stateId,
-            );
-            return { worker, events: Array.isArray(data?.workerEvents) ? data.workerEvents : [] };
-          } catch {
-            failures += 1;
-            return { worker, events: [] as Array<any> };
-          }
-        }));
-        results.forEach(({ worker, events }) => {
-          // One row per worker: the authoritative period total from the server wage ledger
-          // (indubindu_worker_wage_events), so the payment sheet matches the worker-detail page.
-          const total = events
-            .filter((row) => Number(row.stamp || 0) >= fromMs && Number(row.stamp || 0) <= toMs)
-            .reduce((sum, row) => sum + (Number(row.earnings || 0) || 0), 0);
-          if (total <= 0) return; // no earnings in this period → omit from the payment sheet
-          const name = worker.name || `Worker-${worker.id}`;
-          rows.push({
-            'S.No.': rows.length + 1,
-            WORKER: name,
-            EARNINGS: Math.round(total),
-            BENEFICIARYID: String((worker as any).bankId || '').trim(),
-            REMARKS: `PAYMENT ${name}`,
-          });
+      orderedSelected.forEach((worker) => {
+        const earnings = Math.round(Number(worker.earningsInRange) || 0);
+        if (earnings <= 0) return; // no earnings in this period → omit from the payment sheet
+        const tds = Math.round(earnings * 0.01); // 1% TDS
+        const payable = earnings - tds; // ~99% of earnings
+        const name = worker.name || `Worker-${worker.id}`;
+        rows.push({
+          'S.No.': rows.length + 1,
+          WORKER: name,
+          EARNINGS: earnings,
+          TDS: tds,
+          PAYABLE: payable,
+          BENEFICIARYID: String((worker as any).bankId || '').trim(),
+          REMARKS: `PAYMENT ${name}`,
         });
-      }
+      });
 
       if (!rows.length) {
         showNotice('info', 'No wage entries for the selected workers in this period.');
@@ -2861,24 +2830,18 @@ function DashboardPageContent() {
       const workbook = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(
         workbook,
-        XLSX.utils.json_to_sheet(rows, { header: ['S.No.', 'WORKER', 'EARNINGS', 'BENEFICIARYID', 'REMARKS'] }),
+        XLSX.utils.json_to_sheet(rows, { header: ['S.No.', 'WORKER', 'EARNINGS', 'TDS', 'PAYABLE', 'BENEFICIARYID', 'REMARKS'] }),
         'Wages',
       );
       XLSX.writeFile(workbook, `Wages_${rows.length}-workers_${new Date().toISOString().slice(0, 10)}.xlsx`);
-      showNotice(
-        failures ? 'info' : 'success',
-        failures
-          ? `Exported ${rows.length} worker(s); ${failures} worker(s) could not be fetched.`
-          : `Exported wages for ${rows.length} worker(s).`,
-        { durationMs: 5000 },
-      );
+      showNotice('success', `Exported wages for ${rows.length} worker(s).`, { durationMs: 5000 });
     } catch (err) {
       console.error(err);
       showNotice('error', 'Failed to export wages.');
     } finally {
       setExportingWages(false);
     }
-  }, [selectedWagesWorkerIds, selectableWagesRows, selectedWagesWorkers, wagesDateRange, stateId, showNotice]);
+  }, [selectedWagesWorkerIds, selectableWagesRows, selectedWagesWorkers, showNotice]);
 
   const managePageCount = useMemo(
     () => Math.max(1, Math.ceil(manageOrders.length / SHIPMENT_PAGE_SIZE)),
@@ -5950,11 +5913,48 @@ function DashboardPageContent() {
                       >
                         Quality Check — QC
                       </button>
+                      <button
+                        type="button"
+                        className={`tab-btn${wagesConfigTab === 'rejection' ? ' active' : ''}`}
+                        onClick={() => setWagesConfigTab('rejection')}
+                      >
+                        Rejection Wage
+                      </button>
                     </div>
 
                     {/* Rate grid — one box per product type, same list for all roles */}
                     <div style={{ padding: '18px 20px' }}>
-                      {wagesProductTypes.length === 0 ? (
+                      {wagesConfigTab === 'rejection' ? (
+                        // Single global rejection wage (not per product type). Paid EXTRA to the QC
+                        // worker every time he rejects an item, and DEDUCTED from the tailor every
+                        // time he reworks it (every occurrence — unlike the pay-once stage wages).
+                        <div style={{ marginBottom: '18px' }}>
+                          <div className="note-card" style={{ maxWidth: '320px' }}>
+                            <span className="note-card-title">Rejection Wage</span>
+                            <div style={{ display: 'flex', alignItems: 'center', border: '1px solid var(--line)', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
+                              <span style={{ padding: '8px 11px', color: 'var(--fg-soft)', background: 'var(--card)', borderRight: '1px solid var(--line)', fontWeight: 800, fontSize: '14px', flexShrink: 0 }}>₹</span>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                placeholder="0"
+                                style={{ padding: '8px 10px', border: 'none', outline: 'none', fontSize: '14px', width: '100%', color: 'var(--text)', fontWeight: 700, background: 'transparent' }}
+                                value={rejectionRate ? String(rejectionRate) : ''}
+                                onChange={(e) => {
+                                  const digits = e.target.value.replace(/[^0-9]/g, '');
+                                  setRejectionRate(digits === '' ? 0 : Math.max(0, parseInt(digits, 10)));
+                                }}
+                              />
+                            </div>
+                            <span style={{ fontSize: '11px', color: 'var(--fg-soft)' }}>Per rejection / rework</span>
+                          </div>
+                          <p style={{ margin: '12px 0 0', fontSize: '12px', color: 'var(--fg-soft)', maxWidth: '560px', lineHeight: 1.5 }}>
+                            Added to the QC worker&apos;s pay on <strong>every</strong> rejection (it shows as a separate
+                            incentive in their profile), and subtracted from the tailor&apos;s pay on <strong>every</strong> rework
+                            (a separate negative entry in their profile). Set to 0 to turn the feature off. Stock items
+                            rejected with no tailor earn no incentive.
+                          </p>
+                        </div>
+                      ) : wagesProductTypes.length === 0 ? (
                         <p style={{ color: 'var(--fg-soft)', fontSize: '13px' }}>Loading product types…</p>
                       ) : (
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '12px', marginBottom: '18px' }}>
@@ -6012,7 +6012,7 @@ function DashboardPageContent() {
                               const response = await fetch('/api/wages', {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ rates: wagesRates }),
+                                body: JSON.stringify({ rates: wagesRates, rejectionRate }),
                               });
                               if (response.ok) {
                                 const result = await response.json().catch(() => ({} as any));

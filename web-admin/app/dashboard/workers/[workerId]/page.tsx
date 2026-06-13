@@ -60,6 +60,10 @@ type WorkerEventRow = {
   stamp: number;
   earnings?: number;
   cancelled?: boolean;
+  // Rejection-wage adjustments (migration 20260613120000): a flat QC incentive (+) or tailor
+  // rework penalty (−). 'normal' (or undefined) = a regular completed-stage wage event.
+  kind?: 'normal' | 'rejectionBonus' | 'reworkPenalty';
+  adjustment?: boolean;
 };
 
 type DashboardPayload = {
@@ -397,10 +401,15 @@ export default function WorkerDetailsPage() {
       (sum, row) => sum + (Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null)) || 0),
       0,
     );
+    const earnings = Math.round(total);
+    const tds = Math.round(earnings * 0.01); // 1% TDS
+    const payable = earnings - tds; // ~99% of earnings
     const rows = [{
       'S.No.': 1,
       WORKER: name,
-      EARNINGS: Math.round(total),
+      EARNINGS: earnings,
+      TDS: tds,
+      PAYABLE: payable,
       BENEFICIARYID: String(worker.bankId || '').trim(),
       REMARKS: `PAYMENT ${name}`,
     }];
@@ -408,7 +417,7 @@ export default function WorkerDetailsPage() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(
       workbook,
-      XLSX.utils.json_to_sheet(rows, { header: ['S.No.', 'WORKER', 'EARNINGS', 'BENEFICIARYID', 'REMARKS'] }),
+      XLSX.utils.json_to_sheet(rows, { header: ['S.No.', 'WORKER', 'EARNINGS', 'TDS', 'PAYABLE', 'BENEFICIARYID', 'REMARKS'] }),
       'Wages',
     );
     XLSX.writeFile(workbook, `${safeName}_Wages_${new Date().toISOString().slice(0, 10)}.xlsx`);
@@ -568,7 +577,11 @@ export default function WorkerDetailsPage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {workerEvents.length ? workerEvents.slice(0, 80).map((row) => (
+                          {workerEvents.length ? workerEvents.slice(0, 80).map((row) => {
+                            const amount = Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null));
+                            const isPenalty = row.kind === 'reworkPenalty';
+                            const isBonus = row.kind === 'rejectionBonus';
+                            return (
                             <tr key={`${row.item.id}-${row.entry.stage}-${row.stamp}`}>
                               <td><Link className="link-btn" href={`/dashboard/orders/${encodeURIComponent(row.order.id)}`}>{row.order.orderNumber}</Link></td>
                               <td>
@@ -578,11 +591,24 @@ export default function WorkerDetailsPage() {
                                     Order cancelled
                                   </span>
                                 ) : null}
+                                {isPenalty ? (
+                                  <span style={{ marginLeft: '8px', padding: '1px 8px', borderRadius: '999px', background: 'rgba(220,38,38,0.12)', color: '#dc2626', fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                                    Rework penalty
+                                  </span>
+                                ) : null}
+                                {isBonus ? (
+                                  <span style={{ marginLeft: '8px', padding: '1px 8px', borderRadius: '999px', background: 'rgba(19,115,51,0.12)', color: '#137333', fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                                    Rejection incentive
+                                  </span>
+                                ) : null}
                               </td>
-                              <td>{formatMoney(Number(row.earnings ?? getItemEarning(worker.role || 'worker', row.item, null)))}</td>
+                              <td style={isPenalty ? { color: '#dc2626', fontWeight: 800 } : (isBonus ? { color: '#137333', fontWeight: 800 } : undefined)}>
+                                {isPenalty ? `– ${formatMoney(Math.abs(amount))}` : (isBonus ? `+ ${formatMoney(amount)}` : formatMoney(amount))}
+                              </td>
                               <td>{formatDateTime(row.entry.completedAt || row.entry.startedAt)}</td>
                             </tr>
-                          )) : <tr><td colSpan={4}><p className="empty-text">No completed item activity in this range.</p></td></tr>}
+                            );
+                          }) : <tr><td colSpan={4}><p className="empty-text">No completed item activity in this range.</p></td></tr>}
                         </tbody>
                       </table>
                     </div>

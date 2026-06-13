@@ -64,6 +64,9 @@ export interface StageTimestamp {
   completedAt?: string;
   workerId?: number;
   workerName?: string;
+  // Stamped on each inQualityCheck pass: true = accepted, false = rejected (drives the
+  // per-rejection QC incentive / per-rework tailor penalty — see rejection-wage feature).
+  qcApproved?: boolean;
 }
 
 export interface QcDecision {

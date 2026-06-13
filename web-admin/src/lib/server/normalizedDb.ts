@@ -2267,7 +2267,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     try {
       const { data } = await supabase
         .from('indubindu_worker_wage_events')
-        .select('worker_id, item_id, work_date, stage')
+        .select('worker_id, item_id, work_date, stage, event_kind')
         .gte('work_date', wageKeys[0])
         .lte('work_date', wageKeys[wageKeys.length - 1])
         .limit(10000);
@@ -2339,6 +2339,11 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
       .filter((k: string) => !k.startsWith('0|') && !k.endsWith('|')),
   );
 
+  // Single global rejection wage (migration 20260613120000): a flat +rate QC incentive on every
+  // rejection and a flat -rate tailor penalty on every rework. Recomputed on read from the current
+  // rate (matching the normal per-item recompute below).
+  const rejectionRate = Number(ratesMap['rejection'] || 0);
+
   const wageRowsByWorker = new Map<number, Map<string, { completedItems: number; earnings: number }>>();
   wageEvents.forEach((event: any) => {
     const workerId = Number(event.worker_id || 0);
@@ -2346,20 +2351,30 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     if (!workerId || !workDate) return;
     if (cancelledWorkerItemKeys.has(`${workerId}|${String(event.item_id || '').trim()}`)) return;
 
-    const workerRole = workerRoleById.get(workerId) || '';
-    const dbItem = eventItemMap.get(String(event.item_id || '').trim()) || {};
-    const item = {
-      id: String(dbItem.id || ''),
-      productType: dbItem.product_type || dbItem.raw?.productType || undefined,
-      productName: dbItem.product_name || dbItem.raw?.productName || '',
-      sku: dbItem.sku || dbItem.raw?.sku || '',
-    };
-    const rate = getWorkerItemEarningRate(workerRole, item, ratesMap);
-    const earnings = rate < 0 ? 0 : rate;
+    const eventKind = String(event.event_kind || 'stage');
+    const isAdjustment = eventKind === 'qc_rejection' || eventKind === 'rework_penalty';
+    let earnings: number;
+    if (eventKind === 'qc_rejection') {
+      earnings = rejectionRate;
+    } else if (eventKind === 'rework_penalty') {
+      earnings = -rejectionRate;
+    } else {
+      const workerRole = workerRoleById.get(workerId) || '';
+      const dbItem = eventItemMap.get(String(event.item_id || '').trim()) || {};
+      const item = {
+        id: String(dbItem.id || ''),
+        productType: dbItem.product_type || dbItem.raw?.productType || undefined,
+        productName: dbItem.product_name || dbItem.raw?.productName || '',
+        sku: dbItem.sku || dbItem.raw?.sku || '',
+      };
+      const rate = getWorkerItemEarningRate(workerRole, item, ratesMap);
+      earnings = rate < 0 ? 0 : rate;
+    }
 
     const workerRows = wageRowsByWorker.get(workerId) || new Map<string, { completedItems: number; earnings: number }>();
     const existing = workerRows.get(workDate) || { completedItems: 0, earnings: 0 };
-    existing.completedItems += 1;
+    // Adjustments move earnings only; they are not completed items.
+    if (!isAdjustment) existing.completedItems += 1;
     existing.earnings += earnings;
     workerRows.set(workDate, existing);
     wageRowsByWorker.set(workerId, workerRows);

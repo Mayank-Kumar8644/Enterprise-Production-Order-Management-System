@@ -67,7 +67,7 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         .not('workflow_status', 'in', '(shipped,delivered,cancelled)'),
       supabase
         .from('indubindu_worker_wage_events')
-        .select('item_id, order_id, order_number, stage, earnings, completed_at, work_date')
+        .select('item_id, order_id, order_number, stage, wage_role, event_kind, earnings, completed_at, work_date')
         .eq('worker_id', workerId)
         .gte('work_date', startOfRollingStr)
         .lte('work_date', endOfRollingStr)
@@ -104,6 +104,9 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         ratesMap[row.item_category] = Number(row.rate || 0);
       });
     }
+    // Single global rejection wage (see migration 20260613120000). Recomputed on read from the
+    // CURRENT rate (like the normal/cancellation earnings) rather than the stored ledger value.
+    const rejectionRate = Number(ratesMap['rejection'] || 0);
 
     const noticeItemIds = cancellationNotices.map((n: any) => n.item_id).filter(Boolean);
     const noticeOrderIds = cancellationNotices.map((n: any) => n.order_id).filter(Boolean);
@@ -189,9 +192,24 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       };
       const order = orderById.get(String(event.order_id));
       const completedAt = String(event.completed_at || '');
-      
-      const computedEarnings = getWorkerItemEarningRate(teamUser.role, item, ratesMap);
-      const earnings = computedEarnings < 0 ? 0 : computedEarnings;
+      const eventKind = String(event.event_kind || 'stage');
+
+      // Rejection adjustments break the normal per-item recompute: a QC rejection is a flat
+      // +rejectionRate incentive (shown separately), a rework is a flat -rejectionRate penalty
+      // (a negative entry, NOT clamped to 0). Normal stage rows keep recomputing from the item's
+      // product-type rate as before.
+      let earnings: number;
+      let kind: 'normal' | 'rejectionBonus' | 'reworkPenalty' = 'normal';
+      if (eventKind === 'qc_rejection') {
+        earnings = rejectionRate;
+        kind = 'rejectionBonus';
+      } else if (eventKind === 'rework_penalty') {
+        earnings = -rejectionRate;
+        kind = 'reworkPenalty';
+      } else {
+        const computedEarnings = getWorkerItemEarningRate(teamUser.role, item, ratesMap);
+        earnings = computedEarnings < 0 ? 0 : computedEarnings;
+      }
 
       return {
         order: {
@@ -210,6 +228,8 @@ export async function GET(request: Request, { params }: { params: { workerId: st
         },
         stamp: Date.parse(completedAt) || 0,
         earnings,
+        kind,
+        adjustment: kind !== 'normal',
       };
     });
 
@@ -287,8 +307,9 @@ export async function GET(request: Request, { params }: { params: { workerId: st
       if (!dateStr) return;
       const existing = wageRowsByDate.get(dateStr) || { completedItems: 0, earnings: 0 };
       // Count cancelled items in the in-range item count too, matching the app
-      // (its period count = completed items + cancellation notices).
-      existing.completedItems += 1;
+      // (its period count = completed items + cancellation notices). Rejection/rework
+      // adjustments move earnings only — they are not completed items, so they don't count.
+      if (!ev.adjustment) existing.completedItems += 1;
       existing.earnings += ev.earnings;
       wageRowsByDate.set(dateStr, existing);
     });

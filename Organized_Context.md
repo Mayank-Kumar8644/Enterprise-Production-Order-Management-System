@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-12 (see §27 — newest session).
+> already says. Last refreshed: 2026-06-13 (see §28 — newest session).
 
 ---
 
@@ -1358,3 +1358,108 @@ automatically** before alarming — the manual redo becomes an invisible self-he
 (not reported; involves rejection reason + inventory restore, so auto-retry is unsafe there). App change
 needs a manual APK rebuild — done & installed this session (release variant, debug-keystore-signed like
 all distributed builds). `tsc --noEmit` passes clean on both web-admin and app.
+
+---
+
+## 28. DigitalOcean cutover — order-ingestion outage & the webhook re-point (2026-06-13)
+
+Web admin was mirrored Vercel → **DigitalOcean App Platform** and Vercel was then **paused**
+(`apps-s-1vcpu-1gb-fixed`, $10/mo; URL `https://indubindu-web-admin-pbip9.ondigitalocean.app`).
+After the pause, **new orders stopped landing in the DB** — last order `900149864` at 2026-06-12
+18:17 UTC, then zero, while Shopify itself had ≥27 newer orders (…865→891).
+
+### 28.1 How orders actually ingest — it's WEBHOOKS, not polling
+New/updated orders enter via **two Shopify webhooks** registered on 2026-05-31 (`ORDERS_CREATE`,
+`ORDERS_UPDATED`). Shopify POSTs each event to `app/api/webhooks/shopify/route.ts`, which reads
+`payload.id`, re-fetches that single order (`fetchShopifyPreviewPayload({orderQuery:'id:<n>'})`) and
+upserts via `syncShopifyPreviewPayloadToNormalized`. The registration lives **in the Shopify admin,
+not in the repo** — which is why it's invisible to a code search (an earlier note wrongly claimed
+"no webhooks / 60s-poll"; that was wrong). `SHOPIFY_WEBHOOK_SECRET` is unset → HMAC check is
+bypassed, so the endpoint accepts any POST.
+
+### 28.2 Root cause
+Both webhook callback URLs still pointed at the **paused Vercel** host
+(`https://indubindu.vercel.app/api/webhooks/shopify`). Paused → HTTP 503 → every delivery silently
+failed (Shopify retries ~48h then drops). Nothing in DO/DB/Shopify was broken — only the **delivery
+target** was a dead host. (Confirmed live via Admin API `webhookSubscriptions` query.)
+
+### 28.3 Fix (no code deploy, no new recurring cost)
+1. **Re-pointed both webhooks to the DO URL** via Admin API `webhookSubscriptionUpdate` (topics
+   `ORDERS_CREATE` + `ORDERS_UPDATED` → `…ondigitalocean.app/api/webhooks/shopify`). Verified end-to-end:
+   a test POST of a real order id → `200 "Order synced successfully."`
+2. **Backfilled the outage gap** with a few one-time `GET /api/shopify/sync` calls (an open,
+   scheduler-style endpoint in `app/api/shopify/sync/route.ts` that bulk-fetches "today"). DB caught
+   up to `900149892`.
+
+**Deliberately did NOT add a polling cron.** A 5-min poll of `/api/shopify/sync` would re-fetch up to
+60 orders 288×/day (~5–9 GB/mo redundant Supabase egress); webhooks push only the one changed order
+(~a few MB/day) and are near-realtime. So the efficient, correct mechanism was restored, not replaced.
+
+### 28.4 Notes / gotchas for next time
+- **The webhook target is the one thing that lives outside both hosts** — any host move must re-point
+  it in Shopify (Admin API or admin UI). It is NOT in env or the repo.
+- Re-pointing to DO means un-pausing Vercel would NOT resume Vercel ingestion (correct: DO is prod).
+- DB scale: `indubindu_orders` 147k rows/453MB, `indubindu_order_items` 287k rows/1.2GB with **14
+  indexes** + 3 triggers (`wage_sync`→`indubindu_rebuild_worker_wage_events_for_item`, product-type
+  registry, assignment-integrity guard). Writes are still fast (~150ms for a ~120-row re-upsert; wage
+  tables are tiny and the refresh fn short-circuits on empty arrays). Occasional `statement_timeout`
+  (57014) log lines on the items upsert / 120-day relational hydrate are transient (lock/parallel-read
+  contention, service_role default 60s), **not** the ingestion blocker — ruled out by data.
+- DO scheduled jobs unchanged: only the daily `search-maintenance` (`15 0 * * *`, Asia/Kolkata) exists;
+  no order-sync cron was added.
+
+## 29. Session 2026-06-13 — wages export columns + Rejection Wage (4th wage type)
+
+Two client asks this session. **All code is committed + pushed; the migration was applied live
+(see below). A new APK was built + pushed to the phone via KDE Connect.**
+
+### 29.1 Wages export — TDS / Payable columns + faster multi-worker export
+Both payment-sheet exports (Wages-tab multi-worker `exportSelectedWages` in `app/dashboard/page.tsx`
+and the single-worker `exportWorkerReport` in `dashboard/workers/[workerId]/page.tsx`) gained two
+columns **between EARNINGS and BENEFICIARYID**: `TDS` = `round(earnings × 0.01)` (1%) and
+`PAYABLE` = `earnings − TDS` (≈99%), whole rupees. Header order now
+`S.No. · WORKER · EARNINGS · TDS · PAYABLE · BENEFICIARYID · REMARKS`.
+**Speed:** the multi-worker export used to fetch `/api/workers/[id]` per selected worker (batched 6)
+and re-sum events — slow for many workers. It now reads `worker.earningsInRange` straight off the
+already-computed Wages-tab rows (same value shown in the table, derived from the server daily wage
+series, cancellations folded in) → **zero network calls**. Dropped the per-worker fetch + its
+`fromQuery`/`stateId`/time-format helpers + the "X couldn't be fetched" path.
+
+### 29.2 Rejection Wage — a single global rate, separate from cutting/stitching/qc
+New 4th wage section (**Wages tab → "Rejection Wage"**, one ₹ field, not per product type). Stored in
+`indubindu_wages_rates` under the sentinel `item_category = 'rejection'` (0 ⇒ feature off).
+- **QC** is paid this **extra on every rejection** (not pay-once): +rate per rejecting `inQualityCheck`
+  pass, **only if the item had a tailor** (a real rework loop). Use-stock rejects (no tailor → route to
+  inventory-check, not rework) earn **no** incentive.
+- **Tailor** is **docked** this on **every** rework: −rate per completed `inRework` entry. **Net is
+  allowed to go negative** (uncapped).
+- Web shows each as a **separate ledger entry** in the worker profile (QC: green "Rejection incentive"
+  +X; tailor: red "Rework penalty" −X). App shows them folded into the **per-item** number (tailor sees
+  +40 instead of +50; QC sees the bumped amount).
+
+**Mechanism (migration `20260613120000_rejection_wage.sql`, applied live).** Mirrors the
+cancellation-comp pattern of breaking pay-once cleanly:
+- New `event_kind` column on `indubindu_worker_wage_events` (`'stage'|'qc_rejection'|'rework_penalty'`,
+  default `'stage'`, CHECK). `indubindu_rejection_rate()` reads the sentinel rate.
+- `indubindu_rebuild_worker_wage_events_for_item` keeps the normal pay-once stage loop, then a 2nd
+  pass emits adjustment rows: `qcRejectionBonus` (+rate, `event_kind='qc_rejection'`, wage_role `qc`,
+  gated on an `inStitching` worker existing) per `qcApproved=false` QC pass, and `reworkPenalty`
+  (−rate, `event_kind='rework_penalty'`, wage_role `stitching`) per `inRework`. Distinct synthetic
+  stage names keep the PK (`md5(item|worker|stage|completedAt)`) unique → paid per occurrence.
+- `indubindu_refresh_worker_daily_wages` now counts **only** `event_kind='stage'` rows as
+  `completed_items` (adjustments move earnings, not the item count); earnings `sum()` unchanged so
+  bonuses/penalties move totals. The migration is **behavior-preserving until a rejection rate is set**
+  (all existing rows are `'stage'`; adjustment loop is gated on `rejection_rate <> 0`); it does NOT run
+  a global rebuild — adjustment rows materialise on the next per-item write or the rate-save rebuild.
+
+**Read paths.** `/api/wages` GET returns `rejectionRate`; POST upserts it then rebuilds. Both server
+aggregators (`getDashboardPayloadFromDb`, `app/api/workers/[workerId]/route.ts`) recompute adjustment
+earnings on read as `±ratesMap['rejection']` (no product-type recompute, **no** negative clamp) and
+exclude them from the completed-item count; the worker route tags each event `kind`
+(`normal|rejectionBonus|reworkPenalty`). **App** (`mockBackend.syncMockWagesRates` captures the
+`rejection` rate → `getRejectionRate()`; `WorkerDashboard.getMobileItemEarning` applies the net from
+`item.stageTimeline` + the rate, gated like the server). `stageTimeline` is passed through verbatim by
+`mapDbItem`, so `qcApproved` + `inRework` entries reach the app. **Needs a new APK** (app math changed).
+
+> Decisions taken from the client this session: net **allowed negative**; rate **applies to recent
+> history** (rebuild-based, like other rates); **no bonus for stock rejects**.

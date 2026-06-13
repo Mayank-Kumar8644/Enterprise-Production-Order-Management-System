@@ -13,7 +13,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
-import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, fetchWorkerHoldNotices, dismissHoldNotice, type WorkerCancellationNotice, type WorkerHoldNotice } from '../../../mock/mockBackend';
+import { refreshActiveDatabase, getWorkerItemEarningRate, getRejectionRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, fetchWorkerHoldNotices, dismissHoldNotice, type WorkerCancellationNotice, type WorkerHoldNotice } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -401,8 +401,33 @@ export const WorkerDashboard = () => {
 
   // Direct productType lookup via mockBackend.
   const getMobileItemEarning = (item: ManufacturingItem) => {
-    const rate = getWorkerItemEarningRate(user?.role as any, item);
-    return rate < 0 ? 0 : rate;
+    const role = user?.role;
+    const base = getWorkerItemEarningRate(role as any, item);
+    const baseEarning = base < 0 ? 0 : base;
+
+    // Rejection wage adjustments (mirror the server ledger): the tailor loses the rejection
+    // wage for every rework he completes (net can go negative — shown as e.g. +40 instead of
+    // +50), and the QC worker gains it for every item he rejects that had a tailor (a real
+    // rework loop). Counted per occurrence — NOT pay-once.
+    const rejectionRate = getRejectionRate();
+    if (!rejectionRate || !effectiveWorkerId) return baseEarning;
+    const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
+
+    if (role === 'tailor') {
+      const reworks = timeline.filter(
+        (t) => String(t.stage) === 'inRework' && Number(t.workerId) === effectiveWorkerId && !!t.completedAt,
+      ).length;
+      return baseEarning - reworks * rejectionRate;
+    }
+    if (role === 'qc') {
+      const hadTailor = timeline.some((t) => String(t.stage) === 'inStitching' && Number(t.workerId) > 0);
+      if (!hadTailor) return baseEarning;
+      const rejections = timeline.filter(
+        (t) => String(t.stage) === 'inQualityCheck' && Number(t.workerId) === effectiveWorkerId && t.qcApproved === false,
+      ).length;
+      return baseEarning + rejections * rejectionRate;
+    }
+    return baseEarning;
   };
   const showWages = true;
 
@@ -714,10 +739,12 @@ export const WorkerDashboard = () => {
             <Text style={s.customer}>{item.customer}  ·  {completionDateStr} {completionTimeStr}</Text>
             {showWages ? (
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
-                <View style={[s.assignedTag, { backgroundColor: '#e6f4ea' }]}>
-                  <Text style={[s.assignedTagText, { color: '#137333' }]}>Earned: ₹{earningAmount}</Text>
+                <View style={[s.assignedTag, { backgroundColor: earningAmount < 0 ? '#fef2f2' : '#e6f4ea' }]}>
+                  <Text style={[s.assignedTagText, { color: earningAmount < 0 ? '#dc2626' : '#137333' }]}>Earned: ₹{earningAmount}</Text>
                 </View>
-                <Text style={{ ...Typography.sm, color: '#10b981', fontWeight: '800' }}>+ ₹{earningAmount}</Text>
+                <Text style={{ ...Typography.sm, color: earningAmount < 0 ? '#dc2626' : '#10b981', fontWeight: '800' }}>
+                  {earningAmount < 0 ? `– ₹${Math.abs(earningAmount)}` : `+ ₹${earningAmount}`}
+                </Text>
               </View>
             ) : null}
           </View>
