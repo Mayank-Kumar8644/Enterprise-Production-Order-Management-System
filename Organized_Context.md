@@ -1546,3 +1546,23 @@ Two changes, both web-only (no APK), verified `tsc` + `next build`:
 > `authClient.auth.getUser()` call that always fails for Firebase tokens before falling through to
 > `actorFromFirebaseToken` (reordering the auth flow). The real latency lever remains co-locating the DB
 > (Supabase Mumbai `ap-south-1`) with the DO Bangalore app — see §29.5.
+
+### 29.7 Clobber-race safeguard + stuck-item repair — shipped
+Both items the owner approved in §29.5 are done:
+- **DB safeguard trigger** `indubindu_protect_stage_timeline_history` (migration
+  `20260613170000`, **applied live**). BEFORE UPDATE on `indubindu_order_items` (only when `raw`
+  changes): for an item whose new status is an ACTIVE manufacturing stage, the count of COMPLETED
+  stage-timeline entries (those with `completedAt`) may not DECREASE — else it raises and aborts the
+  write. This blocks exactly the stale lost-update that erased the QC history (and the wage), while
+  every legitimate path passes (advanceStage appends/stamps → grows; undo-scan removes only the OPEN
+  entry → unchanged; sync preserves in-progress raw → unchanged). Terminal (shipped/delivered/
+  cancelled) + pendingConfirmation are exempt (sync legitimately rebuilds their raw; not in the wage
+  path). Verified live in a rolled-back tx: a history-dropping write is BLOCKED, a legitimate append is
+  ALLOWED. NOTE: a future migration that intentionally rewrites timelines must disable this trigger
+  for its run. The deeper fix (optimistic locking in `updateItemInDb`) is still deferred.
+- **Repaired the one stuck item** `MI-SH-7215813623999-16212466041023-1` (snapshot first to
+  `scripts/data/repair_backup_*.json`): closed its open `readyForQc`, re-added the `inQualityCheck`
+  reject by Harish (id 24, reason "defect") + `readyForRework`, set `qcDecision`, and reassigned tailor
+  Dhruv Patil (id 7) so he can pick up the rework. Wage trigger rebuilt → Harish now has ₹10 QC + ₹10
+  rejection bonus = ₹20 (today), Dhruv keeps ₹200 stitching. Item is consistent again.
+> No app change → no APK. Web/DB only; deploy via push (DO auto-deploy).
