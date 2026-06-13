@@ -1463,3 +1463,34 @@ exclude them from the completed-item count; the worker route tags each event `ki
 
 > Decisions taken from the client this session: net **allowed negative**; rate **applies to recent
 > history** (rebuild-based, like other rates); **no bonus for stock rejects**.
+
+### 29.3 Rejection-wage bug fixes (same day, after first deploy)
+First cut shipped two bugs, both fixed:
+1. **QC bonus never created.** Detection keyed on the per-entry `qcApproved` flag, but only the *web*
+   QC action stamps it — the mobile QC flow doesn't, so live data had it on 6/70 inQualityCheck
+   entries and **0** `qc_rejection` rows were produced (rework penalty was fine — it keys on
+   `inRework`). Migration `20260613150000` re-detects a rejection structurally: an `inQualityCheck`
+   entry **followed by `readyForRework`** (walk timeline, remember last QC inspector+time, credit the
+   bonus when the next stage is `readyForRework`). No `qcApproved` dependency; fires at rejection time;
+   pays every rejection; excludes stock rejects (→ `confirmed`, no `readyForRework`). Applied live +
+   full rebuild (verified: a 2×-rejected item → QC normal 10 + 2×10 bonus = 30; tailor 200 − 2×10).
+2. **App showed nothing / couldn't show separate entries.** The app's completed-items source
+   (`fetchCompletedItemsForWorkerFromLedger`) deduped to one row per item, recomputed earnings from
+   product type (ignoring `event_kind`), and shipped `stageTimeline: []` — so the client-side
+   adjustment math was dead and a bounced/rejected item collapsed. Now it emits each `qc_rejection` /
+   `rework_penalty` ledger row as its **own** tagged entry (`wageKind` + signed `ledgerEarnings`,
+   unique composite id `<item>::<kind>::<ts>`), normal completions still one-per-item. App
+   (`WorkerDashboard`) renders adjustments as separate signed cards (green "REJECTION BONUS" / red
+   "REWORK PENALTY"), uses `ledgerEarnings` for them, and excludes them from the items-completed
+   counts (they still count toward earnings). **Decision (updated):** both bonus AND penalty are shown
+   as **separate entries** in the app too (not folded), matching the web. New APK **v11/1.8.2**.
+
+### 29.4 QR label layout redesign (print PDF)
+Reworked the printed QR card layout in `app/dashboard/page.tsx` (the jsPDF `exportMode==='qr'` branch;
+barcode layout untouched). New top→bottom order, centered: **"Handcrafted For <NAME>"** (bold, name in
+CAPS, wraps to ≤2 lines with a smaller font when long — card box size unchanged) · **order number**
+(large bold) · **SKU • size** (shrinks to one line) · **`[Y]`/`[N]`** inventory flag (`IN-Y`→Y, else N)
++ the measurement text verbatim (`row.customSize`, not hardcoded) · QR · **"CUSTOM"** below the QR
+**only when the item has a note** (new `CodeRow.itemNote` = `item.itemNotes || item.adminNote`). The old
+layout (product-name title, Order/Qty lines, `Prod`, bottom italic "Handcrafted for") is gone. Verified
+by rendering a sample PDF→PNG. Web-only — no APK impact.

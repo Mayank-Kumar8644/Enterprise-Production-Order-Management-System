@@ -13,7 +13,7 @@ import { Colors, Spacing, Radius, Typography, STAGE_LABELS, ROLE_LABELS } from '
 import type { ManufacturingItem, Worker } from '../../../types';
 import { prefetchItemsMedia } from '../../../utils/imageCache';
 import { getPrimaryItemImage } from '../../../utils/itemMedia';
-import { refreshActiveDatabase, getWorkerItemEarningRate, getRejectionRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, fetchWorkerHoldNotices, dismissHoldNotice, type WorkerCancellationNotice, type WorkerHoldNotice } from '../../../mock/mockBackend';
+import { refreshActiveDatabase, getWorkerItemEarningRate, syncMockWagesRates, fetchWorkerCancellationNotices, dismissCancellationNotice, fetchWorkerHoldNotices, dismissHoldNotice, type WorkerCancellationNotice, type WorkerHoldNotice } from '../../../mock/mockBackend';
 
 // Which stages each role sees in their queue
 const ROLE_STAGES: Record<string, string[]> = {
@@ -402,32 +402,22 @@ export const WorkerDashboard = () => {
   // Direct productType lookup via mockBackend.
   const getMobileItemEarning = (item: ManufacturingItem) => {
     const role = user?.role;
+    // Rejection-wage adjustment entries arrive from the server as their own rows (a QC
+    // "+rejection bonus" or a tailor "-rework penalty"), each carrying its signed ledgerEarnings.
+    // They are shown as separate entries (not folded into the item), so use the signed value
+    // directly — it may be negative for a penalty.
+    const wageKind = (item as any).wageKind;
+    if (wageKind === 'rejectionBonus' || wageKind === 'reworkPenalty') {
+      return Number((item as any).ledgerEarnings || 0);
+    }
     const base = getWorkerItemEarningRate(role as any, item);
-    const baseEarning = base < 0 ? 0 : base;
-
-    // Rejection wage adjustments (mirror the server ledger): the tailor loses the rejection
-    // wage for every rework he completes (net can go negative — shown as e.g. +40 instead of
-    // +50), and the QC worker gains it for every item he rejects that had a tailor (a real
-    // rework loop). Counted per occurrence — NOT pay-once.
-    const rejectionRate = getRejectionRate();
-    if (!rejectionRate || !effectiveWorkerId) return baseEarning;
-    const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
-
-    if (role === 'tailor') {
-      const reworks = timeline.filter(
-        (t) => String(t.stage) === 'inRework' && Number(t.workerId) === effectiveWorkerId && !!t.completedAt,
-      ).length;
-      return baseEarning - reworks * rejectionRate;
-    }
-    if (role === 'qc') {
-      const hadTailor = timeline.some((t) => String(t.stage) === 'inStitching' && Number(t.workerId) > 0);
-      if (!hadTailor) return baseEarning;
-      const rejections = timeline.filter(
-        (t) => String(t.stage) === 'inQualityCheck' && Number(t.workerId) === effectiveWorkerId && t.qcApproved === false,
-      ).length;
-      return baseEarning + rejections * rejectionRate;
-    }
-    return baseEarning;
+    return base < 0 ? 0 : base;
+  };
+  // Rejection bonus / rework penalty rows are earnings entries, not completed items, so they must
+  // not inflate the "items completed" period counts (they DO count toward earnings).
+  const isAdjustmentEntry = (item: ManufacturingItem) => {
+    const wk = (item as any).wageKind;
+    return wk === 'rejectionBonus' || wk === 'reworkPenalty';
   };
   const showWages = true;
 
@@ -625,22 +615,22 @@ export const WorkerDashboard = () => {
 
   const todayPeriodCount = useMemo(() => {
     const completedIds = new Set(completedTodayItems.map((item) => item.id));
-    return completedTodayItems.length + countCancellationNotices(completedIds, (d) => d === todayStampStr);
+    return completedTodayItems.filter((i) => !isAdjustmentEntry(i)).length + countCancellationNotices(completedIds, (d) => d === todayStampStr);
   }, [completedTodayItems, countCancellationNotices, todayStampStr]);
 
   const weekPeriodCount = useMemo(() => {
     const completedIds = new Set(completedWeekItems.map((item) => item.id));
-    return completedWeekItems.length + countCancellationNotices(completedIds, (d) => d >= startOfWeekStr);
+    return completedWeekItems.filter((i) => !isAdjustmentEntry(i)).length + countCancellationNotices(completedIds, (d) => d >= startOfWeekStr);
   }, [completedWeekItems, countCancellationNotices, startOfWeekStr]);
 
   const monthPeriodCount = useMemo(() => {
     const completedIds = new Set(completedMonthItems.map((item) => item.id));
-    return completedMonthItems.length + countCancellationNotices(completedIds, (d) => d >= startOfMonthStr);
+    return completedMonthItems.filter((i) => !isAdjustmentEntry(i)).length + countCancellationNotices(completedIds, (d) => d >= startOfMonthStr);
   }, [completedMonthItems, countCancellationNotices, startOfMonthStr]);
 
   const prevMonthPeriodCount = useMemo(() => {
     const completedIds = new Set(completedPrevMonthItems.map((item) => item.id));
-    return completedPrevMonthItems.length + countCancellationNotices(
+    return completedPrevMonthItems.filter((i) => !isAdjustmentEntry(i)).length + countCancellationNotices(
       completedIds,
       (d) => d >= startOfPrevMonthStr && d < endOfPrevMonthStr,
     );
@@ -700,6 +690,54 @@ export const WorkerDashboard = () => {
     const item = entry.item;
     const primaryImage = getPrimaryItemImage(item);
     const earningAmount = getMobileItemEarning(item);
+
+    // Rejection-wage adjustment entries (QC incentive / tailor rework penalty) render as their own
+    // compact signed row with a coloured tag, so every rejection a QC does — or rework a tailor does —
+    // is a distinct line, the normal completion entry staying separate and single.
+    const wageKind = (item as any).wageKind;
+    if (wageKind === 'rejectionBonus' || wageKind === 'reworkPenalty') {
+      const isPenalty = wageKind === 'reworkPenalty';
+      const adjStamp = String((item as any).ledgerCompletedAt || '').trim();
+      const adjDate = adjStamp ? new Date(adjStamp).toLocaleDateString('en-IN', { month: 'short', day: 'numeric', timeZone: 'Asia/Kolkata' }) : '';
+      const adjTime = adjStamp ? new Date(adjStamp).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '';
+      const color = isPenalty ? '#dc2626' : '#137333';
+      const bg = isPenalty ? '#fef2f2' : '#e6f4ea';
+      return (
+        <View style={s.card}>
+          <View style={[s.priorityBar, { backgroundColor: color }]} />
+          <View style={s.cardInner}>
+            {primaryImage ? (
+              <Image source={{ uri: primaryImage }} style={s.thumb} resizeMode="cover" />
+            ) : (
+              <View style={[s.thumb, s.thumbEmpty]}><Text style={s.thumbEmptyText}>No image</Text></View>
+            )}
+            <View style={s.info}>
+              <View style={s.infoTop}>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text style={s.productName} numberOfLines={1}>{item.productName}</Text>
+                  <Text style={s.orderId}>{item.orderNumber} · {formatDualSku(item.displaySku || item.sku)} · {item.size}</Text>
+                </View>
+                <View style={[s.stageBadge, { backgroundColor: bg, borderColor: color }]}>
+                  <Text style={[s.stageBadgeText, { color }]}>{isPenalty ? 'REWORK PENALTY' : 'REJECTION BONUS'}</Text>
+                </View>
+              </View>
+              <Text style={s.customer}>{item.customer}  ·  {adjDate} {adjTime}</Text>
+              {showWages ? (
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 10 }}>
+                  <View style={[s.assignedTag, { backgroundColor: bg }]}>
+                    <Text style={[s.assignedTagText, { color }]}>{isPenalty ? 'Penalty' : 'Bonus'}: ₹{Math.abs(earningAmount)}</Text>
+                  </View>
+                  <Text style={{ ...Typography.sm, color, fontWeight: '800' }}>
+                    {isPenalty ? `– ₹${Math.abs(earningAmount)}` : `+ ₹${Math.abs(earningAmount)}`}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+        </View>
+      );
+    }
+
     const isCancelledCompletion = getEffectiveStage(item) === 'cancelled' || item.orderStatus === 'cancelled';
     // Prefer the exact wage-event completion timestamp (ledgerCompletedAt); fall back to the
     // stageTimeline scan for older/partial payloads that still include it.

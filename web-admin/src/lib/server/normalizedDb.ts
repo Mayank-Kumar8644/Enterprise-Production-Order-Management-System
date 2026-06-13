@@ -3256,7 +3256,7 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
   const [eventsResult, workerDataResult, ratesDataResult] = await Promise.all([
     supabase
       .from('indubindu_worker_wage_events')
-      .select('item_id, order_id, order_number, worker_id, worker_name, stage, earnings, completed_at, work_date')
+      .select('item_id, order_id, order_number, worker_id, worker_name, stage, wage_role, event_kind, earnings, completed_at, work_date')
       .eq('worker_id', workerId)
       .order('completed_at', { ascending: false })
       .limit(limit),
@@ -3297,10 +3297,26 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
   const orderRows = await selectRowsByIds('indubindu_orders', orderIds, 'id, order_number, customer_name, customer_phone, customer_email, created_at, due_date, status, payment_type');
   const orderRowsById = new Map(orderRows.map((order: any) => [String(order.id || '').trim(), order]));
 
-  const completedItemsById = new Map<string, ReturnType<typeof mapDbItem> & { ledgerEarnings?: number; ledgerWorkDate?: string; ledgerCompletedAt?: string }>();
+  // The single rejection wage (migration 20260613120000): qc_rejection = +rate (a separate QC
+  // incentive entry), rework_penalty = -rate (a separate tailor penalty entry). Recomputed on read
+  // from the current rate. These are NOT deduped per item (a QC can reject the same item twice → two
+  // incentive entries) and are tagged with `wageKind` so the app renders them as their own signed rows.
+  const rejectionRate = Number(ratesMap['rejection'] || 0);
+
+  type LedgerEntry = ReturnType<typeof mapDbItem> & {
+    ledgerEarnings?: number;
+    ledgerWorkDate?: string;
+    ledgerCompletedAt?: string;
+    wageKind?: 'normal' | 'rejectionBonus' | 'reworkPenalty';
+  };
+  const ledgerEntries: LedgerEntry[] = [];
+  const seenStageItems = new Set<string>();
   wageEvents.forEach((event: any) => {
     const eventItemId = String(event.item_id || '').trim();
-    if (!eventItemId || completedItemsById.has(eventItemId)) return;
+    if (!eventItemId) return;
+    const eventKind = String(event.event_kind || 'stage');
+    // Normal completions stay one-per-item (most recent wins); adjustments are per-occurrence.
+    if (eventKind === 'stage' && seenStageItems.has(eventItemId)) return;
 
     const item = itemRowsById.get(eventItemId) || {};
     const orderId = String(item.order_id || event.order_id || '').trim();
@@ -3339,22 +3355,42 @@ const fetchCompletedItemsForWorkerFromLedger = async (workerId: number, limit = 
       },
     });
     
+    const ledgerWorkDate = String(event.work_date || '').slice(0, 10) || undefined;
+    const ledgerCompletedAt = String(event.completed_at || '') || undefined;
+
+    if (eventKind === 'qc_rejection' || eventKind === 'rework_penalty') {
+      const signed = eventKind === 'qc_rejection' ? rejectionRate : -rejectionRate;
+      ledgerEntries.push({
+        ...mapped,
+        // A unique id per adjustment occurrence (same item can recur) so the app keys/dedupes cleanly.
+        id: `${mapped.id}::${eventKind}::${ledgerCompletedAt || ''}`,
+        stageTimeline: [],
+        wageKind: eventKind === 'qc_rejection' ? 'rejectionBonus' : 'reworkPenalty',
+        ledgerEarnings: signed,
+        ledgerWorkDate,
+        ledgerCompletedAt,
+      });
+      return;
+    }
+
+    seenStageItems.add(eventItemId);
     const computedEarnings = getWorkerItemEarningRate(workerRole, mapped, ratesMap);
-    completedItemsById.set(eventItemId, {
+    ledgerEntries.push({
       ...mapped,
       // The full stageTimeline is the largest field on the row and the Insights tab no longer needs
       // it (it reads ledgerCompletedAt below for the displayed completion time). Ship an empty array
       // instead of the whole history to cut this payload roughly in half. This is a RESPONSE-shape
       // trim only — nothing about what's stored in the DB or how wages are computed changes.
       stageTimeline: [],
+      wageKind: 'normal',
       ledgerEarnings: computedEarnings < 0 ? 0 : computedEarnings,
-      ledgerWorkDate: String(event.work_date || '').slice(0, 10) || undefined,
-      ledgerCompletedAt: String(event.completed_at || '') || undefined,
+      ledgerWorkDate,
+      ledgerCompletedAt,
     });
   });
 
-  return Array.from(completedItemsById.values()).sort((a, b) => {
-    const at = (item: typeof a) => Date.parse(String(item.ledgerCompletedAt || '')) || 0;
+  return ledgerEntries.sort((a, b) => {
+    const at = (item: LedgerEntry) => Date.parse(String(item.ledgerCompletedAt || '')) || 0;
     return at(b) - at(a);
   });
 };

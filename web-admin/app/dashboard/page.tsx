@@ -360,6 +360,7 @@ type CodeRow = {
   productionCodes: string[];
   customerName?: string;
   customSize?: string;
+  itemNote?: string;
 };
 
 type CodeMode = 'barcode' | 'qr';
@@ -3092,6 +3093,7 @@ function DashboardPageContent() {
                 productionCodes: [`${baseSku}-KK${dualBody}`],
                 customerName: order.customer,
                 customSize: topSize,
+                itemNote: item.itemNotes || item.adminNote || undefined,
               },
               {
                 id: `${item.id}::KP`,
@@ -3107,6 +3109,7 @@ function DashboardPageContent() {
                 productionCodes: [`${baseSku}-KP${dualBody}`],
                 customerName: order.customer,
                 customSize: btmSize,
+                itemNote: item.itemNotes || item.adminNote || undefined,
               },
             ];
           }
@@ -3125,6 +3128,7 @@ function DashboardPageContent() {
             productionCodes: productionCodesForCatalogCode(item.sku || item.productName),
             customerName: order.customer,
             customSize: invMatch?.customSize,
+            itemNote: item.itemNotes || item.adminNote || undefined,
           }];
         })
     );
@@ -3363,53 +3367,116 @@ function DashboardPageContent() {
           pdf.setFillColor(255, 255, 255);
           pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
 
-          pdf.setFont('helvetica', 'bold');
-          pdf.setFontSize(10);
-          const maxLines = exportMode === 'barcode' ? 1 : 2;
-          let displayLines: string[] = pdf.splitTextToSize(row.label, cardWidth - 8);
-          if (displayLines.length > maxLines) {
-            displayLines = displayLines.slice(0, maxLines);
-            if (displayLines.length > 0) {
-              const lastIdx = displayLines.length - 1;
-              displayLines[lastIdx] = displayLines[lastIdx].trim();
-              if (displayLines[lastIdx].length > 3) {
-                displayLines[lastIdx] = displayLines[lastIdx].slice(0, displayLines[lastIdx].length - 3) + '...';
-              } else {
-                displayLines[lastIdx] = displayLines[lastIdx] + '...';
+          if (exportMode === 'qr') {
+            // QR label layout: centered. Top→bottom: "Handcrafted For <NAME>" (bold, name in CAPS,
+            // up to 2 lines), the order number (large), SKU • size, an inventory flag [Y]/[N] with the
+            // measurement text (verbatim — not hardcoded), the QR, and "CUSTOM" only if the item has a note.
+            const cx = x + cardWidth / 2;
+
+            // 1) Handcrafted For NAME — bold; wrap to <=2 lines, slightly smaller font when 2 lines so
+            // it stays inside the (unchanged) card box.
+            const custName = String(row.customerName || '').toUpperCase().trim();
+            let twoLineHeader = false;
+            if (custName) {
+              const text = `Handcrafted For ${custName}`;
+              let hcFont = 12;
+              pdf.setFont('helvetica', 'bold');
+              pdf.setFontSize(hcFont);
+              let hcLines: string[] = pdf.splitTextToSize(text, cardWidth - 8);
+              if (hcLines.length > 1) {
+                hcFont = 10;
+                pdf.setFontSize(hcFont);
+                hcLines = pdf.splitTextToSize(text, cardWidth - 8).slice(0, 2);
+                twoLineHeader = hcLines.length > 1;
+              }
+              hcLines.forEach((ln, i) => pdf.text(ln, cx, y + 6 + i * 4.5, { align: 'center' }));
+            }
+
+            // 2) Order number — large bold.
+            let ty = custName ? (twoLineHeader ? y + 21 : y + 17) : y + 9;
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(20);
+            pdf.text(String(row.orderNumber || ''), cx, ty, { align: 'center' });
+
+            // 3) SKU • size — shrink to keep on one line.
+            ty += 6.5;
+            const skuLine = `${row.sku} • ${row.size}`;
+            let skuFont = 11;
+            pdf.setFont('helvetica', 'normal');
+            pdf.setFontSize(skuFont);
+            while (skuFont > 7 && pdf.getTextWidth(skuLine) > cardWidth - 8) {
+              skuFont -= 0.5;
+              pdf.setFontSize(skuFont);
+            }
+            pdf.text(skuLine, cx, ty, { align: 'center' });
+
+            // 4) Inventory flag [Y]/[N] + measurement text (whatever the item carries).
+            ty += 6;
+            const flag = `[${row.inventoryTag === 'IN-Y' ? 'Y' : 'N'}]`;
+            const meas = String(row.customSize || '').trim();
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(11);
+            pdf.text(meas ? `${flag}    ${meas}` : flag, cx, ty, { align: 'center' });
+
+            // 5) QR image, centered.
+            const imageWidth = imageHeight; // square
+            const imageX = x + (cardWidth - imageWidth) / 2;
+            const imageY = ty + 4;
+            pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+
+            // 6) CUSTOM — only when the item has a note.
+            if (String(row.itemNote || '').trim()) {
+              pdf.setFont('helvetica', 'bold');
+              pdf.setFontSize(12);
+              pdf.text('CUSTOM', cx, imageY + imageHeight + 6, { align: 'center' });
+            }
+          } else {
+            pdf.setFont('helvetica', 'bold');
+            pdf.setFontSize(10);
+            const maxLines = 1;
+            let displayLines: string[] = pdf.splitTextToSize(row.label, cardWidth - 8);
+            if (displayLines.length > maxLines) {
+              displayLines = displayLines.slice(0, maxLines);
+              if (displayLines.length > 0) {
+                const lastIdx = displayLines.length - 1;
+                displayLines[lastIdx] = displayLines[lastIdx].trim();
+                if (displayLines[lastIdx].length > 3) {
+                  displayLines[lastIdx] = displayLines[lastIdx].slice(0, displayLines[lastIdx].length - 3) + '...';
+                } else {
+                  displayLines[lastIdx] = displayLines[lastIdx] + '...';
+                }
               }
             }
-          }
-          pdf.text(displayLines, x + 4, y + 7);
+            pdf.text(displayLines, x + 4, y + 7);
 
-          const lineShift = (displayLines.length - 1) * 3.5;
+            const lineShift = (displayLines.length - 1) * 3.5;
 
-          pdf.setFont('helvetica', 'normal');
-          pdf.setFontSize(8);
-          pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14 + lineShift);
-          pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19 + lineShift);
-          
-          pdf.setFont('helvetica', 'bold');
-          const sizeLine = row.customSize || '--';
-          pdf.text(pdf.splitTextToSize(sizeLine, cardWidth - 8), x + 4, y + 24 + lineShift);
-
-          const productionLine = row.productionCodes.length ? `Prod ${row.productionCodes.join(' / ')}` : '';
-          if (productionLine) {
             pdf.setFont('helvetica', 'normal');
-            pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 31 + lineShift);
-          }
+            pdf.setFontSize(8);
+            pdf.text(`Order ${row.orderNumber} • ${row.sku} • ${row.size}`, x + 4, y + 14 + lineShift);
+            pdf.text(`Qty ${row.quantity} • ${row.orderStatus} • ${row.inventoryTag}`, x + 4, y + 19 + lineShift);
 
-          const imageWidth = exportMode === 'barcode' ? (cardWidth - 8) : imageHeight;
-          const imageX = x + (cardWidth - imageWidth) / 2;
-          const imageY = y + (productionLine ? 36 : 31) + lineShift;
-          pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+            pdf.setFont('helvetica', 'bold');
+            const sizeLine = row.customSize || '--';
+            pdf.text(pdf.splitTextToSize(sizeLine, cardWidth - 8), x + 4, y + 24 + lineShift);
 
-          if (row.customerName) {
-            pdf.setFont('helvetica', 'bolditalic');
-            pdf.setFontSize(9);
-            pdf.text(`Handcrafted for ${row.customerName}`, x + cardWidth / 2, imageY + imageHeight + 6, { align: 'center' });
-          }
+            const productionLine = row.productionCodes.length ? `Prod ${row.productionCodes.join(' / ')}` : '';
+            if (productionLine) {
+              pdf.setFont('helvetica', 'normal');
+              pdf.text(pdf.splitTextToSize(productionLine, cardWidth - 8), x + 4, y + 31 + lineShift);
+            }
 
-          if (exportMode !== 'qr') {
+            const imageWidth = cardWidth - 8;
+            const imageX = x + (cardWidth - imageWidth) / 2;
+            const imageY = y + (productionLine ? 36 : 31) + lineShift;
+            pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+
+            if (row.customerName) {
+              pdf.setFont('helvetica', 'bolditalic');
+              pdf.setFontSize(9);
+              pdf.text(`Handcrafted for ${row.customerName}`, x + cardWidth / 2, imageY + imageHeight + 6, { align: 'center' });
+            }
+
             pdf.setFont('helvetica', 'bold');
             pdf.setFontSize(8);
             pdf.text(pdf.splitTextToSize(row.value, cardWidth - 8), x + 4, y + cardHeight - 6);
