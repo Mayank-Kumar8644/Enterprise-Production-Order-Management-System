@@ -1494,3 +1494,33 @@ CAPS, wraps to ≤2 lines with a smaller font when long — card box size unchan
 **only when the item has a note** (new `CodeRow.itemNote` = `item.itemNotes || item.adminNote`). The old
 layout (product-name title, Order/Qty lines, `Prod`, bottom italic "Handcrafted for") is gone. Verified
 by rendering a sample PDF→PNG. Web-only — no APK impact.
+
+### 29.5 Post-deploy diagnosis: QC reject "vanished" + scan slowness (2026-06-13, DO host)
+Two linked findings after moving traffic to DigitalOcean (BLR1 / Bangalore); **diagnosed, fixes in progress.**
+
+**(a) "Rejected order paid ₹10 then vanished a few minutes later" — a lost-update race, NOT the wage feature.**
+Traced live: a QC reject (Harish, id 24) recorded correctly and paid ₹10 (+ would-be bonus), then ~2–3 min
+later a background write **clobbered the item's `raw`**, reverting its `stageTimeline` to the pre-QC state
+(dropping the `inQualityCheck`+`readyForRework` entries, `qcDecision`, and the assigned tailor) while the
+`workflow_status` column stayed `readyForRework` — an internally inconsistent row. The wage rebuild then
+deleted the QC pay. Root cause: **`updateItemInDb` does a read-modify-write on `raw` with no concurrency
+guard**; on the slower DO host the race window widened so an overlapping/stale write committed after the
+reject and overwrote it. It is host/concurrency-related, not QC- or wage-specific (it would clobber any
+progress caught in the window). The Shopify sync paths were ruled out — `mergeItemRowsForShopifySync`
+preserves in-progress `raw`/`workflow_status` (built `item.raw` has no `stageTimeline`). One item was left
+corrupt+stuck (`MI-SH-7215813623999-16212466041023-1`: readyForRework, no QC step, `assignedWorkerId=null`
+so the tailor can't pick it up). **Decisions (owner): repair that one item; add a DB safeguard trigger that
+rejects any write which DELETES completed `stageTimeline` history (undo-scan's open last entry still allowed).
+Optimistic locking considered but deferred (touches the hot path). — implementation pending.**
+
+**(b) Scans/actions slow on DO — cross-region latency × many sequential round-trips.**
+Not the wage feature; affects **all** roles (QC felt worst because a QC scan-then-reject is TWO full
+mutations back-to-back, ~12 sequential Supabase round-trips; a plain scan is ~7–8). Each action chains
+awaited Supabase calls: per-request auth `team_users` lookup + `/lookup` + `updateItemInDb` (read → write →
+reconcile order status → refresh search index → bump refresh signal). The multiplier is distance: **the DO
+app is in BLR1 (Bangalore) but the Supabase project is in Tokyo (`ap-northeast-1`)** → ~100–130 ms RTT ×
+~12 round-trips ≈ multi-second QC rejects. DO compute itself is fine (static `/api/health` ~170 ms). Vercel
+was faster (auto-scaled, warmer/closer to the DB). Fix directions: **co-locate DB & app** (best: move
+Supabase to Mumbai `ap-south-1` near DO Bangalore — Supabase can't move a project in place, requires a new
+project + data migration), and code-side cut the sequential round-trips (parallelize the post-write
+reconcile/search-index/signal calls; cache the per-request auth lookup). — researching options.
