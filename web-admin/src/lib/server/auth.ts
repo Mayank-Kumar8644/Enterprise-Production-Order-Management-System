@@ -13,6 +13,7 @@ import {
 } from './env';
 import { verifyFirebaseIdToken } from './firebaseAdmin';
 import { fail } from './http';
+import { getCachedRole, setCachedRole } from './roleCache';
 import { getSessionFromRequest } from './session';
 
 type AuthSource = 'supabase-token' | 'api-key' | 'session' | 'dev-header' | 'env-default';
@@ -90,6 +91,19 @@ async function actorFromFirebaseToken(token: string): Promise<Actor | null> {
   const phone = String(identity.phone_number || '').replace(/\D/g, '').slice(-10);
   if (!email && !phone) return null;
 
+  // The Firebase token above is verified on every request; only the identity→role DB lookup is
+  // cached (short TTL + busted on any team-user edit), so behaviour matches an uncached lookup.
+  const cacheKey = `${email}|${phone}`;
+  const cached = getCachedRole(cacheKey);
+  if (cached) {
+    return {
+      userId: cached.userId,
+      email: cached.email,
+      role: cached.role as UserRole,
+      source: 'supabase-token',
+    };
+  }
+
   let query = authClient
     .from('indubindu_team_users')
     .select('id, email, phone, role, is_active')
@@ -112,9 +126,15 @@ async function actorFromFirebaseToken(token: string): Promise<Actor | null> {
   const role = toRole(row.role);
   if (!role) return null;
 
+  const resolvedEmail = email || String(row.email || '').trim().toLowerCase() || undefined;
+  const userId = String(row.id || identity.uid);
+  // Cache only successful (found + active) resolutions, so a not-yet-added or deactivated user is
+  // never served from cache.
+  setCachedRole(cacheKey, { userId, email: resolvedEmail, role });
+
   return {
-    userId: String(row.id || identity.uid),
-    email: email || String(row.email || '').trim().toLowerCase() || undefined,
+    userId,
+    email: resolvedEmail,
     role,
     source: 'supabase-token',
   };

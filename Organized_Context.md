@@ -1524,3 +1524,25 @@ was faster (auto-scaled, warmer/closer to the DB). Fix directions: **co-locate D
 Supabase to Mumbai `ap-south-1` near DO Bangalore — Supabase can't move a project in place, requires a new
 project + data migration), and code-side cut the sequential round-trips (parallelize the post-write
 reconcile/search-index/signal calls; cache the per-request auth lookup). — researching options.
+
+### 29.6 Latency code optimizations (safe, behaviour-preserving) — shipped
+Owner can't migrate Supabase off Tokyo, so cut sequential Supabase round-trips on the hot path instead.
+Two changes, both web-only (no APK), verified `tsc` + `next build`:
+- **Auth role cache** (`src/lib/server/roleCache.ts`, used in `auth.ts` `actorFromFirebaseToken`). Every
+  worker-app request authenticates with a Firebase token and did one `indubindu_team_users` lookup to
+  resolve role/is_active. Now cached per verified identity (email|phone), 30s TTL, **positive-only**
+  (found+active). The Firebase token is STILL verified every request (only the identity→role mapping is
+  cached, never token validity). `clearRoleCache()` is called from `updateTeamUserInDb`/`removeTeamUserInDb`,
+  so a role change / deactivation / removal takes effect on the **next** request exactly as before — the
+  TTL is only a backstop (and a backstop for any future multi-instance deploy). Saves ~1 round-trip on
+  nearly every request.
+- **Overlap post-write work in `updateItemInDb`.** `reconcileOrderStatusAfterItemProgress` stays first and
+  unchanged (the search index reflects the reconciled status; it also keeps its throw-on-error behaviour).
+  The independent `refreshRecentOrderSearchIndex` + dashboard refresh-signal bump now run via
+  `Promise.all` instead of sequentially — both write separate tables, neither reads the other, and neither
+  throws out (both swallow internally), so behaviour is identical, ~1 round-trip faster. The signal is
+  still awaited before return (reliability guarantee preserved).
+> NOT done (deferred, riskier): optimistic locking in the mutation engine, and skipping the wasted
+> `authClient.auth.getUser()` call that always fails for Firebase tokens before falling through to
+> `actorFromFirebaseToken` (reordering the auth flow). The real latency lever remains co-locating the DB
+> (Supabase Mumbai `ap-south-1`) with the DO Bangalore app — see §29.5.

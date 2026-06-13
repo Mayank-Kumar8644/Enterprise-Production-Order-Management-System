@@ -5,6 +5,7 @@ import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamU
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
 import { getWorkerItemEarningRate } from './state';
 import { canonicalProductType } from './productType';
+import { clearRoleCache } from './roleCache';
 
 const supabaseKey = SUPABASE_SERVICE_ROLE_KEY || SUPABASE_ANON_KEY;
 export let supabase: SupabaseClient | null = null;
@@ -4112,12 +4113,17 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       }
     }
   }
-  await reconcileOrderStatusAfterItemProgress([normalizeText(data?.order_id || existing.order_id)], now);
-  await refreshRecentOrderSearchIndex([normalizeText(data?.order_id || existing.order_id)]);
-  // Await the signal bump so it reliably lands before this serverless function is
-  // frozen by Vercel. The scoped payload lets the web patch just this item (plus
-  // the affected order and any worker whose wages this write changed), instead of
-  // refetching the whole dashboard.
+  const reconcileOrderId = normalizeText(data?.order_id || existing.order_id);
+  // Reconcile the order status FIRST (the search index reflects it), keeping its original behaviour
+  // (including throwing on a DB error). This stays sequential.
+  await reconcileOrderStatusAfterItemProgress([reconcileOrderId], now);
+
+  // The search-index refresh and the dashboard refresh-signal bump are independent of each other
+  // (separate tables; neither reads the other) and neither throws out, so run them concurrently to
+  // save a round-trip. The signal is still awaited before returning — preserving the guarantee that
+  // the bump lands before the serverless function is frozen (the reliability fix). The scoped payload
+  // lets the web patch just this item (plus the affected order and any worker whose wages this write
+  // changed), instead of refetching the whole dashboard.
   const signalRaw = getRawObject(data || existing);
   const signalTimeline = Array.isArray(signalRaw?.stageTimeline) ? signalRaw.stageTimeline : [];
   const lastCompleted = [...signalTimeline].reverse().find((entry: any) => entry?.completedAt && entry?.workerId);
@@ -4125,12 +4131,15 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     Number(signalRaw?.assignedWorkerId) || 0,
     Number(lastCompleted?.workerId) || 0,
   ].filter(Boolean)));
-  await notifyDashboardRefresh('item-update', {
-    itemId: normalizeText(data?.id || existing.id) || undefined,
-    orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
-    stage: normalizeText(data?.workflow_status) || undefined,
-    workerIds: workerIds.length ? workerIds : undefined,
-  });
+  await Promise.all([
+    refreshRecentOrderSearchIndex([reconcileOrderId]),
+    notifyDashboardRefresh('item-update', {
+      itemId: normalizeText(data?.id || existing.id) || undefined,
+      orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
+      stage: normalizeText(data?.workflow_status) || undefined,
+      workerIds: workerIds.length ? workerIds : undefined,
+    }),
+  ]);
   return data ? mapDbItem(data) : null;
 }
 
@@ -4507,6 +4516,7 @@ export async function updateTeamUserInDb(userId: number, payload: Record<string,
   const state = emptyState(users);
   const user = updateTeamUser(state, userId, payload);
   await upsertTeamUserToDb(user);
+  clearRoleCache(); // a role/is_active change must take effect on the next request, not after the TTL
   await notifyDashboardRefresh('team-update');
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
@@ -4517,6 +4527,7 @@ export async function removeTeamUserInDb(userId: number) {
   const state = emptyState(users);
   removeTeamUser(state, userId);
   await deleteTeamUserFromDb(userId);
+  clearRoleCache(); // a removed user must lose access on the next request, not after the TTL
   await notifyDashboardRefresh('team-update');
   return state.users.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
