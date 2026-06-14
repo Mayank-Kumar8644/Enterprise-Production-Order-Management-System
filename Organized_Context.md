@@ -1664,3 +1664,20 @@ but there was no requirements row for the product, so nothing to deduct. Two cau
   negligible. Fetching the metafield from Shopify on every inCutting→readyForStitching would add a
   cross-region Admin API call + rate-limit exposure to the worker's scan hot path (slower + riskier).
   Local read of one tiny row is far faster. Verdict: stored JSON stays.
+
+### 30.5 Stage-timeline guard was blocking undo-scan — fixed (2026-06-14)
+
+Symptom: "Cannot cancel / Refusing to drop completed stage-timeline history … (1 completed -> 0,
+status readyforcutting). Likely a stale/overlapping write." when undoing a cutting scan on an item
+(seen on the fabric-test order 900149881, but a latent bug for ANY undo).
+
+Root cause: the §29.5 guard trigger (20260613170000) blocked any reduction in the count of *completed*
+timeline entries. But undo-scan legitimately re-opens the preceding ready stage (clears its
+completedAt) → reduces that count → wrongly blocked. (Not the cancel itself — cancel appends; the
+error's `status readyforcutting` is the undo's revert target.)
+
+Fix: migration `20260614190000_fix_history_guard_allow_undo.sql` replaces the invariant with the
+precise one — **a stage that was COMPLETED in OLD must still be PRESENT (any entry) in NEW**. Undo
+re-opens (keeps the entry) → allowed; the stale clobber REMOVES entries → still blocked. Strictly
+looser than before, so no prior-working flow regresses. Verified live in rolled-back txns: undo
+cutting/stitching ALLOWED, multi-stage delete BLOCKED. Trigger-only change; no app code.
