@@ -1103,7 +1103,7 @@ function DashboardPageContent() {
   const [fabricLoading, setFabricLoading] = useState(false);
   const [fabricThresholdDraft, setFabricThresholdDraft] = useState<Record<string, string>>({});
   const [fabricRestockDraft, setFabricRestockDraft] = useState<Record<string, string>>({});
-  const [fabricSavingCode, setFabricSavingCode] = useState<string | null>(null);
+  const [fabricBusy, setFabricBusy] = useState<Record<string, boolean>>({});
   const [fabricUsedByModal, setFabricUsedByModal] = useState<{ code: string; products: FabricUsedByProduct[]; loading: boolean } | null>(null);
   const [fabricImageZoom, setFabricImageZoom] = useState<{ url: string; label: string } | null>(null);
   const [fabricImageEdit, setFabricImageEdit] = useState<{ code: string; url: string } | null>(null);
@@ -1250,37 +1250,48 @@ function DashboardPageContent() {
     const raw = fabricThresholdDraft[code];
     if (raw === undefined) return;
     const threshold = Math.max(0, Number(raw) || 0);
-    setFabricSavingCode(code);
+    setFabricBusy((prev) => ({ ...prev, [code]: true }));
     try {
       const updated = await apiPatch<FabricStock>('/api/fabric', { code, threshold }, stateId);
       setFabricList((prev) => prev.map((f) => (f.code === code ? { ...f, threshold: updated.threshold } : f)));
       setFabricThresholdDraft((prev) => { const next = { ...prev }; delete next[code]; return next; });
-      showNotice('success', `Threshold for ${code} saved.`, { durationMs: 2500 });
+      showNotice('success', `Threshold for ${code} saved.`, { durationMs: 2000 });
     } catch (err) {
       showNotice('error', (err as Error).message || 'Failed to save threshold.', { durationMs: 4000 });
     } finally {
-      setFabricSavingCode(null);
+      setFabricBusy((prev) => { const next = { ...prev }; delete next[code]; return next; });
     }
   }, [fabricThresholdDraft, stateId, showNotice]);
 
+  // Per-row, fully parallel restock (like Inventory): clears the input immediately so the manager can
+  // fire Add on many rows back-to-back; each saves independently and reconciles on its own.
   const restockFabric = useCallback(async (code: string) => {
     const amount = Number(fabricRestockDraft[code]);
     if (!(amount > 0)) {
-      showNotice('info', 'Enter an amount greater than zero to restock.', { durationMs: 2500 });
+      showNotice('info', 'Enter an amount greater than zero to restock.', { durationMs: 2000 });
       return;
     }
-    setFabricSavingCode(code);
+    setFabricBusy((prev) => ({ ...prev, [code]: true }));
+    setFabricRestockDraft((prev) => { const next = { ...prev }; delete next[code]; return next; });
     try {
       const updated = await apiPost<FabricStock>('/api/fabric/restock', { code, amount }, stateId);
       setFabricList((prev) => prev.map((f) => (f.code === code ? { ...f, total: updated.total, current: updated.current } : f)));
-      setFabricRestockDraft((prev) => { const next = { ...prev }; delete next[code]; return next; });
-      showNotice('success', `Added ${amount} to ${code}.`, { durationMs: 2500 });
+      showNotice('success', `Added ${amount} to ${code}.`, { durationMs: 1600 });
     } catch (err) {
+      setFabricRestockDraft((prev) => ({ ...prev, [code]: String(amount) }));
       showNotice('error', (err as Error).message || 'Failed to restock fabric.', { durationMs: 4000 });
     } finally {
-      setFabricSavingCode(null);
+      setFabricBusy((prev) => { const next = { ...prev }; delete next[code]; return next; });
     }
   }, [fabricRestockDraft, stateId, showNotice]);
+
+  // Shopify CDN images are full-size; request a small, center-cropped variant for table thumbnails so
+  // they decode fast and don't flash/repaint on scroll. Non-Shopify URLs are returned unchanged.
+  const cdnThumb = useCallback((url: string, size: number) => {
+    if (!url || !/cdn\.shopify\.com/i.test(url)) return url;
+    const sep = url.includes('?') ? '&' : '?';
+    return `${url}${sep}width=${size}&height=${size}&crop=center`;
+  }, []);
 
   const saveFabricImage = useCallback(async () => {
     if (!fabricImageEdit) return;
@@ -6375,9 +6386,13 @@ function DashboardPageContent() {
                                 {f.imageUrl ? (
                                   <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
                                     <img
-                                      src={f.imageUrl}
+                                      src={cdnThumb(f.imageUrl, 96)}
                                       alt={f.code}
                                       className="fabric-thumb"
+                                      width={46}
+                                      height={46}
+                                      loading="lazy"
+                                      decoding="async"
                                       onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })}
                                     />
                                     <button type="button" className="fabric-link-btn" onClick={() => setFabricImageEdit({ code: f.code, url: f.imageUrl })}>Edit</button>
@@ -6405,7 +6420,7 @@ function DashboardPageContent() {
                                     onChange={(event) => setFabricThresholdDraft((prev) => ({ ...prev, [f.code]: event.target.value.replace(/[^0-9]/g, '') }))}
                                   />
                                   {fabricThresholdDraft[f.code] !== undefined && Number(fabricThresholdDraft[f.code] || 0) !== f.threshold ? (
-                                    <button type="button" className="ghost-btn" disabled={fabricSavingCode === f.code} onClick={() => void saveFabricThreshold(f.code)}>Save</button>
+                                    <button type="button" className="ghost-btn" disabled={!!fabricBusy[f.code]} onClick={() => void saveFabricThreshold(f.code)}>Save</button>
                                   ) : null}
                                 </div>
                               </td>
@@ -6419,7 +6434,7 @@ function DashboardPageContent() {
                                     value={fabricRestockDraft[f.code] ?? ''}
                                     onChange={(event) => setFabricRestockDraft((prev) => ({ ...prev, [f.code]: event.target.value.replace(/[^0-9]/g, '') }))}
                                   />
-                                  <button type="button" className="solid-btn" disabled={fabricSavingCode === f.code} onClick={() => void restockFabric(f.code)}>Add</button>
+                                  <button type="button" className="solid-btn" disabled={!!fabricBusy[f.code]} onClick={() => void restockFabric(f.code)}>Add</button>
                                 </div>
                               </td>
                             </tr>
@@ -6448,7 +6463,7 @@ function DashboardPageContent() {
                           <tr key={f.code} className="fabric-low-row">
                             <td>
                               {f.imageUrl ? (
-                                <img src={f.imageUrl} alt={f.code} className="fabric-thumb" onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })} />
+                                <img src={cdnThumb(f.imageUrl, 96)} alt={f.code} className="fabric-thumb" width={46} height={46} loading="lazy" decoding="async" onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })} />
                               ) : '—'}
                             </td>
                             <td style={{ fontWeight: 700 }}>{f.code}</td>
@@ -6494,7 +6509,7 @@ function DashboardPageContent() {
                         <tr key={p.productCode}>
                           <td>
                             {p.imageUrl ? (
-                              <img src={p.imageUrl} alt={p.productCode} className="fabric-thumb" onClick={() => setFabricImageZoom({ url: p.imageUrl, label: p.productTitle || p.productCode })} />
+                              <img src={cdnThumb(p.imageUrl, 96)} alt={p.productCode} className="fabric-thumb" width={46} height={46} loading="lazy" decoding="async" onClick={() => setFabricImageZoom({ url: p.imageUrl, label: p.productTitle || p.productCode })} />
                             ) : '—'}
                           </td>
                           <td>{p.productTitle}</td>

@@ -1617,3 +1617,19 @@ Made fabric requirements populate automatically (the deduction's missing input):
   auto-create + no-clobber + Used-By aggregate confirmed in a rolled-back transaction. Build clean.
 > Note: only ~1/60 recent sampled products had the metafield set at build time; as the client fills
 > more, the sync records them automatically. Deduction fires once a product's requirements exist.
+
+### 30.2 Fabric Inventory performance + UX (2026-06-14)
+
+- **Load speed**: `listFabricsWithAggregatesFromDb` Total-Orders query now filters server-side to
+  deducted items only (`raw->>'fabricDeducted'='true'`), backed by new partial index
+  `idx_indubindu_items_fabric_deducted` — was pulling the whole active-WIP slice cross-region.
+  Migration `20260614170000_fabric_perf.sql`.
+- **Restock latency**: `restock_indubindu_fabric` RPC now RETURNS the new (total, current) → single
+  round-trip (was rpc + select).
+- **Parallel restock (like Inventory)**: per-code busy map `fabricBusy` (replaced the single
+  `fabricSavingCode`); restock clears the row input immediately and saves independently, so the
+  manager can fire Add on many rows back-to-back and they save concurrently. Threshold save uses the
+  same per-code busy state.
+- **Scroll smoothness**: table thumbnails now request a small center-cropped Shopify CDN variant
+  (`?width=96&height=96&crop=center`) with `loading=lazy` + `decoding=async` + fixed 46×46 dims —
+  fixes the white-block flashing from decoding full-size images on scroll. Zoom uses the original.

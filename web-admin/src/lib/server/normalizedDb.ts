@@ -4268,13 +4268,15 @@ export async function listFabricsWithAggregatesFromDb(): Promise<FabricStock[] |
   // Total Orders: distinct active orders that have already consumed each fabric. Only items currently
   // in manufacturing AND already deducted matter — a small slice of the (large) order_items table.
   const ordersMap = new Map<string, Set<string>>();
+  // Server-side filter to ONLY items that have already consumed fabric (backed by the partial index
+  // idx_indubindu_items_fabric_deducted) — so we transfer a handful of rows, not the whole WIP slice.
   const { data: wipRows, error: wipError } = await supabase
     .from('indubindu_order_items')
-    .select('order_id, deducted:raw->fabricDeducted, deductions:raw->fabricDeductions')
-    .in('workflow_status', LOCAL_MANUFACTURING_STAGES);
+    .select('order_id, deductions:raw->fabricDeductions')
+    .in('workflow_status', LOCAL_MANUFACTURING_STAGES)
+    .filter('raw->>fabricDeducted', 'eq', 'true');
   if (wipError && !okTableMissing(wipError)) throw new Error(wipError.message);
   for (const row of wipRows || []) {
-    if ((row as any).deducted !== true) continue;
     const deds = Array.isArray((row as any).deductions) ? (row as any).deductions : [];
     for (const d of deds) {
       const code = normalizeText(d?.fabric_code);
@@ -4328,26 +4330,42 @@ export async function restockFabricInDb(code: string, amount: number): Promise<F
   if (!(amount > 0)) throw new Error('Restock amount must be greater than zero.');
   const now = new Date().toISOString();
 
-  const { error } = await supabase.rpc('restock_indubindu_fabric', { p_code: target, p_amount: amount });
-  if (error) {
-    if (!/function .* does not exist|schema cache/i.test(error.message || '')) {
-      if (!okTableMissing(error)) throw new Error(error.message);
-    } else {
-      const { data: rows, error: readError } = await supabase
-        .from('indubindu_fabrics').select('total_added, current_amount').eq('code', target).limit(1);
-      if (readError) throw new Error(readError.message);
-      if (!rows?.length) throw new Error('Fabric not found.');
-      const { error: updError } = await supabase
-        .from('indubindu_fabrics')
-        .update({
-          total_added: Number(rows[0].total_added || 0) + amount,
-          current_amount: Number(rows[0].current_amount || 0) + amount,
-          updated_at: now,
-        })
-        .eq('code', target);
-      if (updError) throw new Error(updError.message);
+  // Fast path: the RPC returns the new totals, so a restock is a single round-trip.
+  const { data, error } = await supabase.rpc('restock_indubindu_fabric', { p_code: target, p_amount: amount });
+  if (!error) {
+    const row = Array.isArray(data) ? data[0] : data;
+    if (row && row.total_added !== undefined) {
+      return {
+        code: target,
+        imageUrl: '',
+        total: Number(row.total_added) || 0,
+        current: Number(row.current_amount) || 0,
+        threshold: 0,
+        unit: 'meters',
+        totalOrders: 0,
+        usedByCount: 0,
+      };
     }
+    // RPC succeeded but returned nothing (older void signature) — read the row back.
+    return readFabricStock(target);
   }
+  if (okTableMissing(error)) return null;
+  if (!/function .* does not exist|schema cache/i.test(error.message || '')) throw new Error(error.message);
+
+  // Fallback: RPC missing — read-modify-write.
+  const { data: rows, error: readError } = await supabase
+    .from('indubindu_fabrics').select('total_added, current_amount').eq('code', target).limit(1);
+  if (readError) throw new Error(readError.message);
+  if (!rows?.length) throw new Error('Fabric not found.');
+  const { error: updError } = await supabase
+    .from('indubindu_fabrics')
+    .update({
+      total_added: Number(rows[0].total_added || 0) + amount,
+      current_amount: Number(rows[0].current_amount || 0) + amount,
+      updated_at: now,
+    })
+    .eq('code', target);
+  if (updError) throw new Error(updError.message);
   return readFabricStock(target);
 }
 
