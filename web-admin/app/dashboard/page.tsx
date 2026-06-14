@@ -659,6 +659,7 @@ const WORKBENCH_ORDER_PAGE_SIZE = 50;
 const READY_INVENTORY_PAGE_SIZE = 12;
 const SHIPMENT_PAGE_SIZE = 50;
 const WAGES_PAGE_SIZE = 100;
+const FABRIC_PAGE_SIZE = 25;
 const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
@@ -1107,6 +1108,8 @@ function DashboardPageContent() {
   const [fabricImageZoom, setFabricImageZoom] = useState<{ url: string; label: string } | null>(null);
   const [fabricImageEdit, setFabricImageEdit] = useState<{ code: string; url: string } | null>(null);
   const [fabricSyncingRules, setFabricSyncingRules] = useState(false);
+  const [fabricSearch, setFabricSearch] = useState('');
+  const [fabricPage, setFabricPage] = useState(1);
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
   // canonical key → original Shopify product-type label (shown verbatim for clarity)
   const [wagesProductTypeLabels, setWagesProductTypeLabels] = useState<Record<string, string>>({});
@@ -1304,6 +1307,16 @@ function DashboardPageContent() {
       setFabricSyncingRules(false);
     }
   }, [stateId, showNotice, loadFabrics]);
+
+  const fabricFiltered = useMemo(() => {
+    const q = fabricSearch.trim().toLowerCase();
+    return q ? fabricList.filter((f) => f.code.toLowerCase().includes(q)) : fabricList;
+  }, [fabricList, fabricSearch]);
+  const fabricWarnings = useMemo(() => fabricFiltered.filter((f) => f.current < f.threshold), [fabricFiltered]);
+  const fabricActiveList = fabricTab === 'warnings' ? fabricWarnings : fabricFiltered;
+  const fabricPageCount = Math.max(1, Math.ceil(fabricActiveList.length / FABRIC_PAGE_SIZE));
+  const fabricPageRows = fabricActiveList.slice((Math.min(fabricPage, fabricPageCount) - 1) * FABRIC_PAGE_SIZE, (Math.min(fabricPage, fabricPageCount) - 1) * FABRIC_PAGE_SIZE + FABRIC_PAGE_SIZE);
+  useEffect(() => { setFabricPage(1); }, [fabricTab, fabricSearch]);
 
   // Clear all searches and URL q parameter when switching tabs
   useEffect(() => {
@@ -6319,9 +6332,16 @@ function DashboardPageContent() {
                 <div style={{ padding: '12px 20px 0', display: 'flex', gap: '8px', borderBottom: '1px solid var(--line)', alignItems: 'center' }}>
                   <button type="button" className={`tab-btn${fabricTab === 'fabrics' ? ' active' : ''}`} onClick={() => setFabricTab('fabrics')}>Fabrics</button>
                   <button type="button" className={`tab-btn${fabricTab === 'warnings' ? ' active' : ''}`} onClick={() => setFabricTab('warnings')}>
-                    Warnings{fabricList.filter((f) => f.current < f.threshold).length ? ` (${fabricList.filter((f) => f.current < f.threshold).length})` : ''}
+                    Warnings{fabricWarnings.length ? ` (${fabricWarnings.length})` : ''}
                   </button>
-                  <button type="button" className="ghost-btn" style={{ marginLeft: 'auto' }} onClick={() => void refreshFabricRules()} disabled={fabricSyncingRules}>
+                  <input
+                    className="search-input"
+                    style={{ marginLeft: 'auto', maxWidth: 200 }}
+                    placeholder="Search fabric code"
+                    value={fabricSearch}
+                    onChange={(event) => setFabricSearch(event.target.value)}
+                  />
+                  <button type="button" className="ghost-btn" onClick={() => void refreshFabricRules()} disabled={fabricSyncingRules}>
                     {fabricSyncingRules ? 'Syncing rules…' : 'Sync fabric rules'}
                   </button>
                   <button type="button" className="ghost-btn" onClick={() => void loadFabrics()} disabled={fabricLoading}>
@@ -6347,7 +6367,7 @@ function DashboardPageContent() {
                         </tr>
                       </thead>
                       <tbody>
-                        {fabricList.map((f) => {
+                        {fabricPageRows.map((f) => {
                           const low = f.current < f.threshold;
                           return (
                             <tr key={f.code} className={low ? 'fabric-low-row' : ''}>
@@ -6405,8 +6425,8 @@ function DashboardPageContent() {
                             </tr>
                           );
                         })}
-                        {!fabricList.length ? (
-                          <tr><td colSpan={8} className="empty-text">No fabrics found.</td></tr>
+                        {!fabricActiveList.length ? (
+                          <tr><td colSpan={8} className="empty-text">{fabricSearch.trim() ? 'No fabrics match your search.' : 'No fabrics found.'}</td></tr>
                         ) : null}
                       </tbody>
                     </table>
@@ -6424,7 +6444,7 @@ function DashboardPageContent() {
                         </tr>
                       </thead>
                       <tbody>
-                        {fabricList.filter((f) => f.current < f.threshold).map((f) => (
+                        {fabricPageRows.map((f) => (
                           <tr key={f.code} className="fabric-low-row">
                             <td>
                               {f.imageUrl ? (
@@ -6437,13 +6457,21 @@ function DashboardPageContent() {
                             <td className="fabric-low" style={{ fontWeight: 700 }}>{(f.threshold - f.current).toLocaleString('en-IN')}</td>
                           </tr>
                         ))}
-                        {!fabricList.filter((f) => f.current < f.threshold).length ? (
-                          <tr><td colSpan={5} className="empty-text">No fabrics below threshold. 🎉</td></tr>
+                        {!fabricActiveList.length ? (
+                          <tr><td colSpan={5} className="empty-text">{fabricSearch.trim() ? 'No matching fabrics below threshold.' : 'No fabrics below threshold. 🎉'}</td></tr>
                         ) : null}
                       </tbody>
                     </table>
                   </div>
                 )}
+
+                {!fabricLoading && fabricActiveList.length > FABRIC_PAGE_SIZE ? (
+                  <div className="pager-row">
+                    <button className="ghost-btn" onClick={() => setFabricPage((prev) => Math.max(1, prev - 1))} disabled={fabricPage <= 1}>Previous</button>
+                    <span>Page {Math.min(fabricPage, fabricPageCount)} / {fabricPageCount} • {fabricActiveList.length.toLocaleString('en-IN')} fabrics</span>
+                    <button className="ghost-btn" onClick={() => setFabricPage((prev) => Math.min(fabricPageCount, prev + 1))} disabled={fabricPage >= fabricPageCount}>Next</button>
+                  </div>
+                ) : null}
               </section>
             ) : null}
           </div>
