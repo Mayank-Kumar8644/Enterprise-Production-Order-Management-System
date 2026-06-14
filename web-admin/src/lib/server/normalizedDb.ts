@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
-import type { AppState, DashboardStats, Order, ReadyInventory, User } from './domain';
+import type { AppState, DashboardStats, FabricStock, FabricUsedByProduct, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
 import { getWorkerItemEarningRate } from './state';
@@ -4012,6 +4012,21 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     rawPatch.stageTimeline = pendingTimeline;
   }
 
+  // Fabric deduction: when an item is sent for stitching (inCutting -> readyForStitching), consume the
+  // meters its product requires (see fabric.md v2). One-time, guarded by raw.fabricDeducted. The
+  // requirement lookup here is read-only; the actual stock decrement runs AFTER the item write (below)
+  // so a fabric hiccup can never block the worker's scan. Items fulfilled from ready-made stock skip
+  // cutting entirely, so they never reach this edge — no special-casing needed.
+  let pendingFabricDeductions: Array<{ fabric_code: string; amount: number }> | null = null;
+  if (stageChanged && pendingStage === 'readyForStitching' && getRawObject(existing).fabricDeducted !== true) {
+    const deductions = await lookupFabricDeductionsForItem(existing);
+    if (deductions && deductions.length) {
+      pendingFabricDeductions = deductions;
+      rawPatch.fabricDeducted = true;
+      rawPatch.fabricDeductions = deductions;
+    }
+  }
+
   patch.updated_at = now;
   patch.raw = mergeRaw(existing.raw, rawPatch);
 
@@ -4085,6 +4100,11 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
   }
+  // Stock decrement happens only after the item write succeeded (so the fabricDeducted flag is durable
+  // and double-deduction is impossible). Best-effort: a fabric error never throws out of a worker scan.
+  if (pendingFabricDeductions && pendingFabricDeductions.length) {
+    await applyFabricDecrements(pendingFabricDeductions, now);
+  }
   if (source.itemNotes !== undefined) {
     const parentSku = normalizeText(currentRaw.parentSku) || normalizeText(existing.product_code);
     if (/^KS\d{1,3}[A-Z]\d{2,5}D$/.test(parentSku)) {
@@ -4141,6 +4161,288 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     }),
   ]);
   return data ? mapDbItem(data) : null;
+}
+
+// ----------------------------------------------------------------------------------------------
+// Fabric Inventory (see fabric.md v2)
+// ----------------------------------------------------------------------------------------------
+
+// Read-only: resolve the meters each fabric this item's product requires. Join on the catalog code
+// the item carries (product_code), which is what the requirements catalog is keyed by. Returns null
+// when the item has no product code or its product has no fabric requirement (so deduction no-ops).
+async function lookupFabricDeductionsForItem(existing: any): Promise<Array<{ fabric_code: string; amount: number }> | null> {
+  if (!supabase) return null;
+  const productCode = normalizeText(existing?.product_code) || extractCatalogCode(existing?.product_name);
+  if (!productCode) return null;
+  try {
+    const { data, error } = await supabase
+      .from('indubindu_product_fabric_requirements')
+      .select('requirements')
+      .eq('product_code', productCode)
+      .limit(1);
+    if (error) {
+      if (okTableMissing(error)) return null;
+      throw new Error(error.message);
+    }
+    const reqs = data?.[0]?.requirements;
+    if (!Array.isArray(reqs) || !reqs.length) return null;
+    const qty = Math.max(1, Number(existing?.quantity) || 1);
+    return reqs
+      .map((r: any) => ({
+        fabric_code: normalizeText(r?.fabric_code),
+        amount: (Number(r?.meters_per_piece) || 0) * qty,
+      }))
+      .filter((d: { fabric_code: string; amount: number }) => d.fabric_code && d.amount > 0);
+  } catch {
+    // Never let a fabric lookup failure block a worker's stitching transition.
+    return null;
+  }
+}
+
+// Best-effort stock decrement via the atomic RPC, with a read-modify-write fallback if the RPC is
+// missing. Swallows all errors — fabric accounting must never break the manufacturing workflow.
+async function applyFabricDecrements(deductions: Array<{ fabric_code: string; amount: number }>, now: string): Promise<void> {
+  if (!supabase) return;
+  for (const { fabric_code, amount } of deductions) {
+    try {
+      const { error } = await supabase.rpc('decrement_indubindu_fabric', { p_code: fabric_code, p_amount: amount });
+      if (error) {
+        if (!/function .* does not exist|schema cache/i.test(error.message || '')) {
+          if (!okTableMissing(error)) throw new Error(error.message);
+          continue;
+        }
+        const { data: rows } = await supabase.from('indubindu_fabrics').select('current_amount').eq('code', fabric_code).limit(1);
+        if (!rows?.length) continue;
+        await supabase
+          .from('indubindu_fabrics')
+          .update({ current_amount: Number(rows[0].current_amount || 0) - amount, updated_at: now })
+          .eq('code', fabric_code);
+      }
+    } catch {
+      // ignore — surfaced later via the Fabric Inventory table / Warnings tab.
+    }
+  }
+}
+
+// Lists every active fabric with its read-computed aggregates (Total Orders + Used By count).
+export async function listFabricsWithAggregatesFromDb(): Promise<FabricStock[] | null> {
+  getSupabase();
+  if (!supabase) return null;
+
+  const { data: fabricRows, error } = await supabase
+    .from('indubindu_fabrics')
+    .select('code, image_url, total_added, current_amount, threshold, unit')
+    .eq('is_active', true)
+    .order('code', { ascending: true });
+  if (error) {
+    if (okTableMissing(error)) return [];
+    throw new Error(error.message);
+  }
+  const fabrics = fabricRows || [];
+
+  // Used By: distinct products per fabric code, from the requirements catalog.
+  const usedByMap = new Map<string, Set<string>>();
+  const { data: reqRows, error: reqError } = await supabase
+    .from('indubindu_product_fabric_requirements')
+    .select('product_code, requirements');
+  if (reqError && !okTableMissing(reqError)) throw new Error(reqError.message);
+  for (const row of reqRows || []) {
+    const reqs = Array.isArray(row.requirements) ? row.requirements : [];
+    for (const r of reqs) {
+      const code = normalizeText(r?.fabric_code);
+      if (!code) continue;
+      if (!usedByMap.has(code)) usedByMap.set(code, new Set());
+      usedByMap.get(code)!.add(normalizeText(row.product_code));
+    }
+  }
+
+  // Total Orders: distinct active orders that have already consumed each fabric. Only items currently
+  // in manufacturing AND already deducted matter — a small slice of the (large) order_items table.
+  const ordersMap = new Map<string, Set<string>>();
+  const { data: wipRows, error: wipError } = await supabase
+    .from('indubindu_order_items')
+    .select('order_id, deducted:raw->fabricDeducted, deductions:raw->fabricDeductions')
+    .in('workflow_status', LOCAL_MANUFACTURING_STAGES);
+  if (wipError && !okTableMissing(wipError)) throw new Error(wipError.message);
+  for (const row of wipRows || []) {
+    if ((row as any).deducted !== true) continue;
+    const deds = Array.isArray((row as any).deductions) ? (row as any).deductions : [];
+    for (const d of deds) {
+      const code = normalizeText(d?.fabric_code);
+      if (!code) continue;
+      if (!ordersMap.has(code)) ordersMap.set(code, new Set());
+      ordersMap.get(code)!.add(normalizeText((row as any).order_id));
+    }
+  }
+
+  return fabrics.map((f: any) => ({
+    code: f.code,
+    imageUrl: normalizeText(f.image_url),
+    total: Number(f.total_added) || 0,
+    current: Number(f.current_amount) || 0,
+    threshold: Number(f.threshold) || 0,
+    unit: normalizeText(f.unit) || 'meters',
+    totalOrders: ordersMap.get(f.code)?.size || 0,
+    usedByCount: usedByMap.get(f.code)?.size || 0,
+  }));
+}
+
+// The "Used By" products page for one fabric: the distinct products that require it.
+export async function getFabricUsedByProductsFromDb(code: string): Promise<FabricUsedByProduct[] | null> {
+  getSupabase();
+  if (!supabase) return null;
+  const target = normalizeText(code);
+  if (!target) return [];
+  const { data, error } = await supabase
+    .from('indubindu_product_fabric_requirements')
+    .select('product_code, product_title, image_url, requirements');
+  if (error) {
+    if (okTableMissing(error)) return [];
+    throw new Error(error.message);
+  }
+  return (data || [])
+    .filter((row: any) => (Array.isArray(row.requirements) ? row.requirements : [])
+      .some((r: any) => normalizeText(r?.fabric_code) === target))
+    .map((row: any) => ({
+      productCode: normalizeText(row.product_code),
+      productTitle: normalizeText(row.product_title) || normalizeText(row.product_code),
+      imageUrl: normalizeText(row.image_url),
+    }));
+}
+
+// Restock: add the amount to BOTH total and current (atomic RPC + RMW fallback).
+export async function restockFabricInDb(code: string, amount: number): Promise<FabricStock | null> {
+  getSupabase();
+  if (!supabase) return null;
+  const target = normalizeText(code);
+  if (!target) throw new Error('Fabric code is required.');
+  if (!(amount > 0)) throw new Error('Restock amount must be greater than zero.');
+  const now = new Date().toISOString();
+
+  const { error } = await supabase.rpc('restock_indubindu_fabric', { p_code: target, p_amount: amount });
+  if (error) {
+    if (!/function .* does not exist|schema cache/i.test(error.message || '')) {
+      if (!okTableMissing(error)) throw new Error(error.message);
+    } else {
+      const { data: rows, error: readError } = await supabase
+        .from('indubindu_fabrics').select('total_added, current_amount').eq('code', target).limit(1);
+      if (readError) throw new Error(readError.message);
+      if (!rows?.length) throw new Error('Fabric not found.');
+      const { error: updError } = await supabase
+        .from('indubindu_fabrics')
+        .update({
+          total_added: Number(rows[0].total_added || 0) + amount,
+          current_amount: Number(rows[0].current_amount || 0) + amount,
+          updated_at: now,
+        })
+        .eq('code', target);
+      if (updError) throw new Error(updError.message);
+    }
+  }
+  return readFabricStock(target);
+}
+
+// Manager edits: threshold (and optionally image / active flag). Never touches total/current.
+export async function patchFabricInDb(
+  code: string,
+  patch: { threshold?: unknown; imageUrl?: unknown; isActive?: unknown },
+): Promise<FabricStock | null> {
+  getSupabase();
+  if (!supabase) return null;
+  const target = normalizeText(code);
+  if (!target) throw new Error('Fabric code is required.');
+  const update: Record<string, any> = { updated_at: new Date().toISOString() };
+  if (patch.threshold !== undefined) update.threshold = Math.max(0, Number(patch.threshold) || 0);
+  if (patch.imageUrl !== undefined) update.image_url = normalizeText(patch.imageUrl);
+  if (patch.isActive !== undefined) update.is_active = Boolean(patch.isActive);
+  const { data, error } = await supabase
+    .from('indubindu_fabrics').update(update).eq('code', target).select('code').maybeSingle();
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+  if (!data) return null;
+  return readFabricStock(target);
+}
+
+// Excel master import: upsert fabric rows (code + image, and optionally seed stock). Re-import never
+// clobbers existing current/total unless the row explicitly provides them.
+export async function upsertFabricsInDb(rows: Array<Record<string, any>>): Promise<number> {
+  getSupabase();
+  if (!supabase) return 0;
+  const now = new Date().toISOString();
+  const payload = (rows || [])
+    .map((row) => {
+      const code = normalizeText(row?.code) || normalizeText(row?.fabric_code);
+      if (!code) return null;
+      const entry: Record<string, any> = { code, updated_at: now };
+      if (row?.imageUrl !== undefined || row?.image_url !== undefined) entry.image_url = normalizeText(row.imageUrl ?? row.image_url);
+      if (row?.total !== undefined || row?.total_added !== undefined) entry.total_added = Number(row.total ?? row.total_added) || 0;
+      if (row?.current !== undefined || row?.current_amount !== undefined) entry.current_amount = Number(row.current ?? row.current_amount) || 0;
+      if (row?.threshold !== undefined) entry.threshold = Number(row.threshold) || 0;
+      return entry;
+    })
+    .filter(Boolean) as Record<string, any>[];
+  if (!payload.length) return 0;
+  const { error } = await supabase.from('indubindu_fabrics').upsert(payload, { onConflict: 'code' });
+  if (error && !okTableMissing(error)) throw new Error(error.message);
+  return payload.length;
+}
+
+// Backfill / metafield import: upsert per-product fabric requirements (keyed by catalog code).
+export async function upsertProductFabricRequirementsInDb(rows: Array<Record<string, any>>): Promise<number> {
+  getSupabase();
+  if (!supabase) return 0;
+  const now = new Date().toISOString();
+  const payload = (rows || [])
+    .map((row) => {
+      const productCode = normalizeText(row?.product_code) || extractCatalogCode(row?.sku);
+      if (!productCode) return null;
+      const requirements = (Array.isArray(row?.requirements) ? row.requirements : [])
+        .map((r: any) => ({
+          fabric_code: normalizeText(r?.fabric_code ?? r?.code),
+          meters_per_piece: Number(r?.meters_per_piece ?? r?.quantity_per_unit ?? r?.quantity ?? r?.amount) || 0,
+        }))
+        .filter((r: { fabric_code: string; meters_per_piece: number }) => r.fabric_code && r.meters_per_piece > 0);
+      return {
+        product_code: productCode,
+        product_id: normalizeText(row?.product_id),
+        product_title: normalizeText(row?.product_title),
+        image_url: normalizeText(row?.image_url ?? row?.imageUrl),
+        requirements,
+        source: normalizeText(row?.source) || 'import',
+        updated_at: now,
+      };
+    })
+    .filter(Boolean) as Record<string, any>[];
+  if (!payload.length) return 0;
+  const { error } = await supabase.from('indubindu_product_fabric_requirements').upsert(payload, { onConflict: 'product_code' });
+  if (error && !okTableMissing(error)) throw new Error(error.message);
+  return payload.length;
+}
+
+async function readFabricStock(code: string): Promise<FabricStock | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('indubindu_fabrics')
+    .select('code, image_url, total_added, current_amount, threshold, unit')
+    .eq('code', code)
+    .maybeSingle();
+  if (error) {
+    if (okTableMissing(error)) return null;
+    throw new Error(error.message);
+  }
+  if (!data) return null;
+  return {
+    code: data.code,
+    imageUrl: normalizeText(data.image_url),
+    total: Number(data.total_added) || 0,
+    current: Number(data.current_amount) || 0,
+    threshold: Number(data.threshold) || 0,
+    unit: normalizeText(data.unit) || 'meters',
+    totalOrders: 0,
+    usedByCount: 0,
+  };
 }
 
 export async function bulkRouteItemsInDb(requests: Array<Record<string, any>>) {

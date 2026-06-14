@@ -1566,3 +1566,33 @@ Both items the owner approved in §29.5 are done:
   Dhruv Patil (id 7) so he can pick up the rework. Wage trigger rebuilt → Harish now has ₹10 QC + ₹10
   rejection bonus = ₹20 (today), Dhruv keeps ₹200 stitching. Item is consistent again.
 > No app change → no APK. Web/DB only; deploy via push (DO auto-deploy).
+
+## 30. Session 2026-06-14 — Fabric Inventory (built; see fabric.md v2)
+
+Implemented the Fabric Inventory feature (plan in `fabric.md` v2). Web + DB only — no app change, no APK.
+
+- **Migration** `web-admin/supabase/migrations/20260614120000_fabric_inventory.sql` (applied live):
+  - `indubindu_fabrics` (code PK, image_url, total_added, current_amount, threshold, unit, is_active) —
+    the master + live stock; `current_amount` MAY go negative (deficit shown in Warnings; never blocks).
+  - `indubindu_product_fabric_requirements` (product_code PK, requirements jsonb `[{fabric_code,
+    meters_per_piece}]`, product_title/image_url for the Used-By page) — currently EMPTY → deduction inert.
+  - RPCs `restock_indubindu_fabric` (adds to total+current) and `decrement_indubindu_fabric` (lowers
+    current; no clamp). Both verified live (3079: 100/100 → 150/130 on +50/−20, rolled back).
+  - Seeded **398 fabrics** from the client's "Fabric Upload Sheet.xlsx" (Total=Current=Quantity=100,
+    images from the sheet). Join key is **Fabric Code** (Fabric Id ignored).
+- **Deduction hook** in `normalizedDb.ts` `updateItemInDb`: on `inCutting → readyForStitching`, look up
+  requirements by the item's `product_code`, set `raw.fabricDeducted`+`raw.fabricDeductions` in the same
+  write (idempotent guard), then decrement stock AFTER the item write (best-effort, never throws → a
+  fabric issue can't block a worker scan). Ready-made-stock items skip cutting so never deduct.
+- **API**: `GET/PATCH /api/fabric` (list+aggregates / threshold edit), `POST /api/fabric/restock`,
+  `GET /api/fabric/[code]/products` (Used By), `POST /api/fabric/catalog` (Excel master import),
+  `POST /api/fabric/requirements` (requirements backfill). All admin/manager-gated.
+- **UI** (`app/dashboard/page.tsx`): enabled the previously-disabled "Fabric" nav tab; two sub-tabs
+  **Fabrics** (Photo · Code · Total · Current · Total Orders · Used By · Threshold · Restock) and
+  **Warnings** (current < threshold). Used-By count is clickable → products modal (Photo·Name·SKU).
+  Tapping any fabric/product image opens an enlarged zoom box. Inline threshold edit + per-row restock.
+- **Aggregates** computed on read: Total Orders = distinct active orders with a deducted item using the
+  fabric (over the manufacturing-stage slice only); Used By = distinct products in the requirements catalog.
+> Pending (deferred): backfill `indubindu_product_fabric_requirements` from the Shopify metafield
+> `manufacturing.fabric_requirements` (currently 0 products populated) so deduction actually fires.
+> Build verified (`next build`), migration applied live.

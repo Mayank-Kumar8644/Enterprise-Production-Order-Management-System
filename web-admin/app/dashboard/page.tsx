@@ -9,7 +9,7 @@ import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
 import { displayCatalogCode, displaySizeLabel, sortSizes } from '@/lib/client/catalog';
 import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
-import type { DashboardStats, FabricInventory, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
+import type { DashboardStats, FabricInventory, FabricStock, FabricUsedByProduct, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
 import * as XLSX from 'xlsx';
 import { createClient } from '@supabase/supabase-js';
@@ -1096,6 +1096,15 @@ function DashboardPageContent() {
   const [exportingWages, setExportingWages] = useState(false);
   const [showWagesRatesConfig, setShowWagesRatesConfig] = useState(false);
   const [wagesConfigTab, setWagesConfigTab] = useState<'stitching' | 'cutting' | 'qc' | 'rejection'>('stitching');
+  // Fabric Inventory (see fabric.md v2)
+  const [fabricTab, setFabricTab] = useState<'fabrics' | 'warnings'>('fabrics');
+  const [fabricList, setFabricList] = useState<FabricStock[]>([]);
+  const [fabricLoading, setFabricLoading] = useState(false);
+  const [fabricThresholdDraft, setFabricThresholdDraft] = useState<Record<string, string>>({});
+  const [fabricRestockDraft, setFabricRestockDraft] = useState<Record<string, string>>({});
+  const [fabricSavingCode, setFabricSavingCode] = useState<string | null>(null);
+  const [fabricUsedByModal, setFabricUsedByModal] = useState<{ code: string; products: FabricUsedByProduct[]; loading: boolean } | null>(null);
+  const [fabricImageZoom, setFabricImageZoom] = useState<{ url: string; label: string } | null>(null);
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
   // canonical key → original Shopify product-type label (shown verbatim for clarity)
   const [wagesProductTypeLabels, setWagesProductTypeLabels] = useState<Record<string, string>>({});
@@ -1195,7 +1204,6 @@ function DashboardPageContent() {
   }, []);
 
   const navigateTab = useCallback((tab: ViewTab) => {
-    if (tab === 'fabric') return;
     setViewTab(tab);
     const params = new URLSearchParams();
     if (tab !== 'home') params.set('tab', tab);
@@ -1203,6 +1211,71 @@ function DashboardPageContent() {
     const path = query ? `/dashboard?${query}` : '/dashboard';
     router.push(path);
   }, [router]);
+
+  // ---- Fabric Inventory (see fabric.md v2) ----
+  const loadFabrics = useCallback(async () => {
+    setFabricLoading(true);
+    try {
+      const data = await apiGet<{ fabrics: FabricStock[] }>('/api/fabric', stateId);
+      setFabricList(Array.isArray(data?.fabrics) ? data.fabrics : []);
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to load fabric inventory.', { durationMs: 5000 });
+    } finally {
+      setFabricLoading(false);
+    }
+  }, [stateId, showNotice]);
+
+  // Lazily load the list the first time the Fabric tab is opened (and refresh on each open).
+  useEffect(() => {
+    if (viewTab === 'fabric') void loadFabrics();
+  }, [viewTab, loadFabrics]);
+
+  const openFabricUsedBy = useCallback(async (code: string) => {
+    setFabricUsedByModal({ code, products: [], loading: true });
+    try {
+      const data = await apiGet<{ products: FabricUsedByProduct[] }>(`/api/fabric/${encodeURIComponent(code)}/products`, stateId);
+      setFabricUsedByModal({ code, products: Array.isArray(data?.products) ? data.products : [], loading: false });
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to load products.', { durationMs: 4000 });
+      setFabricUsedByModal({ code, products: [], loading: false });
+    }
+  }, [stateId, showNotice]);
+
+  const saveFabricThreshold = useCallback(async (code: string) => {
+    const raw = fabricThresholdDraft[code];
+    if (raw === undefined) return;
+    const threshold = Math.max(0, Number(raw) || 0);
+    setFabricSavingCode(code);
+    try {
+      const updated = await apiPatch<FabricStock>('/api/fabric', { code, threshold }, stateId);
+      setFabricList((prev) => prev.map((f) => (f.code === code ? { ...f, threshold: updated.threshold } : f)));
+      setFabricThresholdDraft((prev) => { const next = { ...prev }; delete next[code]; return next; });
+      showNotice('success', `Threshold for ${code} saved.`, { durationMs: 2500 });
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to save threshold.', { durationMs: 4000 });
+    } finally {
+      setFabricSavingCode(null);
+    }
+  }, [fabricThresholdDraft, stateId, showNotice]);
+
+  const restockFabric = useCallback(async (code: string) => {
+    const amount = Number(fabricRestockDraft[code]);
+    if (!(amount > 0)) {
+      showNotice('info', 'Enter an amount greater than zero to restock.', { durationMs: 2500 });
+      return;
+    }
+    setFabricSavingCode(code);
+    try {
+      const updated = await apiPost<FabricStock>('/api/fabric/restock', { code, amount }, stateId);
+      setFabricList((prev) => prev.map((f) => (f.code === code ? { ...f, total: updated.total, current: updated.current } : f)));
+      setFabricRestockDraft((prev) => { const next = { ...prev }; delete next[code]; return next; });
+      showNotice('success', `Added ${amount} to ${code}.`, { durationMs: 2500 });
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to restock fabric.', { durationMs: 4000 });
+    } finally {
+      setFabricSavingCode(null);
+    }
+  }, [fabricRestockDraft, stateId, showNotice]);
 
   // Clear all searches and URL q parameter when switching tabs
   useEffect(() => {
@@ -1836,7 +1909,7 @@ function DashboardPageContent() {
             <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
           ) : null}
           <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
-          <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
+          <button className={viewTab === 'fabric' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('fabric')}>Fabric</button>
         </aside>
 
         <div className="shopify-main">
@@ -5045,7 +5118,7 @@ function DashboardPageContent() {
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
             ) : null}
             <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
-            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
+            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('fabric')}>Fabric</button>
           </aside>
 
           <div className="shopify-main">
@@ -5108,7 +5181,7 @@ function DashboardPageContent() {
               <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
             ) : null}
             <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
-            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active disabled' : 'shopify-nav-btn disabled'} onClick={() => navigateTab('fabric')}>Fabric (Later)</button>
+            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('fabric')}>Fabric</button>
           </aside>
 
           <div className="shopify-main">
@@ -6213,13 +6286,180 @@ function DashboardPageContent() {
             {viewTab === 'fabric' ? (
               <section className="panel shopify-orders-panel">
                 <div className="shopify-section-head">
-                  <h3>Fabric</h3>
+                  <h3>Fabric Inventory</h3>
                 </div>
-                <p className="empty-text">Fabric section is intentionally deferred per final plan. We will implement it in the next phase without changing this workflow.</p>
+                <div style={{ padding: '12px 20px 0', display: 'flex', gap: '8px', borderBottom: '1px solid var(--line)', alignItems: 'center' }}>
+                  <button type="button" className={`tab-btn${fabricTab === 'fabrics' ? ' active' : ''}`} onClick={() => setFabricTab('fabrics')}>Fabrics</button>
+                  <button type="button" className={`tab-btn${fabricTab === 'warnings' ? ' active' : ''}`} onClick={() => setFabricTab('warnings')}>
+                    Warnings{fabricList.filter((f) => f.current < f.threshold).length ? ` (${fabricList.filter((f) => f.current < f.threshold).length})` : ''}
+                  </button>
+                  <button type="button" className="ghost-btn" style={{ marginLeft: 'auto' }} onClick={() => void loadFabrics()} disabled={fabricLoading}>
+                    {fabricLoading ? 'Refreshing…' : 'Refresh'}
+                  </button>
+                </div>
+
+                {fabricLoading && !fabricList.length ? (
+                  <p className="empty-text">Loading fabric inventory…</p>
+                ) : fabricTab === 'fabrics' ? (
+                  <div className="shopify-table-wrap" style={{ marginTop: 12 }}>
+                    <table className="shopify-table">
+                      <thead>
+                        <tr>
+                          <th>Photo</th>
+                          <th>Fabric Code</th>
+                          <th>Total</th>
+                          <th>Current</th>
+                          <th>Total Orders</th>
+                          <th>Used By</th>
+                          <th>Threshold</th>
+                          <th>Restock</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {fabricList.map((f) => {
+                          const low = f.current < f.threshold;
+                          return (
+                            <tr key={f.code} className={low ? 'fabric-low-row' : ''}>
+                              <td>
+                                {f.imageUrl ? (
+                                  <img
+                                    src={f.imageUrl}
+                                    alt={f.code}
+                                    className="fabric-thumb"
+                                    onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })}
+                                  />
+                                ) : '—'}
+                              </td>
+                              <td style={{ fontWeight: 700 }}>{f.code}</td>
+                              <td>{f.total.toLocaleString('en-IN')}</td>
+                              <td className={low ? 'fabric-low' : ''} style={{ fontWeight: 700 }}>{f.current.toLocaleString('en-IN')}</td>
+                              <td>{f.totalOrders.toLocaleString('en-IN')}</td>
+                              <td>
+                                {f.usedByCount > 0 ? (
+                                  <button type="button" className="fabric-link-btn" onClick={() => void openFabricUsedBy(f.code)}>{f.usedByCount}</button>
+                                ) : '0'}
+                              </td>
+                              <td>
+                                <div className="action-row" style={{ gap: 6 }}>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    style={{ maxWidth: 70 }}
+                                    value={fabricThresholdDraft[f.code] ?? String(f.threshold)}
+                                    onChange={(event) => setFabricThresholdDraft((prev) => ({ ...prev, [f.code]: event.target.value.replace(/[^0-9]/g, '') }))}
+                                  />
+                                  {fabricThresholdDraft[f.code] !== undefined && Number(fabricThresholdDraft[f.code] || 0) !== f.threshold ? (
+                                    <button type="button" className="ghost-btn" disabled={fabricSavingCode === f.code} onClick={() => void saveFabricThreshold(f.code)}>Save</button>
+                                  ) : null}
+                                </div>
+                              </td>
+                              <td>
+                                <div className="action-row" style={{ gap: 6 }}>
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    placeholder="+ meters"
+                                    style={{ maxWidth: 80 }}
+                                    value={fabricRestockDraft[f.code] ?? ''}
+                                    onChange={(event) => setFabricRestockDraft((prev) => ({ ...prev, [f.code]: event.target.value.replace(/[^0-9]/g, '') }))}
+                                  />
+                                  <button type="button" className="solid-btn" disabled={fabricSavingCode === f.code} onClick={() => void restockFabric(f.code)}>Add</button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!fabricList.length ? (
+                          <tr><td colSpan={8} className="empty-text">No fabrics found.</td></tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="shopify-table-wrap" style={{ marginTop: 12 }}>
+                    <table className="shopify-table">
+                      <thead>
+                        <tr>
+                          <th>Photo</th>
+                          <th>Fabric Code</th>
+                          <th>Current</th>
+                          <th>Threshold</th>
+                          <th>Short By</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {fabricList.filter((f) => f.current < f.threshold).map((f) => (
+                          <tr key={f.code} className="fabric-low-row">
+                            <td>
+                              {f.imageUrl ? (
+                                <img src={f.imageUrl} alt={f.code} className="fabric-thumb" onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })} />
+                              ) : '—'}
+                            </td>
+                            <td style={{ fontWeight: 700 }}>{f.code}</td>
+                            <td className="fabric-low" style={{ fontWeight: 700 }}>{f.current.toLocaleString('en-IN')}</td>
+                            <td>{f.threshold.toLocaleString('en-IN')}</td>
+                            <td className="fabric-low" style={{ fontWeight: 700 }}>{(f.threshold - f.current).toLocaleString('en-IN')}</td>
+                          </tr>
+                        ))}
+                        {!fabricList.filter((f) => f.current < f.threshold).length ? (
+                          <tr><td colSpan={5} className="empty-text">No fabrics below threshold. 🎉</td></tr>
+                        ) : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </section>
             ) : null}
           </div>
         </section>
+
+        {fabricUsedByModal ? (
+          <div className="modal-overlay" onClick={() => setFabricUsedByModal(null)}>
+            <div className="modal-card" onClick={(event) => event.stopPropagation()} style={{ maxWidth: '640px', width: '92%' }}>
+              <h3>Products using {fabricUsedByModal.code}</h3>
+              {fabricUsedByModal.loading ? (
+                <p className="empty-text">Loading…</p>
+              ) : (
+                <div className="shopify-table-wrap">
+                  <table className="shopify-table" style={{ minWidth: 0 }}>
+                    <thead>
+                      <tr><th>Photo</th><th>Product</th><th>SKU</th></tr>
+                    </thead>
+                    <tbody>
+                      {fabricUsedByModal.products.map((p) => (
+                        <tr key={p.productCode}>
+                          <td>
+                            {p.imageUrl ? (
+                              <img src={p.imageUrl} alt={p.productCode} className="fabric-thumb" onClick={() => setFabricImageZoom({ url: p.imageUrl, label: p.productTitle || p.productCode })} />
+                            ) : '—'}
+                          </td>
+                          <td>{p.productTitle}</td>
+                          <td>{p.productCode}</td>
+                        </tr>
+                      ))}
+                      {!fabricUsedByModal.products.length ? (
+                        <tr><td colSpan={3} className="empty-text">No products are mapped to this fabric yet.</td></tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <div className="action-row">
+                <button className="ghost-btn" onClick={() => setFabricUsedByModal(null)}>Close</button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {fabricImageZoom ? (
+          <div className="modal-overlay" onClick={() => setFabricImageZoom(null)}>
+            <div className="fabric-zoom-card" onClick={(event) => event.stopPropagation()}>
+              <img src={fabricImageZoom.url} alt={fabricImageZoom.label} className="fabric-zoom-img" />
+              <div className="fabric-zoom-caption">{fabricImageZoom.label}</div>
+              <button className="ghost-btn" onClick={() => setFabricImageZoom(null)}>Close</button>
+            </div>
+          </div>
+        ) : null}
 
         {workerProfile ? (
           <div className="modal-overlay" onClick={() => setWorkerProfile(null)}>

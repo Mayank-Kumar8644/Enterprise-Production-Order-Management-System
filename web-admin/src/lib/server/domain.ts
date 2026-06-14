@@ -126,6 +126,25 @@ export type ProductFabricRule = {
   updatedAt: string;
 };
 
+// Fabric Inventory (see fabric.md v2). The live stock row plus its read-computed aggregates.
+export type FabricStock = {
+  code: string;
+  imageUrl: string;
+  total: number;          // cumulative meters added (monotonic)
+  current: number;        // live balance (may be negative)
+  threshold: number;      // low-stock alert level
+  unit: string;
+  totalOrders: number;    // active orders that have already consumed this fabric
+  usedByCount: number;    // distinct products that require this fabric
+};
+
+// One row of the "Used By" products page for a fabric.
+export type FabricUsedByProduct = {
+  productCode: string;
+  productTitle: string;
+  imageUrl: string;
+};
+
 export type QcDecision = {
   approved: boolean;
   rejectionReason?: string;

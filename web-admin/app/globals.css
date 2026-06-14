@@ -2328,3 +2328,58 @@ textarea {
   background: rgba(255, 255, 255, 0.4);
   margin-top: 16px;
 }
+
+/* ---- Fabric Inventory ---- */
+.fabric-thumb {
+  width: 46px;
+  height: 46px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid #edd0d6;
+  background: #fff7f8;
+  cursor: zoom-in;
+  display: block;
+}
+.fabric-low {
+  color: #c0392b;
+}
+.fabric-low-row {
+  background: #fff4f4;
+}
+.fabric-link-btn {
+  background: none;
+  border: none;
+  color: #b14a86;
+  font-weight: 800;
+  font-size: 13px;
+  cursor: pointer;
+  text-decoration: underline;
+  padding: 0;
+}
+.fabric-link-btn:hover {
+  color: #8a3568;
+}
+.fabric-zoom-card {
+  background: #fff9fa;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  max-width: min(560px, 92vw);
+}
+.fabric-zoom-img {
+  width: 100%;
+  max-width: 480px;
+  max-height: 70vh;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid #edd0d6;
+  background: #fff;
+}
+.fabric-zoom-caption {
+  font-weight: 700;
+  color: #6f3e47;
+}
