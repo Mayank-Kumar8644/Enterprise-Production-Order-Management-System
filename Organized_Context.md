@@ -1633,3 +1633,20 @@ Made fabric requirements populate automatically (the deduction's missing input):
 - **Scroll smoothness**: table thumbnails now request a small center-cropped Shopify CDN variant
   (`?width=96&height=96&crop=center`) with `loading=lazy` + `decoding=async` + fixed 46×46 dims —
   fixes the white-block flashing from decoding full-size images on scroll. Zoom uses the original.
+
+### 30.3 Fabric deduction not firing — root cause + fixes (2026-06-14)
+
+Reported: cutting→stitching scan didn't deduct fabric. Diagnosed live: the deduction hook DID fire,
+but there was no requirements row for the product, so nothing to deduct. Two causes + fixes:
+- **Requirements must exist BEFORE the cutting→stitching transition** (deduction reads them at that
+  moment; it does not backfill retroactively). Operational, not a bug.
+- **~8.5k of 250k order items lack `productId` in raw** (older items; metafield was fetched by product
+  id only) — so those products' requirements could never be fetched. Fix: `syncFabricRequirementsForProducts`
+  now has a **SKU-search fallback** — products without a stored productId are resolved via
+  `products(query:"sku:<code> OR …")`, which returns the metafield inline. Both candidate collectors
+  (order-sync + refresh-rules) now record codes even without a gid. Verified: SKU search resolves
+  `KS120J2680D` → recorded requirements 2680×3, 2681×2.5 (live).
+- **Live UI**: added an effect so the open Fabric tab reloads on each dashboard update (realtime/poll),
+  so a deduction appears without a manual Refresh.
+> Note: deduction is per manufacturing item; a product that splits into multiple cut pieces would
+> deduct once per piece — revisit if set-splitting products need single-deduction semantics.

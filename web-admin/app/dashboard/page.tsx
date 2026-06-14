@@ -1235,6 +1235,13 @@ function DashboardPageContent() {
     if (viewTab === 'fabric') void loadFabrics();
   }, [viewTab, loadFabrics]);
 
+  // Auto-refresh the fabric list when the dashboard receives an update (realtime signal / poll) while
+  // the Fabric tab is open, so deductions from a stitching scan appear without a manual Refresh.
+  useEffect(() => {
+    if (viewTab === 'fabric' && payload) void loadFabrics();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [payload]);
+
   const openFabricUsedBy = useCallback(async (code: string) => {
     setFabricUsedByModal({ code, products: [], loading: true });
     try {

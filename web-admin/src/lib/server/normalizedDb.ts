@@ -1137,7 +1137,11 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
       const productGid = normalizeText(lineItem?.productId);
-      if (productCode && productGid && !productCandidates.has(productCode)) productCandidates.set(productCode, productGid);
+      if (productCode) {
+        const existing = productCandidates.get(productCode);
+        // Record the code even without a gid (SKU-search fallback handles it); prefer a gid if found.
+        if (existing === undefined || (!existing && productGid)) productCandidates.set(productCode, productGid);
+      }
       const productionPieces = splitProductionPiecesForCatalogCode(productCode || lineItem?.sku);
       const productionCodes = productionPieces.map(piece => piece.displaySku);
       const pieceCount = Math.max(1, productionPieces.length);
@@ -4553,48 +4557,77 @@ async function syncFabricRequirementsForProducts(candidates: Map<string, string>
   const pending = codes.filter((c) => !knownCodes.has(c)).slice(0, cap);
   if (!pending.length) return 0;
 
-  // gid -> catalog code(s) (a single product can back more than one catalog code).
+  // Split into products that carry a Shopify productId (resolve via nodes()) and those that don't
+  // (older items whose raw lacks productId) — resolved via Shopify SKU search, which returns the
+  // metafield in the same query. Both paths feed the same requirement rows.
   const gidToCodes = new Map<string, string[]>();
+  const noGidCodes: string[] = [];
   for (const code of pending) {
-    const gid = candidates.get(code)!;
-    if (!gidToCodes.has(gid)) gidToCodes.set(gid, []);
-    gidToCodes.get(gid)!.push(code);
-  }
-  const gids = Array.from(gidToCodes.keys());
-
-  const query = `query FabricReq($ids: [ID!]!) {
-    nodes(ids: $ids) {
-      ... on Product {
-        id
-        title
-        featuredImage { url }
-        metafield(namespace: "manufacturing", key: "fabric_requirements") { value }
-      }
+    const gid = candidates.get(code) || '';
+    if (gid) {
+      if (!gidToCodes.has(gid)) gidToCodes.set(gid, []);
+      gidToCodes.get(gid)!.push(code);
+    } else {
+      noGidCodes.push(code);
     }
-  }`;
+  }
 
   const reqRows: Record<string, any>[] = [];
   const stubCodes: string[] = [];
+  const pushProduct = (node: any, codesForNode: string[]) => {
+    if (!node?.id || !codesForNode.length) return;
+    const requirements = parseFabricMetafieldValue(node?.metafield?.value);
+    requirements.forEach((r) => stubCodes.push(r.fabric_code));
+    const title = normalizeText(node?.title);
+    const image = normalizeText(node?.featuredImage?.url);
+    const productIdTail = normalizeText(node.id).replace(/^gid:\/\/shopify\/Product\//, '');
+    for (const code of codesForNode) {
+      reqRows.push({
+        product_code: code,
+        product_id: productIdTail,
+        product_title: title,
+        image_url: image,
+        requirements,                 // may be [] — recorded so the product isn't re-fetched.
+        source: 'shopify-metafield',
+      });
+    }
+  };
+
+  // (a) productId path — batch fetch by gid.
+  const nodesQuery = `query FabricReq($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Product { id title featuredImage { url } metafield(namespace: "manufacturing", key: "fabric_requirements") { value } }
+    }
+  }`;
+  const gids = Array.from(gidToCodes.keys());
   for (let i = 0; i < gids.length; i += 30) {
-    const data = await shopifyAdminGraphQL(query, { ids: gids.slice(i, i + 30) });
-    const nodes = Array.isArray(data?.nodes) ? data.nodes : [];
-    for (const node of nodes) {
-      if (!node?.id) continue;
-      const requirements = parseFabricMetafieldValue(node?.metafield?.value);
-      requirements.forEach((r) => stubCodes.push(r.fabric_code));
-      const title = normalizeText(node?.title);
-      const image = normalizeText(node?.featuredImage?.url);
-      const productIdTail = normalizeText(node.id).replace(/^gid:\/\/shopify\/Product\//, '');
-      for (const code of gidToCodes.get(normalizeText(node.id)) || []) {
-        reqRows.push({
-          product_code: code,
-          product_id: productIdTail,
-          product_title: title,
-          image_url: image,
-          requirements,                 // may be [] — recorded so the product isn't re-fetched.
-          source: 'shopify-metafield',
-        });
+    const data = await shopifyAdminGraphQL(nodesQuery, { ids: gids.slice(i, i + 30) });
+    for (const node of (Array.isArray(data?.nodes) ? data.nodes : [])) {
+      pushProduct(node, gidToCodes.get(normalizeText(node?.id)) || []);
+    }
+  }
+
+  // (b) SKU-search fallback — for products with no stored productId, find them by variant SKU.
+  const skuQuery = `query FabricReqBySku($q: String!) {
+    products(first: 50, query: $q) {
+      nodes { id title featuredImage { url } metafield(namespace: "manufacturing", key: "fabric_requirements") { value } variants(first: 25) { nodes { sku } } }
+    }
+  }`;
+  for (let i = 0; i < noGidCodes.length; i += 20) {
+    const chunk = noGidCodes.slice(i, i + 20);
+    const codeSet = new Set(chunk);
+    const q = chunk.map((cc) => `sku:${cc}`).join(' OR ');
+    const data = await shopifyAdminGraphQL(skuQuery, { q });
+    for (const node of (data?.products?.nodes || [])) {
+      const matched = new Set<string>();
+      for (const v of (node?.variants?.nodes || [])) {
+        const sku = normalizeText(v?.sku);
+        if (!sku) continue;
+        if (codeSet.has(sku)) matched.add(sku);
+        const cc = extractCatalogCode(sku);
+        if (cc && codeSet.has(cc)) matched.add(cc);
       }
+      pushProduct(node, Array.from(matched));
     }
   }
 
@@ -4621,8 +4654,11 @@ export async function refreshFabricRequirementsFromOrders(limit = 400): Promise<
     const rows = (data || []) as any[];
     for (const row of rows) {
       const code = normalizeText(row.product_code);
+      if (!code) continue;
       const gid = normalizeText(row.pid);
-      if (code && gid && !candidates.has(code)) candidates.set(code, gid);
+      // Include codes even without a productId (SKU-search fallback resolves them); prefer a gid.
+      const existing = candidates.get(code);
+      if (existing === undefined || (!existing && gid)) candidates.set(code, gid);
       if (candidates.size >= limit) break;
     }
     if (rows.length < pageSize) break;
