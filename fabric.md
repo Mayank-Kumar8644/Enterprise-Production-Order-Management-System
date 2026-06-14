@@ -37,7 +37,7 @@ the client's Excel** later.
 |---|---|
 | **Requirements source** | **Which product needs which fabric + how much comes from the Shopify product metafield** `manufacturing.fabric_requirements` (verified in v1). Value shape: `{ "fabrics": [{ "fabric_id", "fabric_code", "quantity_per_unit" }] }`. **Join on `fabric_code` only — ignore `fabric_id`** (the two can differ); compare `fabric_code` directly against the Excel master's code. A product can list **multiple fabrics**, each with a **quantity_per_unit**. Parsed **once per product**, persisted locally (no live re-checking). |
 | **Granularity** | **Per product, SIZE-AGNOSTIC** (client-confirmed 2026-06-14): the same fabric amount applies to every size. One requirements row per product; deduct `quantity_per_unit × item.quantity` regardless of size. |
-| **Fabric master source** | The **Excel** supplies the fabric catalog: **fabric codes + image links** (+ initial stock). It does NOT carry requirements. We do **not** auto-create fabric types from metafields — codes come from the Excel master; a metafield code missing from the master raises a warning. |
+| **Fabric master source** | The **Excel** seeds the fabric catalog (codes + image links + initial stock). **Updated decision (2026-06-14): a metafield fabric_code NOT in the master is AUTO-CREATED** as a new fabric row with an empty image (total/current 0); the manager then adds the image link via the UI and saves. Existing fabrics are never clobbered (on-conflict-do-nothing). |
 | **Per-item deduction** | On stitching, for each fabric the item's product requires, deduct `meters_per_piece × max(1, item.quantity)` from that fabric's **Current**. |
 | **Deduction trigger** | **Only** on `inCutting → readyForStitching`. One-time per item, guarded by a `raw.fabricDeducted` flag. |
 | **No restore path** | Undo-scan only reverts `inCutting → readyForCutting` — i.e. **before** any deduction. By the time fabric is deducted (move to stitching) undo is no longer possible, and rework (post-QC) never re-cuts. **So there is no restore/refund logic at all.** |
@@ -129,14 +129,25 @@ In `updateItemInDb`, `action: 'transition'`, when the resulting `workflow_status
   `{ image_url, product_title, sku }`.
 - **Warnings tab**: fabrics where `current_amount < threshold` (and `is_active`).
 
-### 5.1 Syncing requirements from the metafield
-Line items don't carry product metafields, so requirements are pulled **per product**:
-- For each product seen in synced orders, read `manufacturing.fabric_requirements`, parse tolerantly,
-  and **upsert** one row into `indubindu_product_fabric_requirements` (with product title/SKU/image).
-- Triggered by: order ingestion for newly-seen products **+** a manual **"Refresh fabric rules"**
-  button. Never fetched per-cutting (rate limits/latency) — deduction reads the local table.
-- A metafield fabric code **not present in `indubindu_fabrics`** (the Excel master) → warn; do not
-  auto-create (per the "no checking for new fabric types" decision).
+### 5.1 Syncing requirements from the metafield — IMPLEMENTED 2026-06-14
+Order-driven, in `syncShopifyPreviewPayloadToNormalized` (runs after all order/item writes, fully
+guarded — can never affect order ingestion):
+- The preview payload's line items carry `productId` + sku→catalog code. We collect the distinct
+  `(catalog code → product gid)` for products seen in the sync.
+- For products **not already recorded** in `indubindu_product_fabric_requirements` (so it's idempotent
+  and does zero work once known — no duplication, no repeat API calls), we batch-fetch
+  `manufacturing.fabric_requirements` via the **Shopify Admin GraphQL API**.
+  - **Credentials**: read the live, auto-refreshed token from the `indubindu_shopify_credentials`
+    table (the same source the edge function uses) — NOT the web-admin env, which is stale (401).
+  - Value shape `{ fabrics:[{ fabric_id, fabric_code, quantity_per_unit }] }`; join on `fabric_code`.
+  - Capped per sync (60) to bound API usage; first-run backfills over a few syncs.
+- For each product: **upsert** a requirements row (recorded even when empty, so it isn't re-fetched),
+  and **auto-create** any referenced fabric code missing from `indubindu_fabrics` (empty image).
+- Manual **"Sync fabric rules"** button → `POST /api/fabric/refresh-rules` scans products referenced by
+  stored orders and runs the same sync (bounded, skips known products) for an immediate bulk backfill.
+- Verified live: token from the credentials table works (HTTP 200); a recent product returns
+  `{"fabrics":[{"fabric_id":"FAB2680","fabric_code":"2680","quantity_per_unit":3},…]}` (code 2680 is
+  in the seeded master). Upsert + auto-create + no-clobber confirmed in a rolled-back transaction.
 
 ---
 

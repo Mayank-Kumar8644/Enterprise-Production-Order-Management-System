@@ -1105,6 +1105,8 @@ function DashboardPageContent() {
   const [fabricSavingCode, setFabricSavingCode] = useState<string | null>(null);
   const [fabricUsedByModal, setFabricUsedByModal] = useState<{ code: string; products: FabricUsedByProduct[]; loading: boolean } | null>(null);
   const [fabricImageZoom, setFabricImageZoom] = useState<{ url: string; label: string } | null>(null);
+  const [fabricImageEdit, setFabricImageEdit] = useState<{ code: string; url: string } | null>(null);
+  const [fabricSyncingRules, setFabricSyncingRules] = useState(false);
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
   // canonical key → original Shopify product-type label (shown verbatim for clarity)
   const [wagesProductTypeLabels, setWagesProductTypeLabels] = useState<Record<string, string>>({});
@@ -1276,6 +1278,32 @@ function DashboardPageContent() {
       setFabricSavingCode(null);
     }
   }, [fabricRestockDraft, stateId, showNotice]);
+
+  const saveFabricImage = useCallback(async () => {
+    if (!fabricImageEdit) return;
+    const { code, url } = fabricImageEdit;
+    try {
+      const updated = await apiPatch<FabricStock>('/api/fabric', { code, imageUrl: url.trim() }, stateId);
+      setFabricList((prev) => prev.map((f) => (f.code === code ? { ...f, imageUrl: updated.imageUrl } : f)));
+      setFabricImageEdit(null);
+      showNotice('success', `Image for ${code} saved.`, { durationMs: 2500 });
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to save image.', { durationMs: 4000 });
+    }
+  }, [fabricImageEdit, stateId, showNotice]);
+
+  const refreshFabricRules = useCallback(async () => {
+    setFabricSyncingRules(true);
+    try {
+      const res = await apiPost<{ count: number }>('/api/fabric/refresh-rules', {}, stateId);
+      showNotice('success', `Synced fabric rules for ${res?.count || 0} product(s).`, { durationMs: 3500 });
+      await loadFabrics();
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to sync fabric rules.', { durationMs: 4500 });
+    } finally {
+      setFabricSyncingRules(false);
+    }
+  }, [stateId, showNotice, loadFabrics]);
 
   // Clear all searches and URL q parameter when switching tabs
   useEffect(() => {
@@ -6293,7 +6321,10 @@ function DashboardPageContent() {
                   <button type="button" className={`tab-btn${fabricTab === 'warnings' ? ' active' : ''}`} onClick={() => setFabricTab('warnings')}>
                     Warnings{fabricList.filter((f) => f.current < f.threshold).length ? ` (${fabricList.filter((f) => f.current < f.threshold).length})` : ''}
                   </button>
-                  <button type="button" className="ghost-btn" style={{ marginLeft: 'auto' }} onClick={() => void loadFabrics()} disabled={fabricLoading}>
+                  <button type="button" className="ghost-btn" style={{ marginLeft: 'auto' }} onClick={() => void refreshFabricRules()} disabled={fabricSyncingRules}>
+                    {fabricSyncingRules ? 'Syncing rules…' : 'Sync fabric rules'}
+                  </button>
+                  <button type="button" className="ghost-btn" onClick={() => void loadFabrics()} disabled={fabricLoading}>
                     {fabricLoading ? 'Refreshing…' : 'Refresh'}
                   </button>
                 </div>
@@ -6322,13 +6353,18 @@ function DashboardPageContent() {
                             <tr key={f.code} className={low ? 'fabric-low-row' : ''}>
                               <td>
                                 {f.imageUrl ? (
-                                  <img
-                                    src={f.imageUrl}
-                                    alt={f.code}
-                                    className="fabric-thumb"
-                                    onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })}
-                                  />
-                                ) : '—'}
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
+                                    <img
+                                      src={f.imageUrl}
+                                      alt={f.code}
+                                      className="fabric-thumb"
+                                      onClick={() => setFabricImageZoom({ url: f.imageUrl, label: f.code })}
+                                    />
+                                    <button type="button" className="fabric-link-btn" onClick={() => setFabricImageEdit({ code: f.code, url: f.imageUrl })}>Edit</button>
+                                  </div>
+                                ) : (
+                                  <button type="button" className="ghost-btn" onClick={() => setFabricImageEdit({ code: f.code, url: '' })}>Add image</button>
+                                )}
                               </td>
                               <td style={{ fontWeight: 700 }}>{f.code}</td>
                               <td>{f.total.toLocaleString('en-IN')}</td>
@@ -6457,6 +6493,28 @@ function DashboardPageContent() {
               <img src={fabricImageZoom.url} alt={fabricImageZoom.label} className="fabric-zoom-img" />
               <div className="fabric-zoom-caption">{fabricImageZoom.label}</div>
               <button className="ghost-btn" onClick={() => setFabricImageZoom(null)}>Close</button>
+            </div>
+          </div>
+        ) : null}
+
+        {fabricImageEdit ? (
+          <div className="modal-overlay" onClick={() => setFabricImageEdit(null)}>
+            <div className="modal-card" onClick={(event) => event.stopPropagation()} style={{ maxWidth: '480px', width: '92%' }}>
+              <h3>Fabric image — {fabricImageEdit.code}</h3>
+              <input
+                type="text"
+                placeholder="https://… (paste image link)"
+                value={fabricImageEdit.url}
+                onChange={(event) => setFabricImageEdit((prev) => (prev ? { ...prev, url: event.target.value } : prev))}
+                style={{ padding: '9px 10px', borderRadius: 8, border: '1px solid var(--line)', fontSize: 14, width: '100%' }}
+              />
+              {fabricImageEdit.url.trim() ? (
+                <img src={fabricImageEdit.url.trim()} alt={fabricImageEdit.code} className="fabric-zoom-img" style={{ maxHeight: '38vh' }} />
+              ) : <p className="empty-text" style={{ margin: 0 }}>Paste a link to preview.</p>}
+              <div className="action-row">
+                <button className="ghost-btn" onClick={() => setFabricImageEdit(null)}>Cancel</button>
+                <button className="solid-btn" onClick={() => void saveFabricImage()}>Save</button>
+              </div>
             </div>
           </div>
         ) : null}

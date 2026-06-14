@@ -1596,3 +1596,24 @@ Implemented the Fabric Inventory feature (plan in `fabric.md` v2). Web + DB only
 > Pending (deferred): backfill `indubindu_product_fabric_requirements` from the Shopify metafield
 > `manufacturing.fabric_requirements` (currently 0 products populated) so deduction actually fires.
 > Build verified (`next build`), migration applied live.
+
+### 30.1 Fabric requirements auto-sync from Shopify metafield (2026-06-14)
+
+Made fabric requirements populate automatically (the deduction's missing input):
+- **Order-driven**: `syncShopifyPreviewPayloadToNormalized` now collects each synced product's
+  `(catalog code → product gid)` and, for products not yet recorded, batch-fetches the
+  `manufacturing.fabric_requirements` metafield via the Shopify Admin GraphQL API, upserting
+  `indubindu_product_fabric_requirements` and **auto-creating** any unknown fabric code (empty image,
+  0 stock) without clobbering existing fabrics. Idempotent (skips known products), capped 60/sync,
+  fully guarded + runs after all order/item writes → cannot affect existing ingestion.
+- **Credentials source**: the live token comes from the `indubindu_shopify_credentials` table (active
+  row; same source as the shopify-preview edge function), NOT the web-admin env token (which is stale →
+  401). Cached 5 min in-process. Falls back to env only if the table is unavailable.
+- **UI**: per-fabric "Add image"/"Edit" → image-link modal (saves via PATCH /api/fabric); a
+  "Sync fabric rules" button → `POST /api/fabric/refresh-rules` (scans products in stored orders,
+  bounded, skips known) for an immediate bulk backfill.
+- Verified live: credentials-table token → HTTP 200; recent product returns
+  `{"fabrics":[{"fabric_id":"FAB2680","fabric_code":"2680","quantity_per_unit":3},…]}`; upsert +
+  auto-create + no-clobber + Used-By aggregate confirmed in a rolled-back transaction. Build clean.
+> Note: only ~1/60 recent sampled products had the metafield set at build time; as the client fills
+> more, the sync records them automatically. Deduction fires once a product's requirements exist.

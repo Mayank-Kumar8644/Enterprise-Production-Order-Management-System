@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
+import { SHOPIFY_ADMIN_ACCESS_TOKEN, SHOPIFY_API_VERSION, SHOPIFY_SHOP_DOMAIN, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
 import type { AppState, DashboardStats, FabricStock, FabricUsedByProduct, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
@@ -1032,6 +1032,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
   const customers = new Map<string, any>();
   const orders: Record<string, any>[] = [];
   const items: Record<string, any>[] = [];
+  // catalog code -> Shopify product gid, for the order-driven fabric-requirement backfill (below).
+  const productCandidates = new Map<string, string>();
 
   ordersRaw.forEach((order: any, orderIndex: number) => {
     const rawId = normalizeText(order?.id).replace(/^gid:\/\/shopify\/Order\//, '');
@@ -1134,6 +1136,8 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
     lineItems.forEach((lineItem: any, lineIndex: number) => {
       const quantity = Math.max(1, Number(lineItem?.quantity || 1));
       const productCode = extractCatalogCode(lineItem?.sku) || extractCatalogCode(lineItem?.title);
+      const productGid = normalizeText(lineItem?.productId);
+      if (productCode && productGid && !productCandidates.has(productCode)) productCandidates.set(productCode, productGid);
       const productionPieces = splitProductionPiecesForCatalogCode(productCode || lineItem?.sku);
       const productionCodes = productionPieces.map(piece => piece.displaySku);
       const pieceCount = Math.max(1, productionPieces.length);
@@ -1197,6 +1201,11 @@ export async function syncShopifyPreviewPayloadToNormalized(previewPayload: any)
   await safeUpsert('indubindu_orders', mergedOrders, 'id');
   await safeUpsert('indubindu_order_items', mergedItems, 'id');
   await refreshRecentOrderSearchIndex(mergedOrders.map((order) => normalizeText(order.id)));
+  // Order-driven fabric-requirement backfill: for products newly seen in this sync, pull their
+  // `manufacturing.fabric_requirements` metafield and record it (auto-creating any unknown fabric).
+  // Fully isolated + best-effort — it runs AFTER all order/item writes and can never throw, so it
+  // cannot affect order ingestion or any existing behaviour.
+  await syncFabricRequirementsForProducts(productCandidates).catch(() => undefined);
   await notifyDashboardRefresh('shopify-sync');
   return true;
 }
@@ -4419,6 +4428,189 @@ export async function upsertProductFabricRequirementsInDb(rows: Array<Record<str
   const { error } = await supabase.from('indubindu_product_fabric_requirements').upsert(payload, { onConflict: 'product_code' });
   if (error && !okTableMissing(error)) throw new Error(error.message);
   return payload.length;
+}
+
+// ---- Metafield-driven requirement backfill (order-driven; see fabric.md v2 §5.1) ----
+
+// Resolve LIVE Shopify Admin credentials. The current (auto-refreshed) token lives in the
+// `indubindu_shopify_credentials` table — the same source the shopify-preview edge function uses —
+// NOT the web-admin env (which can be stale). Falls back to env only if the table is unavailable.
+// Cached briefly so we don't hit the DB on every Admin call.
+let cachedShopifyCreds: { domain: string; token: string; apiVersion: string; expires: number } | null = null;
+async function resolveShopifyAdminCreds(): Promise<{ domain: string; token: string; apiVersion: string } | null> {
+  if (cachedShopifyCreds && cachedShopifyCreds.expires > Date.now()) return cachedShopifyCreds;
+  if (supabase) {
+    try {
+      const { data } = await supabase
+        .from('indubindu_shopify_credentials')
+        .select('shop_domain, admin_access_token, api_version')
+        .eq('is_active', true)
+        .order('updated_at', { ascending: false })
+        .limit(1);
+      const row = data?.[0];
+      const domain = normalizeText(row?.shop_domain) || SHOPIFY_SHOP_DOMAIN;
+      const token = normalizeText(row?.admin_access_token) || SHOPIFY_ADMIN_ACCESS_TOKEN;
+      const apiVersion = normalizeText(row?.api_version) || SHOPIFY_API_VERSION || '2026-01';
+      if (domain && token) {
+        cachedShopifyCreds = { domain, token, apiVersion, expires: Date.now() + 5 * 60 * 1000 };
+        return cachedShopifyCreds;
+      }
+    } catch {
+      // fall through to env
+    }
+  }
+  if (SHOPIFY_SHOP_DOMAIN && SHOPIFY_ADMIN_ACCESS_TOKEN) {
+    return { domain: SHOPIFY_SHOP_DOMAIN, token: SHOPIFY_ADMIN_ACCESS_TOKEN, apiVersion: SHOPIFY_API_VERSION || '2026-01' };
+  }
+  return null;
+}
+
+// Minimal Shopify Admin GraphQL call. Returns the data object or null; never throws on network/HTTP
+// errors so callers can stay best-effort.
+async function shopifyAdminGraphQL(query: string, variables: Record<string, unknown>): Promise<any | null> {
+  const creds = await resolveShopifyAdminCreds();
+  if (!creds) return null;
+  try {
+    const res = await fetch(`https://${creds.domain}/admin/api/${creds.apiVersion}/graphql.json`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': creds.token },
+      body: JSON.stringify({ query, variables }),
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => null);
+    return json?.data ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// Parse a `manufacturing.fabric_requirements` metafield value (a JSON string) into our requirement
+// shape. Tolerant to key variants; joins on fabric_code (NEVER fabric_id).
+function parseFabricMetafieldValue(value: unknown): Array<{ fabric_code: string; meters_per_piece: number }> {
+  if (!value) return [];
+  let parsed: any = value;
+  if (typeof value === 'string') {
+    try { parsed = JSON.parse(value); } catch { return []; }
+  }
+  const list = Array.isArray(parsed?.fabrics) ? parsed.fabrics : Array.isArray(parsed) ? parsed : [];
+  return list
+    .map((entry: any) => ({
+      fabric_code: normalizeText(entry?.fabric_code ?? entry?.code),
+      meters_per_piece: Number(entry?.meters_per_piece ?? entry?.quantity_per_unit ?? entry?.quantity ?? entry?.amount) || 0,
+    }))
+    .filter((r: { fabric_code: string; meters_per_piece: number }) => r.fabric_code && r.meters_per_piece > 0);
+}
+
+// Auto-create fabric master rows for codes not already present. Never clobbers existing rows
+// (on-conflict-do-nothing) — a new fabric gets an empty image the manager fills in later.
+async function ensureFabricStubsInDb(codes: string[]): Promise<void> {
+  if (!supabase) return;
+  const unique = Array.from(new Set(codes.map((c) => normalizeText(c)).filter(Boolean)));
+  if (!unique.length) return;
+  const now = new Date().toISOString();
+  const rows = unique.map((code) => ({ code, image_url: '', total_added: 0, current_amount: 0, threshold: 0, unit: 'meters', updated_at: now }));
+  const { error } = await supabase.from('indubindu_fabrics').upsert(rows, { onConflict: 'code', ignoreDuplicates: true });
+  if (error && !okTableMissing(error)) throw new Error(error.message);
+}
+
+// For products newly seen in a sync (catalog code -> Shopify product gid), fetch their
+// fabric_requirements metafield and record requirements + auto-create any unknown fabrics. Products
+// already recorded are skipped, so this is idempotent and does NO work once a product is known
+// (prevents duplication and repeat Admin API calls). Capped per call to bound API usage.
+async function syncFabricRequirementsForProducts(candidates: Map<string, string>, cap = 60): Promise<number> {
+  if (!supabase || !candidates.size) return 0;
+  if (!(await resolveShopifyAdminCreds())) return 0;
+
+  const codes = Array.from(candidates.keys());
+  const knownCodes = new Set<string>();
+  for (let i = 0; i < codes.length; i += 200) {
+    const chunk = codes.slice(i, i + 200);
+    const { data, error } = await supabase
+      .from('indubindu_product_fabric_requirements')
+      .select('product_code')
+      .in('product_code', chunk);
+    if (error) { if (okTableMissing(error)) return 0; throw new Error(error.message); }
+    (data || []).forEach((r: any) => knownCodes.add(normalizeText(r.product_code)));
+  }
+  const pending = codes.filter((c) => !knownCodes.has(c)).slice(0, cap);
+  if (!pending.length) return 0;
+
+  // gid -> catalog code(s) (a single product can back more than one catalog code).
+  const gidToCodes = new Map<string, string[]>();
+  for (const code of pending) {
+    const gid = candidates.get(code)!;
+    if (!gidToCodes.has(gid)) gidToCodes.set(gid, []);
+    gidToCodes.get(gid)!.push(code);
+  }
+  const gids = Array.from(gidToCodes.keys());
+
+  const query = `query FabricReq($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Product {
+        id
+        title
+        featuredImage { url }
+        metafield(namespace: "manufacturing", key: "fabric_requirements") { value }
+      }
+    }
+  }`;
+
+  const reqRows: Record<string, any>[] = [];
+  const stubCodes: string[] = [];
+  for (let i = 0; i < gids.length; i += 30) {
+    const data = await shopifyAdminGraphQL(query, { ids: gids.slice(i, i + 30) });
+    const nodes = Array.isArray(data?.nodes) ? data.nodes : [];
+    for (const node of nodes) {
+      if (!node?.id) continue;
+      const requirements = parseFabricMetafieldValue(node?.metafield?.value);
+      requirements.forEach((r) => stubCodes.push(r.fabric_code));
+      const title = normalizeText(node?.title);
+      const image = normalizeText(node?.featuredImage?.url);
+      const productIdTail = normalizeText(node.id).replace(/^gid:\/\/shopify\/Product\//, '');
+      for (const code of gidToCodes.get(normalizeText(node.id)) || []) {
+        reqRows.push({
+          product_code: code,
+          product_id: productIdTail,
+          product_title: title,
+          image_url: image,
+          requirements,                 // may be [] — recorded so the product isn't re-fetched.
+          source: 'shopify-metafield',
+        });
+      }
+    }
+  }
+
+  if (stubCodes.length) await ensureFabricStubsInDb(stubCodes);
+  if (reqRows.length) await upsertProductFabricRequirementsInDb(reqRows);
+  return reqRows.length;
+}
+
+// Manual backfill (admin-triggered): scan products referenced by stored order items and run the same
+// requirement sync. Bounded; skips products already recorded.
+export async function refreshFabricRequirementsFromOrders(limit = 400): Promise<number> {
+  getSupabase();
+  if (!supabase) return 0;
+  const candidates = new Map<string, string>();
+  let from = 0;
+  const pageSize = 1000;
+  while (candidates.size < limit) {
+    const { data, error } = await supabase
+      .from('indubindu_order_items')
+      .select('product_code, pid:raw->>productId')
+      .not('product_code', 'is', null)
+      .range(from, from + pageSize - 1);
+    if (error) { if (okTableMissing(error)) break; throw new Error(error.message); }
+    const rows = (data || []) as any[];
+    for (const row of rows) {
+      const code = normalizeText(row.product_code);
+      const gid = normalizeText(row.pid);
+      if (code && gid && !candidates.has(code)) candidates.set(code, gid);
+      if (candidates.size >= limit) break;
+    }
+    if (rows.length < pageSize) break;
+    from += pageSize;
+  }
+  return syncFabricRequirementsForProducts(candidates, limit);
 }
 
 async function readFabricStock(code: string): Promise<FabricStock | null> {
