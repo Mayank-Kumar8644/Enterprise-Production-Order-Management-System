@@ -1650,3 +1650,17 @@ but there was no requirements row for the product, so nothing to deduct. Two cau
   so a deduction appears without a manual Refresh.
 > Note: deduction is per manufacturing item; a product that splits into multiple cut pieces would
 > deduct once per piece — revisit if set-splitting products need single-deduction semantics.
+
+### 30.4 Fabric live in-place refresh + storage decision (2026-06-14)
+
+- **Partial/live refresh (parity with order QR scans)**: the deduction now ships its (code, amount)
+  deltas in the same realtime `item-update` signal; the web client patches the matching fabrics'
+  `current` in place via `refreshScopedFromSignal` — no full dashboard reload, no refetch needed for
+  the number to drop. The fabric-tab payload effect still reloads authoritative values shortly after
+  (reconciles totalOrders etc.). So a worker's stitching scan updates the open Fabric tab instantly.
+- **Storage decision — keep the per-product requirements table (do NOT fetch from Shopify per scan)**:
+  distinct product_codes across ALL order history = 6,513, so the requirements table maxes at ~6.5k
+  tiny rows (now 10 rows / 56 KB) and grows ONLY with new products, never with order volume —
+  negligible. Fetching the metafield from Shopify on every inCutting→readyForStitching would add a
+  cross-region Admin API call + rate-limit exposure to the worker's scan hot path (slower + riskier).
+  Local read of one tiny row is far faster. Verdict: stored JSON stays.

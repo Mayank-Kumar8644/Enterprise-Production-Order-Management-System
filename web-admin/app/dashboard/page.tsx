@@ -1792,6 +1792,23 @@ function DashboardPageContent() {
   const refreshScopedFromSignal = useCallback((version: number, signalPayload: any) => {
     const numericVersion = Number(version || 0);
     if (numericVersion > 0 && numericVersion <= dashboardSignalVersionRef.current) return;
+    // Live in-place fabric patch: a deduction signal carries the consumed (code, amount) deltas, so we
+    // lower the matching fabrics' current immediately — no refetch — exactly like the order-scan patch.
+    // The fabric-tab payload effect still reloads authoritative numbers shortly after, reconciling.
+    const fabricDeltas = Array.isArray(signalPayload?.fabricDeductions) ? signalPayload.fabricDeductions : [];
+    if (fabricDeltas.length) {
+      setFabricList((prev) => {
+        if (!prev.length) return prev;
+        const delta = new Map<string, number>();
+        for (const d of fabricDeltas) {
+          const code = String(d?.fabric_code || '');
+          const amt = Number(d?.amount) || 0;
+          if (code && amt) delta.set(code, (delta.get(code) || 0) + amt);
+        }
+        if (!delta.size) return prev;
+        return prev.map((f) => (delta.has(f.code) ? { ...f, current: f.current - (delta.get(f.code) || 0) } : f));
+      });
+    }
     // Accept both a single `itemId` (item-scan signals) and an `itemIds` array (order-action
     // signals such as bulk confirm). Either form takes the lightweight per-item patch path;
     // if neither is present we fall back to the full dashboard reload exactly as before, so any

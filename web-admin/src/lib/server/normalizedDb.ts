@@ -4171,6 +4171,8 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
       orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
       stage: normalizeText(data?.workflow_status) || undefined,
       workerIds: workerIds.length ? workerIds : undefined,
+      // Deltas for the live in-place fabric patch (mirrors the order-scan scoped update).
+      fabricDeductions: pendingFabricDeductions && pendingFabricDeductions.length ? pendingFabricDeductions : undefined,
     }),
   ]);
   return data ? mapDbItem(data) : null;
