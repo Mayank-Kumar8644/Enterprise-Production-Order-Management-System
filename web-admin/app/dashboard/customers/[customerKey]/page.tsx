@@ -126,7 +126,7 @@ export default function CustomerHistoryPage() {
           <button className="shopify-nav-btn" onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('inventory')}>Inventory</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('team')}>Team</button>
-          <button className="shopify-nav-btn disabled">Fabric (Later)</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('fabric')}>Fabric</button>
         </aside>
 
         <div className="shopify-main">

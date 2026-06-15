@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-13 (see §28 — newest session).
+> already says. Last refreshed: 2026-06-15 (see §31 — newest session).
 
 ---
 
@@ -1681,3 +1681,62 @@ precise one — **a stage that was COMPLETED in OLD must still be PRESENT (any e
 re-opens (keeps the entry) → allowed; the stale clobber REMOVES entries → still blocked. Strictly
 looser than before, so no prior-working flow regresses. Verified live in rolled-back txns: undo
 cutting/stitching ALLOWED, multi-stage delete BLOCKED. Trigger-only change; no app code.
+
+## 31. Session 2026-06-15 — overnight sign-out, Fabric tab "(Later)", Used-By → Shopify link
+
+Four client reports this session. **Web-only — no app/APK, no migration. NOT pushed** (commit/push
+only on explicit request). Web `tsc --noEmit` + `next build` both pass.
+
+### 31.1 "Signs out when I open the site the next day" — root cause: 12h session TTL
+The 401 storm on first morning open (`/api/dashboard`, `/api/auth/me`, `/api/customers/history`) is the
+admin session **cookie expiring overnight**, not a single-user limit and not a browser-storage problem.
+The session is a stateless, HMAC-signed cookie (`src/lib/server/session.ts`); each browser holds its own
+independent token, so **multiple people can be logged in at once** (it does NOT restrict to one user).
+Root cause: `WEB_ADMIN_SESSION_TTL_HOURS` defaulted to **12h** (`src/lib/server/env.ts`) and is not set
+in env → open the site 12h+ later (next morning) ⇒ cookie expired ⇒ 401 ⇒ forced re-login.
+- **Fix:** default raised to **30 days** (`24 * 30`) in `env.ts`. Still overridable via the env var.
+  The cookie's `Max-Age` + the signed `exp` both derive from this constant, so both extend together.
+  Trade-off noted: role/active changes embedded in the cookie now persist up to the TTL (acceptable —
+  only a few admins/managers; the worker APP uses Firebase tokens + the 30s role cache, not this cookie).
+
+### 31.2 Fabric nav tab showed "Fabric (Later)" on order/worker/customer pages — fixed
+The Fabric feature (§30) enabled the nav tab on the **main dashboard** (`app/dashboard/page.tsx`), but the
+three standalone detail pages still had a hardcoded **disabled** `Fabric (Later)` button left over from
+before Fabric shipped. So opening an order, a worker profile, or a customer made the sidebar's Fabric tab
+go dead. Replaced the disabled button with a working nav on all three:
+- `app/dashboard/orders/[orderId]/page.tsx` — added `'fabric'` to the `navigateTab` union, button →
+  `navigateTab('fabric')`.
+- `app/dashboard/workers/[workerId]/page.tsx` — button → `router.push('/dashboard?tab=fabric')`.
+- `app/dashboard/customers/[customerKey]/page.tsx` — button → `navigateTab('fabric')` (its helper takes a
+  string). The Fabric tab is now reachable from every page, as requested.
+
+### 31.3 Used-By popup: product name now links to the product in Shopify
+In the Fabric tab's "Used By" modal (product list for a fabric), the **product name is now a clickable
+link** opening that product in the **Shopify admin** so a manager can review its configured details
+(mirrors the order page's "View in Shopify"). No schema change needed — the requirements table
+(`indubindu_product_fabric_requirements`) **already stores `product_id`** (numeric Shopify product id,
+written on metafield sync, §30.1). Wiring:
+- `FabricUsedByProduct` (`domain.ts`) gained optional `productId`.
+- `getFabricUsedByProductsFromDb` (`normalizedDb.ts`) now selects + maps `product_id`.
+- Modal (`app/dashboard/page.tsx`): name → `<a target="_blank">` to
+  `https://admin.shopify.com/store/indubindu/products/<product_id>` when `productId` is present, else
+  falls back to an admin product **search** by code (`/products?query=<productCode>`) for older rows not
+  yet re-synced (gid populates as the requirements sync runs / via "Sync fabric rules").
+
+### 31.4 "Fabric takes 1-2 min to load" + "unable to load dashboard" on first open — diagnosis
+Measured live (warm DB, from `web-admin/` via `pg`): the Fabric API's three queries are **fast** —
+fabrics 173ms / requirements 323ms / WIP-deducted 169ms (the §30.2 partial index
+`idx_indubindu_items_fabric_deducted` is used, 0.06ms exec). The main dashboard queries are also fast
+(manuf-items 190ms, active-orders 173ms, pending 497ms). **So neither is a query regression.**
+- Why Fabric *felt* slow: **every** tab (incl. Fabric) is gated behind the full `/api/dashboard` payload
+  (`if (loading && !payload) return dashboardLoadingShell` in `page.tsx` ~L5167); the Fabric tab content
+  only needs its own `fabricList`, but it can't render until the heavy payload arrives. The URL persists
+  `?tab=fabric`, so landing there means staring at "Loading dashboard…" during the payload load.
+- Why the morning 500 / 1-2 min: **cold-start × cross-region** — idle DO Bangalore instance + Supabase in
+  Tokyo (`ap-northeast-1`) + many sequential round-trips + a transient `statement_timeout` (57014). This
+  is the documented architecture issue (§28.4, §29.5); the real fix is co-locating the DB (Supabase
+  Mumbai), deferred by the owner. `loadFabrics` already prefetches in parallel (fires on tab regardless of
+  payload), so it's as warm as the gate allows. The §31.1 TTL fix also removes the morning **re-login**
+  round-trips. **Did NOT** refactor the global payload gate to render Fabric independently — invasive on a
+  6.5k-line component, and the DB is fast when warm. Offered as an optional follow-up if the owner wants
+  the Fabric tab to render before the full dashboard payload.

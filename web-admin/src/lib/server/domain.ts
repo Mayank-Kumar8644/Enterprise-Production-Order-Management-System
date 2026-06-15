@@ -143,6 +143,7 @@ export type FabricUsedByProduct = {
   productCode: string;
   productTitle: string;
   imageUrl: string;
+  productId?: string; // Shopify product numeric id (for the admin product link); '' for older rows
 };
 
 export type QcDecision = {

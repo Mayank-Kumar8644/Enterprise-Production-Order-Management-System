@@ -89,9 +89,13 @@ export const WEB_ADMIN_SESSION_COOKIE_NAME = String(
   process.env.WEB_ADMIN_SESSION_COOKIE_NAME || 'indubindu_web_session'
 ).trim();
 
+// Default 30 days so admins/managers stay logged in across days (the cookie is a stateless,
+// HMAC-signed token kept in the browser). Was 12h, which logged everyone out overnight. The
+// session is per-browser and independent, so multiple people can be signed in at once.
+// Override with WEB_ADMIN_SESSION_TTL_HOURS if a shorter window is ever wanted.
 export const WEB_ADMIN_SESSION_TTL_HOURS = Math.max(
   1,
-  Number(process.env.WEB_ADMIN_SESSION_TTL_HOURS || 12)
+  Number(process.env.WEB_ADMIN_SESSION_TTL_HOURS || 24 * 30)
 );
 
 export const SHOPIFY_PREVIEW_URL = String(

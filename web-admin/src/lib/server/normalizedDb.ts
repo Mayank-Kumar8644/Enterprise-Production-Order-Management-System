@@ -4312,7 +4312,7 @@ export async function getFabricUsedByProductsFromDb(code: string): Promise<Fabri
   if (!target) return [];
   const { data, error } = await supabase
     .from('indubindu_product_fabric_requirements')
-    .select('product_code, product_title, image_url, requirements');
+    .select('product_code, product_id, product_title, image_url, requirements');
   if (error) {
     if (okTableMissing(error)) return [];
     throw new Error(error.message);
@@ -4324,6 +4324,7 @@ export async function getFabricUsedByProductsFromDb(code: string): Promise<Fabri
       productCode: normalizeText(row.product_code),
       productTitle: normalizeText(row.product_title) || normalizeText(row.product_code),
       imageUrl: normalizeText(row.image_url),
+      productId: normalizeText(row.product_id),
     }));
 }
 

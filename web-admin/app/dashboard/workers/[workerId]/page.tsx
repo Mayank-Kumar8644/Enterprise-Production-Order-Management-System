@@ -449,7 +449,7 @@ export default function WorkerDetailsPage() {
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=inventory')}>Inventory</button>
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=team')}>Team</button>
           <button className="shopify-nav-btn active" onClick={() => router.push('/dashboard?tab=wages')}>Wages</button>
-          <button className="shopify-nav-btn disabled">Fabric (Later)</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=fabric')}>Fabric</button>
         </aside>
 
         <div className="shopify-main">

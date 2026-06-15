@@ -682,7 +682,7 @@ export default function OrderDetailsPage() {
     router.push('/dashboard?tab=orders');
   }, [router]);
 
-  const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'manage' | 'inventory' | 'team' | 'wages') => {
+  const navigateTab = useCallback((tab: 'home' | 'orders' | 'manufacturing' | 'manage' | 'inventory' | 'team' | 'wages' | 'fabric') => {
     const path = tab === 'home' ? '/dashboard' : `/dashboard?tab=${encodeURIComponent(tab)}`;
     router.push(path);
   }, [router]);
@@ -940,7 +940,7 @@ export default function OrderDetailsPage() {
           <button className="shopify-nav-btn" onClick={() => navigateTab('inventory')}>Inventory</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('team')}>Team</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('wages')}>Wages</button>
-          <button className="shopify-nav-btn disabled">Fabric (Later)</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('fabric')}>Fabric</button>
         </aside>
 
         <div className="shopify-main">

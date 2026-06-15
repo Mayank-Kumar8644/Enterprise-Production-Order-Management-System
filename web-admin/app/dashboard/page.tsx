@@ -6529,17 +6529,29 @@ function DashboardPageContent() {
                       <tr><th>Photo</th><th>Product</th><th>SKU</th></tr>
                     </thead>
                     <tbody>
-                      {fabricUsedByModal.products.map((p) => (
+                      {fabricUsedByModal.products.map((p) => {
+                        // Open the product in the Shopify admin so a manager can review what was
+                        // configured. Direct product page when we have the Shopify product id (stored
+                        // on sync); otherwise fall back to an admin product search by the catalog code.
+                        const shopifyProductUrl = p.productId
+                          ? `https://admin.shopify.com/store/indubindu/products/${encodeURIComponent(p.productId)}`
+                          : (p.productCode ? `https://admin.shopify.com/store/indubindu/products?query=${encodeURIComponent(p.productCode)}` : null);
+                        return (
                         <tr key={p.productCode}>
                           <td>
                             {p.imageUrl ? (
                               <img src={cdnThumb(p.imageUrl, 96)} alt={p.productCode} className="fabric-thumb" width={46} height={46} loading="lazy" decoding="async" onClick={() => setFabricImageZoom({ url: p.imageUrl, label: p.productTitle || p.productCode })} />
                             ) : '—'}
                           </td>
-                          <td>{p.productTitle}</td>
+                          <td>
+                            {shopifyProductUrl ? (
+                              <a href={shopifyProductUrl} target="_blank" rel="noreferrer" title="Open this product in Shopify">{p.productTitle}</a>
+                            ) : p.productTitle}
+                          </td>
                           <td>{p.productCode}</td>
                         </tr>
-                      ))}
+                        );
+                      })}
                       {!fabricUsedByModal.products.length ? (
                         <tr><td colSpan={3} className="empty-text">No products are mapped to this fabric yet.</td></tr>
                       ) : null}
