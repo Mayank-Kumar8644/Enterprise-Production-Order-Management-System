@@ -1837,3 +1837,22 @@ a `mergeFreshReadyInventory` that keeps optimistic values for recently-saved row
 rows a stale snapshot dropped, and **never lets an empty payload wipe a populated list** (kills the
 timeout-wipe); inventory saves now also update the localStorage fast-render cache so a full F5 shows the
 saved value. No server/DB change needed — write path was already correct.
+
+### 32.4 The REAL root cause of "inventory shows 0" — unpaginated variant read hit PostgREST's 1000-row cap
+
+§32.3's client-merge fix was real but secondary. After the user cleared site data + relogged and STILL
+saw `KS76B2942D` = 0, a forged-session probe of the **live** `/api/inventory?sku=…` proved the server
+itself returned 0 for `KS76B2942D` S/M/L (id came back as the fallback `KS76B2942D-S`, i.e. the variant
+join missed) while `KS55J2985D` returned correct 10/9/2. Both rows are identical in the DB
+(`indubindu_inventory_variants`, qty saved, `product_id == product.id`). Difference was purely **physical
+row position**: `getReadyInventoryFromDb` read variants with a bare `supabase.from('indubindu_inventory_variants').select('*')`
+— no `.range()` — so **PostgREST's default 1000-row limit silently truncated** the result. The catalog
+has **1779 variant rows** (213 products × ~11 sizes), so ~779 variants past row 1000 were dropped;
+products whose variants landed beyond the cap (like `KS76B2942D`) read as quantity 0 even though saved.
+This is exactly why it was SKU-specific, intermittent, and why `KS55J2985D` "worked" (its variants were
+within the first 1000). Fix: added a `fetchAllRows(table, orderColumn)` helper that pages through the
+full table in 1000-row `.range()` windows, and `getReadyInventoryFromDb` now uses it for BOTH variants
+and products (products = 213 today, safe, but paged too so it can't silently truncate as the catalog
+grows). Verified against live data: with all 1779 variants read, `KS76B2942D` S/M/L compute to 10.
+**Lesson / audit follow-up:** any `.select('*')` on a table that can exceed 1000 rows must paginate —
+worth grepping for other unpaginated full-table reads on `indubindu_*` tables.

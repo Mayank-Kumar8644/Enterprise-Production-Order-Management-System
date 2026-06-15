@@ -2112,12 +2112,35 @@ const collectOrderDerivedInventoryRows = async () => {
 
 export const getOrderDerivedInventoryRowsFromDb = collectOrderDerivedInventoryRows;
 
+// Fetch every row of a table in pages. A plain `.select('*')` is capped by PostgREST's default
+// limit (1000 rows), which silently dropped variants once the catalog grew past ~1000 variant rows
+// — products whose variants fell beyond the cap then read as quantity 0 even though the value was
+// saved (the "I save 10, it shows 0" inventory bug). Always page through the full set.
+async function fetchAllRows(table: string, orderColumn: string) {
+  if (!supabase) return { data: [] as any[], error: null as any };
+  const pageSize = 1000;
+  const all: any[] = [];
+  let from = 0;
+  while (true) {
+    const { data, error } = await supabase
+      .from(table)
+      .select('*')
+      .order(orderColumn, { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) return { data: all, error };
+    all.push(...(data || []));
+    if (!data || data.length < pageSize) break;
+    from += pageSize;
+  }
+  return { data: all, error: null as any };
+}
+
 export async function getReadyInventoryFromDb(includeOrderDerived = false) {
   if (!supabase) return null;
 
   const [{ data: products, error: productsError }, { data: variants, error: variantsError }] = await Promise.all([
-    supabase.from('indubindu_inventory_products').select('*').order('title', { ascending: true }),
-    supabase.from('indubindu_inventory_variants').select('*'),
+    fetchAllRows('indubindu_inventory_products', 'title'),
+    fetchAllRows('indubindu_inventory_variants', 'id'),
   ]);
   if (productsError) {
     if (okTableMissing(productsError)) return null;
