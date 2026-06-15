@@ -1821,3 +1821,19 @@ that customer** (their order history), not the customer profile page. Changed `s
 `…/customers/<id>`. Sample: `https://admin.shopify.com/store/indubindu/orders?query=customer_id%3A%22631187013735%22`.
 The numeric id still comes from the Shopify Admin GraphQL `customers(first:1, query:…)` lookup
 (email→phone→name priority); the order count still comes from that customer's `numberOfOrders`.
+
+### 32.3 Inventory "save reverts to 0 on refresh" — client merge clobbered saved quantities
+
+Reported: saving a ready-stock quantity (e.g. `KS76B2942D` medium) appears saved, but on refresh the
+value falls back to 0; intermittent, worse when saving several rows at once. **Not a save bug** — live
+DB confirmed the writes persist (`indubindu_inventory_variants` had S/M/L = 10, product_id correct).
+Root cause was purely client display in `app/dashboard/page.tsx`: the inventory list renders from the
+`/api/dashboard` payload's `readyInventory`, and `mergeFreshDashboardPayload` replaced it **wholesale**
+on every background refresh — with none of the optimistic-patch protection orders/items get via
+`recentlyPatchedItemsRef`. A save bumps the shared refresh version → fires a background dashboard
+re-fetch that either (a) read the row pre-write or (b) hit the 5s server-side inventory timeout and
+returned `[]`, overwriting the just-saved value. Fix: added `recentlyPatchedInventoryRef` (15s window),
+a `mergeFreshReadyInventory` that keeps optimistic values for recently-saved rows, re-attaches saved
+rows a stale snapshot dropped, and **never lets an empty payload wipe a populated list** (kills the
+timeout-wipe); inventory saves now also update the localStorage fast-render cache so a full F5 shows the
+saved value. No server/DB change needed — write path was already correct.

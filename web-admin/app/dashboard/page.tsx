@@ -309,11 +309,34 @@ const mergeFreshOrderList = (
   });
 };
 
+const mergeFreshReadyInventory = (
+  incoming: InventoryRow[],
+  previous: InventoryRow[],
+  dirtyInventoryIds: Set<string>,
+) => {
+  // The dashboard inventory query is timeboxed server-side and returns [] on timeout (common under
+  // cross-region latency). Never let an empty snapshot wipe a list we already have — keep what we hold.
+  if ((!incoming || incoming.length === 0) && previous.length > 0) return previous;
+  const previousById = new Map(previous.map((row) => [row.id, row] as const));
+  const incomingIds = new Set(incoming.map((row) => row.id));
+  // For a just-saved row, prefer the optimistic value we already hold over a possibly-stale snapshot.
+  const merged = incoming.map((row) =>
+    dirtyInventoryIds.has(row.id) && previousById.has(row.id)
+      ? { ...row, ...previousById.get(row.id)! }
+      : row);
+  // Re-attach recently-saved rows the snapshot dropped (stale/timed-out read) so they don't vanish.
+  previous.forEach((row) => {
+    if (dirtyInventoryIds.has(row.id) && !incomingIds.has(row.id)) merged.push(row);
+  });
+  return merged;
+};
+
 const mergeFreshDashboardPayload = (
   previous: DashboardPayload | null,
   incoming: DashboardPayload,
   dirtyOrderIds: Set<string>,
   dirtyItemIds: Set<string>,
+  dirtyInventoryIds: Set<string>,
 ) => {
   if (!previous) return incoming;
   const previousItems = new Map(previous.allOrders.flatMap((order) => order.items.map((item) => [item.id, item] as const)));
@@ -322,6 +345,7 @@ const mergeFreshDashboardPayload = (
     allOrders: mergeFreshOrderList(incoming.allOrders, previousItems, dirtyOrderIds, dirtyItemIds),
     codPendingOrders: mergeFreshOrderList(incoming.codPendingOrders, previousItems, dirtyOrderIds, dirtyItemIds),
     prepaidPendingOrders: mergeFreshOrderList(incoming.prepaidPendingOrders, previousItems, dirtyOrderIds, dirtyItemIds),
+    readyInventory: mergeFreshReadyInventory(incoming.readyInventory || [], previous.readyInventory || [], dirtyInventoryIds),
   };
 };
 
@@ -531,6 +555,27 @@ const updateDashboardCacheWithItem = (updatedItem: ItemRow, savedAt = new Date()
       allOrders: Array.isArray(parsed.payload.allOrders) ? parsed.payload.allOrders.map(mergeOrderForItem) : parsed.payload.allOrders,
       codPendingOrders: Array.isArray(parsed.payload.codPendingOrders) ? parsed.payload.codPendingOrders.map(mergeOrderForItem) : parsed.payload.codPendingOrders,
       prepaidPendingOrders: Array.isArray(parsed.payload.prepaidPendingOrders) ? parsed.payload.prepaidPendingOrders.map(mergeOrderForItem) : parsed.payload.prepaidPendingOrders,
+    };
+    parsed.savedAt = savedAt;
+    window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Cache is only a fast-render hint; live API remains authoritative.
+  }
+};
+
+const updateDashboardCacheWithInventory = (updatedRow: Partial<InventoryRow> | null | undefined, savedAt = new Date().toISOString()) => {
+  if (typeof window === 'undefined' || !updatedRow?.id) return;
+  try {
+    const raw = window.localStorage.getItem(DASHBOARD_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.payload || typeof parsed.payload !== 'object') return;
+    const list: InventoryRow[] = Array.isArray(parsed.payload.readyInventory) ? parsed.payload.readyInventory : [];
+    parsed.payload = {
+      ...parsed.payload,
+      readyInventory: list.some((row) => row.id === updatedRow.id)
+        ? list.map((row) => row.id === updatedRow.id ? { ...row, ...updatedRow } : row)
+        : [...list, updatedRow as InventoryRow],
     };
     parsed.savedAt = savedAt;
     window.localStorage.setItem(DASHBOARD_CACHE_KEY, JSON.stringify(parsed));
@@ -1123,6 +1168,11 @@ function DashboardPageContent() {
   // items from being reverted by a server snapshot read before the write committed (the cutting/QC
   // "bounce back to Inventory Check" report). Entries are honoured only inside OPTIMISTIC_PATCH_WINDOW_MS.
   const recentlyPatchedItemsRef = useRef<Record<string, number>>({});
+  // Same idea for manually-saved inventory rows: a save bumps the shared refresh version, which fires a
+  // background dashboard re-fetch. Without this, that fetch (which may have read the row before the write
+  // committed, or timed out and returned an empty inventory list) overwrites the just-saved quantity with
+  // a stale 0 — the "I save 10, refresh, and it falls back to zero" bug. Honoured for OPTIMISTIC_PATCH_WINDOW_MS.
+  const recentlyPatchedInventoryRef = useRef<Record<string, number>>({});
   const [syncingOrders, setSyncingOrders] = useState(false);
   const [backgroundRefreshing, setBackgroundRefreshing] = useState(false);
   const activeOrderIdRef = useRef<string | null>(null);
@@ -1518,9 +1568,16 @@ function DashboardPageContent() {
         if (dirtyNow - Number(stamp || 0) < OPTIMISTIC_PATCH_WINDOW_MS) dirtyItemIds.add(itemId);
         else delete recentlyPatchedItemsRef.current[itemId];
       }
+      // Inventory rows the user saved within the window — protect them from this payload (which may be
+      // pre-write or a timed-out empty list) clobbering the saved quantity.
+      const dirtyInventoryIds = new Set<string>();
+      for (const [invId, stamp] of Object.entries(recentlyPatchedInventoryRef.current)) {
+        if (dirtyNow - Number(stamp || 0) < OPTIMISTIC_PATCH_WINDOW_MS) dirtyInventoryIds.add(invId);
+        else delete recentlyPatchedInventoryRef.current[invId];
+      }
       let mergedPayload = data;
       setPayload((previous) => {
-        mergedPayload = mergeFreshDashboardPayload(previous, data, dirtyOrderIds, dirtyItemIds);
+        mergedPayload = mergeFreshDashboardPayload(previous, data, dirtyOrderIds, dirtyItemIds, dirtyInventoryIds);
         return mergedPayload;
       });
       setFabricRules(data.productFabricRules || []);
@@ -1637,6 +1694,10 @@ function DashboardPageContent() {
 
   const applyInventoryPatch = useCallback((updatedRow: Partial<InventoryRow> | null | undefined) => {
     if (!updatedRow?.id) return;
+    // Protect this row from the background refresh that the save itself triggers (see ref comment).
+    recentlyPatchedInventoryRef.current[updatedRow.id] = Date.now();
+    const cacheSavedAt = bumpDashboardVersion();
+    updateDashboardCacheWithInventory(updatedRow, cacheSavedAt);
     setPayload((prev) => prev ? {
       ...prev,
       readyInventory: prev.readyInventory.some((row) => row.id === updatedRow.id)
