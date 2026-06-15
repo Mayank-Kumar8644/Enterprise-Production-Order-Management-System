@@ -1571,6 +1571,10 @@ export async function listOrdersPageFromDb(options?: {
   const fulfillmentStatus = normalizeText(options?.fulfillmentStatus);
   const dateFrom = normalizeText(options?.dateFrom);
   const dateTo = normalizeText(options?.dateTo);
+  const effectiveDateFrom = dateFrom
+    || (['cod', 'prepaid'].includes(paymentType) && status === 'pendingConfirmation'
+      ? dashboardPendingConfirmationCutoffIso()
+      : '');
   const page = Math.max(1, Number(options?.page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(options?.pageSize || 50)));
   const recentSearchCutoffIso = recentOrderSearchCutoffIso();
@@ -1588,7 +1592,7 @@ export async function listOrdersPageFromDb(options?: {
     if (paymentType) recentQuery = recentQuery.eq('payment_type', paymentType);
     if (status) recentQuery = recentQuery.eq('status', status);
     if (fulfillmentStatus) recentQuery = recentQuery.eq('fulfillment_status', fulfillmentStatus);
-    if (dateFrom) recentQuery = recentQuery.gte('created_at', dateFrom);
+    if (effectiveDateFrom) recentQuery = recentQuery.gte('created_at', effectiveDateFrom);
     if (dateTo) recentQuery = recentQuery.lte('created_at', dateTo);
     if (isNumeric) {
       const numericFilters = [`order_number.ilike.${orderNumberToken}%`];
@@ -1647,7 +1651,7 @@ export async function listOrdersPageFromDb(options?: {
     if (paymentType) query = query.eq('payment_type', paymentType);
     if (status) query = query.eq('status', status);
     if (fulfillmentStatus) query = query.eq('fulfillment_status', fulfillmentStatus);
-    if (dateFrom) query = query.gte('created_at', dateFrom);
+    if (effectiveDateFrom) query = query.gte('created_at', effectiveDateFrom);
     if (dateTo) query = query.lte('created_at', dateTo);
     if (search && searchLane === 'older') query = query.lt('created_at', recentSearchCutoffIso);
     if (search) {
