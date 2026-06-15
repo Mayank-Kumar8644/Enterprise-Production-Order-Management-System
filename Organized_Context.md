@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-15 (see §31 — newest session).
+> already says. Last refreshed: 2026-06-15 (see §32 — newest session).
 
 ---
 
@@ -1795,3 +1795,29 @@ Follow-up fixes in the same local change set:
   `numberOfOrders` from a bounded customer lookup and opens Shopify Admin customer history in a new tab.
 - Existing Shopify order webhook now retries exact-order sync internally with bounded backoff and still
   returns non-2xx on final failure so Shopify retries instead of silently dropping order ingestion.
+
+### 32.1 Follow-up — COD/Prepaid order-tab list now respects the pending-confirmation cutoff (`9cd73ab`, deployed)
+
+§32 capped only the dashboard pending-confirmation **stat** (and the search lane) to the recent window.
+The COD/Prepaid order **tabs** themselves were still doing an unbounded `created_at` scan for
+`status = pendingConfirmation`, which is why opening the COD/Prepaid list (and clicking into an order
+from it) sometimes took 20–30s and threw transient 500/504s under the DO Bangalore → Supabase Tokyo
+latency. Fix in `listOrdersPageFromDb` (`normalizedDb.ts`): an `effectiveDateFrom` now defaults to
+`dashboardPendingConfirmationCutoffIso()` (last 31 days) whenever `paymentType ∈ {cod, prepaid}` and
+`status = pendingConfirmation` and no explicit `dateFrom` was passed; it's applied to both the recent
+and older query lanes via `.gte('created_at', effectiveDateFrom)`. An explicit `dateFrom` still
+overrides, and non-pending/active queries are unaffected so older WIP stays visible.
+
+> Note on the two commits this session: `dadc78f` (the broad DO-stability change set) and the
+> Codex-authored fixes were pushed via Gemini after a usage limit was hit; `9cd73ab` is this small
+> follow-up. Both are on `main` and deployed. The §32 change set is now pushed (not "local only" as that
+> section's caveat originally stated).
+
+### 32.2 Customer link now opens the filtered ORDERS list, not the customer profile
+
+Client wanted the order-detail customer link to land on the Shopify admin **orders list filtered to
+that customer** (their order history), not the customer profile page. Changed `shopifyAdminCustomerUrl`
+(`normalizedDb.ts`) to build `…/orders?query=customer_id:"<id>"` (URL-encoded) instead of
+`…/customers/<id>`. Sample: `https://admin.shopify.com/store/indubindu/orders?query=customer_id%3A%22631187013735%22`.
+The numeric id still comes from the Shopify Admin GraphQL `customers(first:1, query:…)` lookup
+(email→phone→name priority); the order count still comes from that customer's `numberOfOrders`.

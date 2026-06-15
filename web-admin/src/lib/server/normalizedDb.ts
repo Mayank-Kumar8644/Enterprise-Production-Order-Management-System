@@ -4643,9 +4643,14 @@ async function shopifyAdminGraphQL(query: string, variables: Record<string, unkn
   }
 }
 
+// Link to the Shopify admin ORDERS list filtered to this customer (their full order history),
+// not the customer profile page. Produces e.g.
+// https://admin.shopify.com/store/indubindu/orders?query=customer_id%3A%22631187013735%22
 const shopifyAdminCustomerUrl = (customerId: unknown) => {
   const id = normalizeText(customerId).replace(/^gid:\/\/shopify\/Customer\//, '');
-  return id ? `https://admin.shopify.com/store/indubindu/customers/${id}` : '';
+  return id
+    ? `https://admin.shopify.com/store/indubindu/orders?query=${encodeURIComponent(`customer_id:"${id}"`)}`
+    : '';
 };
 
 export async function getShopifyCustomerSummaryForOrder(order: {
