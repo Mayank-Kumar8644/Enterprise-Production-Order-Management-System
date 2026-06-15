@@ -1746,3 +1746,52 @@ First cut (§31.3) rendered the product name as a bare `<a>`, but the global `a 
 (globals.css) made it look like plain text → client reported "still not a link." Fix: gave the anchor
 the existing **`.fabric-link-btn`** class (pink + underline, same as the Used-By count). It opens the
 product in the Shopify admin. (Pushed `b9d5824`.)
+
+## 32. Session 2026-06-15 — DO latency/504s, mobile finish latency, stale fabric metafield cache
+
+Investigated DigitalOcean App Platform 500/504s and slow `/api/dashboard`, `/api/dashboard/refresh`,
+order-detail, and mobile scan/finish flows. DO logs showed Supabase `57014 statement timeout` and
+`40P01 deadlock detected` during broad relational hydration / normalized sync upserts. Root cause is
+primarily DO Bangalore app → Supabase Tokyo DB cross-region latency plus many sequential Supabase
+round-trips; the $10 DO single-instance plan does not automatically outperform Vercel free/serverless
+for this workload.
+
+Code fixes made locally, **not pushed/deployed unless explicitly requested**:
+- Dashboard/login/users/workers/fabric/inventory fallbacks skip the expensive 120-day relational
+  `loadState()` hydrate where normalized DB payloads are already used.
+- Dashboard stats, dashboard refresh signal, individual order optional inventory/users, and client GETs
+  now fail soft / timebox / retry once instead of surfacing random 500/504s.
+- Shopify sync upserts retry DB statement timeouts/deadlocks.
+- Mobile scanner auto-start timeout raised to 20s; item transition returns after the durable item write,
+  with derived web-refresh work moved behind the response.
+- Fabric list ordering changed to highest/newest numeric fabric code first.
+
+Fabric issue investigated for order `900150047`, item `KS62J2991D` ("Aina Ziya Set Of Kali Kurta Pants
+Dupatta", 3XL). DB had `indubindu_product_fabric_requirements.product_code = KS62J2991D` recorded from
+Shopify with `requirements: []` on 2026-06-14, while live Shopify currently has
+`manufacturing.fabric_requirements` updated 2026-06-15 09:11 UTC with fabric `2991` qty 6 and `2990`
+qty 3. Existing sync treated any known product code, even an empty requirements row, as permanently
+known, so later metafield additions were skipped. Fix: stale empty requirements rows are eligible for
+refresh instead of being skipped forever, and the cutting→stitching deduction lookup does one bounded
+live Shopify refresh if the local requirements row is empty. Did **not** add product/metafield webhooks:
+fabric rules refresh on order sync / on-demand transition, avoiding extra webhook load on the already
+latency-sensitive DO↔Supabase path. Fabric decrement now runs separately from dashboard/search refresh
+side effects so a post-commit freshness timeout cannot skip a valid deduction.
+
+The same item's Product Status History starts at `inCutting` because legacy/raw stage timeline lacked
+the prior queue rows when the scan advanced into the active cutting stage. Added a guard to seed missing
+predecessor rows (e.g. `confirmed`, `readyForCutting`) for future active-stage scans. Targeted production
+repair was run for order `900150047` item `MI-SH-7225042567359-16232441512127-1`: stored requirements
+for `KS62J2991D`, deducted `2991` by 6m and `2990` by 3m, marked the item `fabricDeducted`, and inserted
+missing `confirmed` / `readyForCutting` history rows.
+
+Follow-up fixes in the same local change set:
+- Dashboard pending-confirmation payload/stat counts now default to the last 31 days only
+  (`DASHBOARD_PENDING_CONFIRMATION_WINDOW_DAYS` override), while manufacturing/active orders remain
+  unrestricted so older WIP is not hidden.
+- COD/Prepaid order-tab search uses only the fast recent indexed lane; the slow older search lane remains
+  only for the broad All search.
+- Order detail no longer calls the heavy local customer-history endpoint. It shows Shopify
+  `numberOfOrders` from a bounded customer lookup and opens Shopify Admin customer history in a new tab.
+- Existing Shopify order webhook now retries exact-order sync internally with bounded backoff and still
+  returns non-2xx on final failure so Shopify retries instead of silently dropping order ingestion.

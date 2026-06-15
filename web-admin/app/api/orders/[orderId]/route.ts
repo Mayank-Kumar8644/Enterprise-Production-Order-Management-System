@@ -1,9 +1,34 @@
 import { requireRoles } from '@/lib/server/auth';
 import { fail, ok } from '@/lib/server/http';
-import { getOrderDetailsFromDb, getReadyInventoryFromDb, listTeamUsersFromDb, updateOrderInDb } from '@/lib/server/normalizedDb';
+import { getOrderDetailsFromDb, getReadyInventoryFromDb, getShopifyCustomerSummaryForOrder, listTeamUsersFromDb, updateOrderInDb } from '@/lib/server/normalizedDb';
 import { updateOrder } from '@/lib/server/operations';
 import { buildShopifyPreviewState, fetchShopifyPreviewPayload, getStateIdFromRequest, loadState, mutateState } from '@/lib/server/state';
 import { getSessionFromRequest } from '@/lib/server/session';
+
+const optionalWithTimeout = async <T,>(
+  label: string,
+  task: Promise<T>,
+  fallback: T,
+  timeoutMs = 2500,
+): Promise<T> => {
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<T>((resolve) => {
+        timeout = setTimeout(() => {
+          console.warn(`[orders] optional ${label} lookup timed out after ${timeoutMs}ms`);
+          resolve(fallback);
+        }, timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    console.warn(`[orders] optional ${label} lookup skipped:`, (error as Error).message);
+    return fallback;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+};
 
 export async function GET(
   request: Request,
@@ -19,19 +44,29 @@ export async function GET(
     }
 
     const stateId = getStateIdFromRequest(request);
-    const [normalizedDetails, readyInventory, dbUsers] = await Promise.all([
-      getOrderDetailsFromDb(orderId),
-      getReadyInventoryFromDb().catch(() => null),
-      listTeamUsersFromDb().catch(() => null),
-    ]);
-    const compactWorkers = (dbUsers || []).map((user: any) => ({
-      id: Number(user.id || 0),
-      name: String(user.name || '').trim(),
-      role: String(user.role || '').trim(),
-    })).filter((user: any) => user.id && user.name);
+    const normalizedDetails = await getOrderDetailsFromDb(orderId);
     if (normalizedDetails) {
+      const [readyInventory, dbUsers, customerSummary] = await Promise.all([
+        optionalWithTimeout('ready inventory', getReadyInventoryFromDb(), []),
+        optionalWithTimeout('team users', listTeamUsersFromDb(), []),
+        optionalWithTimeout(
+          'shopify customer summary',
+          getShopifyCustomerSummaryForOrder(normalizedDetails.order),
+          null,
+          2500,
+        ),
+      ]);
+      const compactWorkers = (dbUsers || []).map((user: any) => ({
+        id: Number(user.id || 0),
+        name: String(user.name || '').trim(),
+        role: String(user.role || '').trim(),
+      })).filter((user: any) => user.id && user.name);
       return ok({
-        order: normalizedDetails.order,
+        order: customerSummary ? {
+          ...normalizedDetails.order,
+          customerOrderCount: customerSummary.totalOrders,
+          shopifyCustomerUrl: customerSummary.shopifyAdminUrl,
+        } : normalizedDetails.order,
         readyInventory: readyInventory || [],
         workers: compactWorkers,
       });

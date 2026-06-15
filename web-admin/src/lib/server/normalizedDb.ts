@@ -29,6 +29,10 @@ export const hasNormalizedDb = () => !!getSupabase();
 
 const DASHBOARD_REFRESH_SIGNAL_ID = 'global';
 const RECENT_ORDER_SEARCH_WINDOW_MONTHS = 2;
+const DASHBOARD_PENDING_CONFIRMATION_WINDOW_DAYS = Math.max(
+  1,
+  Number(process.env.DASHBOARD_PENDING_CONFIRMATION_WINDOW_DAYS || 31),
+);
 
 const recentOrderSearchCutoffIso = () => {
   const istOffsetMs = 5.5 * 60 * 60 * 1000;
@@ -40,6 +44,12 @@ const recentOrderSearchCutoffIso = () => {
     1,
   ) - istOffsetMs;
   return new Date(cutoffUtcMs).toISOString();
+};
+
+const dashboardPendingConfirmationCutoffIso = () => {
+  const cutoff = new Date();
+  cutoff.setUTCDate(cutoff.getUTCDate() - DASHBOARD_PENDING_CONFIRMATION_WINDOW_DAYS);
+  return cutoff.toISOString();
 };
 
 export async function getDashboardRefreshSignal() {
@@ -149,6 +159,31 @@ const chunk = <T,>(rows: T[], size = 500) => {
 };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const optionalQueryWithTimeout = async <T,>(
+  label: string,
+  task: Promise<T>,
+  fallback: T,
+  timeoutMs = 4000,
+): Promise<T> => {
+  let timeout: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<T>((resolve) => {
+        timeout = setTimeout(() => {
+          console.warn(`[normalized-db] optional ${label} timed out after ${timeoutMs}ms`);
+          resolve(fallback);
+        }, timeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    console.warn(`[normalized-db] optional ${label} skipped:`, (error as Error).message);
+    return fallback;
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+};
 
 const digits = (value: unknown) => String(value || '').replace(/\D/g, '');
 
@@ -449,6 +484,11 @@ const READY_STAGE_TO_ACTIVE_STAGE: Record<string, string> = {
   readyForPackaging: 'inPackaging',
   readyForQc: 'inQualityCheck',
 };
+
+const ACTIVE_STAGE_TO_READY_STAGE = Object.entries(READY_STAGE_TO_ACTIVE_STAGE).reduce((acc, [ready, active]) => {
+  acc[active] = ready;
+  return acc;
+}, {} as Record<string, string>);
 
 // Forward-only workflow DAG. Every stage maps to its only valid successors.
 // The sole permitted re-entry is inRework → readyForQc (QC loop after rework).
@@ -795,6 +835,17 @@ const isTransientNetworkError = (error: any) => {
   );
 };
 
+const isRetryableDbWriteError = (error: any) => {
+  const message = String(error?.message || '').toLowerCase();
+  return (
+    error?.code === '57014'
+    || error?.code === '40P01'
+    || message.includes('statement timeout')
+    || message.includes('deadlock detected')
+    || isTransientNetworkError(error)
+  );
+};
+
 const safeUpsert = async (table: string, rows: Record<string, any>[], onConflict: string) => {
   if (!supabase || rows.length === 0) return true;
   for (const part of chunk(rows)) {
@@ -802,7 +853,7 @@ const safeUpsert = async (table: string, rows: Record<string, any>[], onConflict
       const { error } = await supabase.from(table).upsert(part, { onConflict });
       if (!error) break;
       if (okTableMissing(error)) return false;
-      if (isTransientNetworkError(error) && attempt < 4) {
+      if (isRetryableDbWriteError(error) && attempt < 4) {
         await sleep(1000 * (attempt + 1));
         continue;
       }
@@ -1690,6 +1741,7 @@ export async function listOrdersPageFromDb(options?: {
 
 export async function getDashboardStatsFromDb() {
   if (!supabase) return null;
+  const pendingCutoff = dashboardPendingConfirmationCutoffIso();
 
   const [
     totalResult,
@@ -1702,8 +1754,8 @@ export async function getDashboardStatsFromDb() {
     cancelledResult,
   ] = await Promise.all([
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }),
-    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'cod').eq('status', 'pendingConfirmation'),
-    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'prepaid').eq('status', 'pendingConfirmation'),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'cod').eq('status', 'pendingConfirmation').gte('created_at', pendingCutoff),
+    supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('payment_type', 'prepaid').eq('status', 'pendingConfirmation').gte('created_at', pendingCutoff),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'inManufacturing'),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).in('status', ['readyForShipping', 'readyForPackaging']),
     supabase.from('indubindu_orders').select('id', { count: 'exact', head: true }).eq('status', 'shipped'),
@@ -2167,6 +2219,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
     .from('indubindu_orders')
     .select('*')
     .eq('status', 'pendingConfirmation')
+    .gte('created_at', dashboardPendingConfirmationCutoffIso())
     .order('created_at', { ascending: false })
     .limit(200);
   if (pendingOrdersError) throw new Error(pendingOrdersError.message);
@@ -2217,9 +2270,11 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
   }
 
   const orders = activeOrders.map((order) => mapDbOrderRow(order, itemsByOrder.get(normalizeText(order.id)) || []));
-  const stats = await getDashboardStatsFromDb();
-  const readyInventory = await getReadyInventoryFromDb(true);
-  const dbTeamUsers = await listTeamUsersFromDb().catch(() => null);
+  const [stats, readyInventory, dbTeamUsers] = await Promise.all([
+    optionalQueryWithTimeout('dashboard stats', getDashboardStatsFromDb(), null, 4000),
+    optionalQueryWithTimeout('dashboard inventory', getReadyInventoryFromDb(true), [], 5000),
+    optionalQueryWithTimeout('dashboard team users', listTeamUsersFromDb(), null, 3000),
+  ]);
   const workerSourceState = {
     ...fallbackState,
     users: dbTeamUsers || fallbackState.users || [],
@@ -3679,6 +3734,17 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     const workerId = opts.workerId ?? undefined;
     const workerName = opts.workerName ?? undefined;
 
+    const hasTimelineStage = (stage: string) => pendingTimeline.some((entry: any) => normalizeText(entry?.stage) === stage);
+    const seedCompletedStage = (stage: string) => {
+      if (!stage || hasTimelineStage(stage)) return;
+      pendingTimeline.push({ stage, startedAt: now, completedAt: now });
+    };
+    const expectedReadyStage = ACTIVE_STAGE_TO_READY_STAGE[targetStage];
+    if (expectedReadyStage && !hasTimelineStage(expectedReadyStage)) {
+      if (expectedReadyStage === 'readyForCutting') seedCompletedStage('confirmed');
+      seedCompletedStage(expectedReadyStage);
+    }
+
     // Close the previously open stage when we leave it. Wages still only use completed paid `in*`
     // entries, but closing queue entries gives Product Status History real from-to intervals and
     // prevents a stale open readyForQc row from hiding a later readyForQc pass after rework.
@@ -4113,11 +4179,6 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     if (okTableMissing(error)) return null;
     throw new Error(error.message);
   }
-  // Stock decrement happens only after the item write succeeded (so the fabricDeducted flag is durable
-  // and double-deduction is impossible). Best-effort: a fabric error never throws out of a worker scan.
-  if (pendingFabricDeductions && pendingFabricDeductions.length) {
-    await applyFabricDecrements(pendingFabricDeductions, now);
-  }
   if (source.itemNotes !== undefined) {
     const parentSku = normalizeText(currentRaw.parentSku) || normalizeText(existing.product_code);
     if (/^KS\d{1,3}[A-Z]\d{2,5}D$/.test(parentSku)) {
@@ -4147,16 +4208,6 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     }
   }
   const reconcileOrderId = normalizeText(data?.order_id || existing.order_id);
-  // Reconcile the order status FIRST (the search index reflects it), keeping its original behaviour
-  // (including throwing on a DB error). This stays sequential.
-  await reconcileOrderStatusAfterItemProgress([reconcileOrderId], now);
-
-  // The search-index refresh and the dashboard refresh-signal bump are independent of each other
-  // (separate tables; neither reads the other) and neither throws out, so run them concurrently to
-  // save a round-trip. The signal is still awaited before returning — preserving the guarantee that
-  // the bump lands before the serverless function is frozen (the reliability fix). The scoped payload
-  // lets the web patch just this item (plus the affected order and any worker whose wages this write
-  // changed), instead of refetching the whole dashboard.
   const signalRaw = getRawObject(data || existing);
   const signalTimeline = Array.isArray(signalRaw?.stageTimeline) ? signalRaw.stageTimeline : [];
   const lastCompleted = [...signalTimeline].reverse().find((entry: any) => entry?.completedAt && entry?.workerId);
@@ -4164,17 +4215,33 @@ export async function updateItemInDb(itemId: string, payload: Record<string, any
     Number(signalRaw?.assignedWorkerId) || 0,
     Number(lastCompleted?.workerId) || 0,
   ].filter(Boolean)));
-  await Promise.all([
-    refreshRecentOrderSearchIndex([reconcileOrderId]),
-    notifyDashboardRefresh('item-update', {
-      itemId: normalizeText(data?.id || existing.id) || undefined,
-      orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
-      stage: normalizeText(data?.workflow_status) || undefined,
-      workerIds: workerIds.length ? workerIds : undefined,
-      // Deltas for the live in-place fabric patch (mirrors the order-scan scoped update).
-      fabricDeductions: pendingFabricDeductions && pendingFabricDeductions.length ? pendingFabricDeductions : undefined,
-    }),
-  ]);
+  // Fabric stock is business state, not just a freshness side effect. Run it separately from the
+  // dashboard/search refresh work so a later post-commit timeout cannot skip a valid deduction.
+  if (pendingFabricDeductions && pendingFabricDeductions.length) {
+    await applyFabricDecrements(pendingFabricDeductions, now);
+  }
+  // Once the item row is durably updated, the worker app can be released immediately. The remaining
+  // work is derived/secondary state for web freshness (order status, search index, realtime signal).
+  // On the DO Bangalore -> Supabase Tokyo path these extra round-trips were making
+  // mobile Finish/scan requests hang long enough to timeout even though the item write itself landed.
+  void (async () => {
+    try {
+      await reconcileOrderStatusAfterItemProgress([reconcileOrderId], now);
+      await Promise.all([
+        refreshRecentOrderSearchIndex([reconcileOrderId]),
+        notifyDashboardRefresh('item-update', {
+          itemId: normalizeText(data?.id || existing.id) || undefined,
+          orderId: normalizeText(data?.order_id || existing.order_id) || undefined,
+          stage: normalizeText(data?.workflow_status) || undefined,
+          workerIds: workerIds.length ? workerIds : undefined,
+          // Deltas for the live in-place fabric patch (mirrors the order-scan scoped update).
+          fabricDeductions: pendingFabricDeductions && pendingFabricDeductions.length ? pendingFabricDeductions : undefined,
+        }),
+      ]);
+    } catch (postCommitError) {
+      console.warn('[item-transition] post-commit refresh skipped:', (postCommitError as Error).message);
+    }
+  })();
   return data ? mapDbItem(data) : null;
 }
 
@@ -4199,7 +4266,10 @@ async function lookupFabricDeductionsForItem(existing: any): Promise<Array<{ fab
       if (okTableMissing(error)) return null;
       throw new Error(error.message);
     }
-    const reqs = data?.[0]?.requirements;
+    let reqs = data?.[0]?.requirements;
+    if (!Array.isArray(reqs) || !reqs.length) {
+      reqs = await refreshFabricRequirementForItem(existing, productCode);
+    }
     if (!Array.isArray(reqs) || !reqs.length) return null;
     const qty = Math.max(1, Number(existing?.quantity) || 1);
     return reqs
@@ -4212,6 +4282,53 @@ async function lookupFabricDeductionsForItem(existing: any): Promise<Array<{ fab
     // Never let a fabric lookup failure block a worker's stitching transition.
     return null;
   }
+}
+
+async function refreshFabricRequirementForItem(existing: any, productCode: string): Promise<any[] | null> {
+  if (!supabase) return null;
+  const raw = getRawObject(existing);
+  const productId = normalizeText(raw.productId).replace(/^gid:\/\/shopify\/Product\//, '');
+  const productGid = productId ? `gid://shopify/Product/${productId}` : '';
+  const pushRequirementRow = async (node: any) => {
+    const requirements = parseFabricMetafieldValue(node?.metafield?.value);
+    const productIdTail = normalizeText(node?.id).replace(/^gid:\/\/shopify\/Product\//, '');
+    const row = {
+      product_code: productCode,
+      product_id: productIdTail || productId,
+      product_title: normalizeText(node?.title),
+      image_url: normalizeText(node?.featuredImage?.url),
+      requirements,
+      source: 'shopify-metafield',
+    };
+    if (requirements.length) await ensureFabricStubsInDb(requirements.map((r) => r.fabric_code));
+    await upsertProductFabricRequirementsInDb([row]);
+    return requirements;
+  };
+
+  if (productGid) {
+    const query = `query FabricReq($id: ID!) {
+      node(id: $id) {
+        ... on Product { id title featuredImage { url } metafield(namespace: "manufacturing", key: "fabric_requirements") { value } }
+      }
+    }`;
+    const data = await shopifyAdminGraphQL(query, { id: productGid });
+    if (data?.node) return pushRequirementRow(data.node);
+  }
+
+  const query = `query FabricReqBySku($q: String!) {
+    products(first: 10, query: $q) {
+      nodes { id title featuredImage { url } metafield(namespace: "manufacturing", key: "fabric_requirements") { value } variants(first: 25) { nodes { sku } } }
+    }
+  }`;
+  const data = await shopifyAdminGraphQL(query, { q: `sku:${productCode}` });
+  for (const node of data?.products?.nodes || []) {
+    const matches = (node?.variants?.nodes || []).some((variant: any) => {
+      const sku = normalizeText(variant?.sku);
+      return sku === productCode || extractCatalogCode(sku) === productCode;
+    });
+    if (matches) return pushRequirementRow(node);
+  }
+  return null;
 }
 
 // Best-effort stock decrement via the atomic RPC, with a read-modify-write fallback if the RPC is
@@ -4248,12 +4365,20 @@ export async function listFabricsWithAggregatesFromDb(): Promise<FabricStock[] |
     .from('indubindu_fabrics')
     .select('code, image_url, total_added, current_amount, threshold, unit')
     .eq('is_active', true)
-    .order('code', { ascending: true });
+    .order('code', { ascending: false });
   if (error) {
     if (okTableMissing(error)) return [];
     throw new Error(error.message);
   }
-  const fabrics = fabricRows || [];
+  const fabricCodeRank = (value: unknown) => {
+    const digitsOnly = normalizeText(value).replace(/\D/g, '');
+    return digitsOnly ? Number(digitsOnly) : Number.NEGATIVE_INFINITY;
+  };
+  const fabrics = [...(fabricRows || [])].sort((a: any, b: any) => {
+    const diff = fabricCodeRank(b.code) - fabricCodeRank(a.code);
+    if (diff) return diff;
+    return normalizeText(b.code).localeCompare(normalizeText(a.code));
+  });
 
   // Used By: distinct products per fabric code, from the requirements catalog.
   const usedByMap = new Map<string, Set<string>>();
@@ -4495,18 +4620,72 @@ async function resolveShopifyAdminCreds(): Promise<{ domain: string; token: stri
 async function shopifyAdminGraphQL(query: string, variables: Record<string, unknown>): Promise<any | null> {
   const creds = await resolveShopifyAdminCreds();
   if (!creds) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
     const res = await fetch(`https://${creds.domain}/admin/api/${creds.apiVersion}/graphql.json`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': creds.token },
       body: JSON.stringify({ query, variables }),
+      signal: controller.signal,
     });
     if (!res.ok) return null;
     const json = await res.json().catch(() => null);
     return json?.data ?? null;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
+}
+
+const shopifyAdminCustomerUrl = (customerId: unknown) => {
+  const id = normalizeText(customerId).replace(/^gid:\/\/shopify\/Customer\//, '');
+  return id ? `https://admin.shopify.com/store/indubindu/customers/${id}` : '';
+};
+
+export async function getShopifyCustomerSummaryForOrder(order: {
+  customerEmail?: string | null;
+  phone?: string | null;
+  customer?: string | null;
+}) {
+  const email = normalizeEmail(order.customerEmail);
+  const phone = digits(order.phone).slice(-10);
+  const name = normalizeText(order.customer);
+  const queries = [
+    email ? `email:${email}` : '',
+    phone ? `phone:${phone}` : '',
+    name ? name : '',
+  ].filter(Boolean);
+  if (!queries.length) return null;
+
+  const query = `query CustomerSummary($q: String!) {
+    customers(first: 1, query: $q) {
+      nodes {
+        id
+        displayName
+        email
+        phone
+        numberOfOrders
+      }
+    }
+  }`;
+
+  for (const q of queries) {
+    const data = await shopifyAdminGraphQL(query, { q });
+    const customer = data?.customers?.nodes?.[0];
+    if (!customer?.id) continue;
+    return {
+      id: normalizeText(customer.id),
+      name: normalizeText(customer.displayName),
+      email: normalizeEmail(customer.email) || undefined,
+      phone: normalizeText(customer.phone) || undefined,
+      totalOrders: Number(customer.numberOfOrders || 0),
+      shopifyAdminUrl: shopifyAdminCustomerUrl(customer.id),
+      source: 'shopify',
+    };
+  }
+  return null;
 }
 
 // Parse a `manufacturing.fabric_requirements` metafield value (a JSON string) into our requirement
@@ -4548,16 +4727,28 @@ async function syncFabricRequirementsForProducts(candidates: Map<string, string>
 
   const codes = Array.from(candidates.keys());
   const knownCodes = new Set<string>();
+  const freshEmptyCodes = new Set<string>();
+  const emptyRefreshCutoff = Date.now() - 15 * 60 * 1000;
   for (let i = 0; i < codes.length; i += 200) {
     const chunk = codes.slice(i, i + 200);
     const { data, error } = await supabase
       .from('indubindu_product_fabric_requirements')
-      .select('product_code')
+      .select('product_code, requirements, updated_at')
       .in('product_code', chunk);
     if (error) { if (okTableMissing(error)) return 0; throw new Error(error.message); }
-    (data || []).forEach((r: any) => knownCodes.add(normalizeText(r.product_code)));
+    (data || []).forEach((r: any) => {
+      const code = normalizeText(r.product_code);
+      if (!code) return;
+      const requirements = Array.isArray(r.requirements) ? r.requirements : [];
+      if (requirements.length) {
+        knownCodes.add(code);
+        return;
+      }
+      const updatedAt = Date.parse(normalizeText(r.updated_at));
+      if (Number.isFinite(updatedAt) && updatedAt > emptyRefreshCutoff) freshEmptyCodes.add(code);
+    });
   }
-  const pending = codes.filter((c) => !knownCodes.has(c)).slice(0, cap);
+  const pending = codes.filter((c) => !knownCodes.has(c) && !freshEmptyCodes.has(c)).slice(0, cap);
   if (!pending.length) return 0;
 
   // Split into products that carry a Shopify productId (resolve via nodes()) and those that don't

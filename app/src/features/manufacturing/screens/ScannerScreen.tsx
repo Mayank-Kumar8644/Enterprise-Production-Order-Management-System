@@ -264,7 +264,7 @@ export const ScannerScreen = () => {
             scanBarcode: resolvedBarcode,
             workerId: user.id,
             workerName: user.name,
-          });
+          }, { timeout: 20000 });
         } else if (resolvedItem.assignedWorkerId !== user.id) {
           await apiClient.post(`/items/${resolvedItem.id}/assign`, {
             workerId: user.id,

@@ -46,10 +46,14 @@ export async function GET(request: Request) {
     const state = await loadState({
       stateId: requestedStateId,
       skipSync: true,
+      skipRelationalHydrate: true,
     });
 
     const payload: any = await getDashboardPayloadFromDb(state) || getDashboardPayload(state);
-    const dbStats = await getDashboardStatsFromDb();
+    const dbStats = await getDashboardStatsFromDb().catch((statsError) => {
+      console.warn('[dashboard] stats refresh skipped:', (statsError as Error).message);
+      return null;
+    });
     if (dbStats) {
       payload.stats = {
         ...payload.stats,

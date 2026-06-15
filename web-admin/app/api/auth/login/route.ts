@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     const email = String(decoded.email || '').trim().toLowerCase();
     const phone = String(decoded.phone_number || '').trim();
 
-    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true });
+    const state = await loadState({ stateId: SHOPIFY_CACHE_STATE_ID, skipSync: true, skipRelationalHydrate: true });
     const allowFirstLoginBootstrap = String(process.env.WEB_ADMIN_ALLOW_FIRST_LOGIN_BOOTSTRAP || '').trim() === '1';
 
     let user = email ? findUserByIdentifier(state.users, email) : null;

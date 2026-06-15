@@ -11,7 +11,7 @@ export async function GET(request: Request) {
 
   const stateId = getStateIdFromRequest(request);
   try {
-    const state = await loadState({ stateId, skipSync: true });
+    const state = await loadState({ stateId, skipSync: true, skipRelationalHydrate: true });
     return ok(state.productFabricRules || []);
   } catch (error) {
     return fail('Unable to load product fabric rules.', 500, (error as Error).message);
@@ -29,7 +29,7 @@ export async function PATCH(request: Request) {
 
     const nextState = await mutateState((state) => {
       setProductFabricRules(state, rules as any);
-    }, { stateId, skipSync: true });
+    }, { stateId, skipSync: true, skipRelationalHydrate: true });
 
     return ok(nextState.productFabricRules || []);
   } catch (error) {

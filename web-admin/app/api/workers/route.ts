@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     const dbUsers = await listTeamUsersFromDb().catch(() => null);
     if (dbUsers) return ok(dbUsers);
 
-    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
+    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true, skipRelationalHydrate: true });
     return ok(listWorkers(state));
   } catch (error) {
     return fail('Unable to load workers.', 500, (error as Error).message);

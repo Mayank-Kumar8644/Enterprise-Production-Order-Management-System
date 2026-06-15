@@ -2390,7 +2390,7 @@ const upsertStatePayload = async (supabaseClient: SupabaseClient, stateId: strin
   }
 };
 
-export async function loadState(options?: { stateId?: string; forceSync?: boolean; skipSync?: boolean }): Promise<AppState> {
+export async function loadState(options?: { stateId?: string; forceSync?: boolean; skipSync?: boolean; skipRelationalHydrate?: boolean }): Promise<AppState> {
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
 
   const supabaseClient = requireSupabaseClient();
@@ -2450,20 +2450,24 @@ export async function loadState(options?: { stateId?: string; forceSync?: boolea
   } else {
     payload = normalizeState(unwrapStoredStatePayload(data.payload));
     
-    // Hydrate orders, items, and inventory from relational tables in parallel
-    try {
-      const [relationalRes, readyInventory] = await Promise.all([
-        getRelationalStatePayload(SHOPIFY_LOOKBACK_DAYS),
-        getReadyInventoryFromDb(true).catch((err) => {
-          console.warn('Failed to load ready inventory in loadState:', err);
-          return [];
-        })
-      ]);
-      payload.orders = relationalRes.orders;
-      payload.items = relationalRes.items;
-      payload.inventory = readyInventory || [];
-    } catch (hydrateErr) {
-      console.error('Failed to hydrate relational state in loadState:', hydrateErr);
+    if (!options?.skipRelationalHydrate) {
+      // Hydrate orders, items, and inventory from relational tables in parallel.
+      // Routes with their own targeted relational queries should opt out; this
+      // 120-day fallback is intentionally broad and can timeout on the DO→Tokyo DB path.
+      try {
+        const [relationalRes, readyInventory] = await Promise.all([
+          getRelationalStatePayload(SHOPIFY_LOOKBACK_DAYS),
+          getReadyInventoryFromDb(true).catch((err) => {
+            console.warn('Failed to load ready inventory in loadState:', err);
+            return [];
+          })
+        ]);
+        payload.orders = relationalRes.orders;
+        payload.items = relationalRes.items;
+        payload.inventory = readyInventory || [];
+      } catch (hydrateErr) {
+        console.error('Failed to hydrate relational state in loadState:', hydrateErr);
+      }
     }
   }
 
@@ -2598,9 +2602,13 @@ export async function broadcastRefreshSignal(client: SupabaseClient) {
 
 export async function mutateState(
   mutator: (state: AppState) => void | Promise<void>,
-  options?: { stateId?: string; skipSync?: boolean }
+  options?: { stateId?: string; skipSync?: boolean; skipRelationalHydrate?: boolean }
 ): Promise<AppState> {
-  const current = await loadState({ stateId: options?.stateId, skipSync: options?.skipSync });
+  const current = await loadState({
+    stateId: options?.stateId,
+    skipSync: options?.skipSync,
+    skipRelationalHydrate: options?.skipRelationalHydrate,
+  });
   await mutator(current);
   const stateId = String(options?.stateId || SHOPIFY_CACHE_STATE_ID).trim() || SHOPIFY_CACHE_STATE_ID;
   if (stateId === SHOPIFY_CACHE_STATE_ID) {

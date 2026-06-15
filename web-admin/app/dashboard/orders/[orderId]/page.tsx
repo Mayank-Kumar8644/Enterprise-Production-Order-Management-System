@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import Link from 'next/link';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
@@ -64,6 +63,8 @@ type OrderRow = {
   customerNote?: string;
   phone?: string;
   customerEmail?: string;
+  customerOrderCount?: number;
+  shopifyCustomerUrl?: string;
   address?: string;
   pincode?: string;
   paymentType: string;
@@ -116,15 +117,6 @@ type OrderDetailsPayload = {
   order: OrderRow;
   readyInventory: ReadyInventoryRow[];
   workers?: WorkerLookupRow[];
-};
-
-type CustomerHistoryPayload = {
-  totalOrders: number;
-  deliveredOrders: number;
-  rtoOrders: number;
-  cancelledOrders: number;
-  totalSpent?: number;
-  previousProducts: string[];
 };
 
 const formatShopifyDateTime = (value?: string) => {
@@ -466,9 +458,6 @@ export default function OrderDetailsPage() {
   const [itemSizeDraft, setItemSizeDraft] = useState<Record<string, string>>({});
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
   const [timelineDraft, setTimelineDraft] = useState('');
-  const [customerHistory, setCustomerHistory] = useState<CustomerHistoryPayload | null>(null);
-  const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyError, setHistoryError] = useState<string | null>(null);
   const shopifyOrderUrl = useMemo(() => getShopifyOrderUrl(order?.shopifyOrderId), [order?.shopifyOrderId]);
   const showNotice = useCallback((type: 'info' | 'success' | 'error', message: string, options?: { persist?: boolean; durationMs?: number; id?: string }) => {
     const toastId = options?.id || Math.random().toString(36).substring(7);
@@ -569,34 +558,6 @@ export default function OrderDetailsPage() {
   useEffect(() => {
     void loadOrder({ background: !!cachedOrder?.order });
   }, [loadOrder, cachedOrder?.order]);
-
-  const customerHistoryKey = useMemo(() => {
-    if (!order) return '';
-    return order.customerEmail || order.phone || order.customer || '';
-  }, [order]);
-
-  const loadCustomerHistory = useCallback(async () => {
-    if (!customerHistoryKey) return;
-    setHistoryLoading(true);
-    setHistoryError(null);
-    try {
-      const response = await apiGet<CustomerHistoryPayload>(
-        `/api/customers/history?q=${encodeURIComponent(customerHistoryKey)}&page=1&pageSize=1`,
-        stateId
-      );
-      setCustomerHistory(response);
-    } catch (err) {
-      setHistoryError((err as Error).message || 'Unable to load customer history.');
-    } finally {
-      setHistoryLoading(false);
-    }
-  }, [customerHistoryKey, stateId]);
-
-  useEffect(() => {
-    setCustomerHistory(null);
-    setHistoryError(null);
-    if (customerHistoryKey) void loadCustomerHistory();
-  }, [customerHistoryKey, loadCustomerHistory]);
 
   const canConfirm = useMemo(() => order?.status === 'pendingConfirmation' || !!actionStates['confirm'], [actionStates, order?.status]);
   const timelineComments = useMemo(() => {
@@ -1048,10 +1009,10 @@ export default function OrderDetailsPage() {
                       <div className="customer-detail-head">
                         <div>
                           <h3>Customer</h3>
-                          {customerHistoryKey ? (
-                            <Link className="customer-name-large" href={`/dashboard/customers/${encodeURIComponent(customerHistoryKey)}`}>
+                          {order.shopifyCustomerUrl ? (
+                            <a className="customer-name-large" href={order.shopifyCustomerUrl} target="_blank" rel="noreferrer">
                               {order.customer || 'N/A'}
-                            </Link>
+                            </a>
                           ) : (
                             <strong className="customer-name-large">{order.customer || 'N/A'}</strong>
                           )}
@@ -1061,21 +1022,12 @@ export default function OrderDetailsPage() {
                         <div className="mini-row"><strong>Phone</strong><span>{order.phone || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Email</strong><span>{order.customerEmail || 'N/A'}</span></div>
                         <div className="mini-row"><strong>Date</strong><span>{formatShopifyDateTime(order.createdAt)}</span></div>
-                        <div className="mini-row"><strong>Orders</strong><span>{historyLoading && !customerHistory ? 'Loading...' : customerHistory?.totalOrders ?? 'N/A'}</span></div>
+                        <div className="mini-row"><strong>Orders</strong><span>{order.customerOrderCount ?? 'N/A'}</span></div>
                       </div>
-                      {historyError ? <p className="field-hint">{historyError}</p> : null}
-                      {customerHistory ? (
-                        <div className="history-grid customer-history-metrics compact-history-metrics">
-                          <div className="mini-row"><strong>Delivered</strong><span>{customerHistory.deliveredOrders}</span></div>
-                          <div className="mini-row"><strong>RTO</strong><span>{customerHistory.rtoOrders}</span></div>
-                          <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory.cancelledOrders}</span></div>
-                          <div className="mini-row"><strong>Total Spent</strong><span>Rs {Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}</span></div>
-                        </div>
-                      ) : null}
-                      {customerHistoryKey ? (
-                        <Link className="ghost-btn" href={`/dashboard/customers/${encodeURIComponent(customerHistoryKey)}`}>
+                      {order.shopifyCustomerUrl ? (
+                        <a className="ghost-btn" href={order.shopifyCustomerUrl} target="_blank" rel="noreferrer">
                           View Customer History
-                        </Link>
+                        </a>
                       ) : null}
                     </section>
 

@@ -15,7 +15,7 @@ export async function GET(request: Request) {
     const dbUsers = await listTeamUsersFromDb();
     if (dbUsers) return ok(dbUsers);
 
-    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true });
+    const state = await loadState({ stateId: getStateIdFromRequest(request), skipSync: true, skipRelationalHydrate: true });
     return ok(listTeamUsers(state));
   } catch (error) {
     return fail('Unable to load team users.', 500, (error as Error).message);

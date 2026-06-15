@@ -107,6 +107,8 @@ type OrderRow = {
   customerNote?: string;
   phone?: string;
   customerEmail?: string;
+  customerOrderCount?: number;
+  shopifyCustomerUrl?: string;
   address?: string;
   pincode?: string;
   paymentType: string;
@@ -202,32 +204,9 @@ type SessionUser = {
   interface: 'admin' | 'manager';
 };
 
-type CustomerHistory = {
-  customer?: {
-    id?: string;
-    name?: string;
-    email?: string;
-    phone?: string;
-  };
-  totalOrders: number;
-  deliveredOrders: number;
-  rtoOrders: number;
-  cancelledOrders: number;
-  totalSpent?: number;
-  page?: number;
-  pageSize?: number;
-  pageCount?: number;
-  previousProducts: string[];
-  orders: Array<{
-    id: string;
-    orderNumber: string;
-    createdAt?: string;
-    totalItems: number;
-    orderValue: number;
-    fulfillmentStatus?: string;
-    status: string;
-    productNames: string[];
-  }>;
+type ShopifyCustomerSummary = {
+  totalOrders?: number;
+  shopifyCustomerUrl?: string;
 };
 
 type ViewTab =
@@ -1021,10 +1000,8 @@ function DashboardPageContent() {
   const [itemNoteDraft, setItemNoteDraft] = useState<Record<string, string>>({});
   const [itemWorkerDraft, setItemWorkerDraft] = useState<Record<string, string>>({});
   const [savingItemNoteIds, setSavingItemNoteIds] = useState<Record<string, boolean>>({});
-  const [customerHistory, setCustomerHistory] = useState<CustomerHistory | null>(null);
+  const [activeCustomerSummary, setActiveCustomerSummary] = useState<ShopifyCustomerSummary | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [customerHistoryPage, setCustomerHistoryPage] = useState(1);
-  const [customerHistoryPageDraft, setCustomerHistoryPageDraft] = useState('1');
   const [barcodeSearch, setBarcodeSearch] = useState('');
   const [focusedItemId, setFocusedItemId] = useState<string | null>(null);
   const [teamUsers, setTeamUsers] = useState<TeamUser[]>([]);
@@ -2139,9 +2116,6 @@ function DashboardPageContent() {
     setItemSizeDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.size || ''])));
     setItemNoteDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.itemNotes || ''])));
     setItemWorkerDraft(Object.fromEntries(activeOrder.items.map((item) => [item.id, item.assignedWorkerId ? String(item.assignedWorkerId) : ''])));
-    setCustomerHistory(null);
-    setCustomerHistoryPage(1);
-    setCustomerHistoryPageDraft('1');
     setFocusedItemId(activeOrder.items[0]?.id || null);
   }, [activeOrder]);
 
@@ -2582,37 +2556,29 @@ function DashboardPageContent() {
     }
   };
 
-  const loadCustomerHistory = async (page = customerHistoryPage) => {
+  const loadCustomerSummary = async () => {
     if (!activeOrder) return;
-    const key = activeOrder.customerEmail || activeOrder.customer || activeOrder.phone;
-    if (!key) return;
 
     setHistoryLoading(true);
     setError(null);
     try {
-      const encoded = encodeURIComponent(key);
-      const safePage = Math.max(1, Math.floor(Number(page) || 1));
-      const response = await apiGet<CustomerHistory>(`/api/customers/history?q=${encoded}&page=${safePage}&pageSize=20`, stateId);
-      setCustomerHistory(response);
-      setCustomerHistoryPage(Number(response.page || safePage));
-      setCustomerHistoryPageDraft(String(response.page || safePage));
+      const response = await apiGet<OrderDetailsPayload>(`/api/orders/${encodeURIComponent(activeOrder.id)}`, stateId);
+      setActiveCustomerSummary({
+        totalOrders: response.order?.customerOrderCount,
+        shopifyCustomerUrl: response.order?.shopifyCustomerUrl,
+      });
     } catch (err) {
-      setError((err as Error).message || 'Unable to load customer history');
+      setActiveCustomerSummary(null);
+      console.warn('Unable to load Shopify customer summary:', (err as Error).message);
     } finally {
       setHistoryLoading(false);
     }
   };
 
-  const goToCustomerHistoryPage = () => {
-    const maxPage = Math.max(1, Number(customerHistory?.pageCount || 1));
-    const target = Math.max(1, Math.min(maxPage, Number(customerHistoryPageDraft) || 1));
-    void loadCustomerHistory(target);
-  };
-
   useEffect(() => {
     if (!activeOrder) return;
-    void loadCustomerHistory(1);
-    // The modal should show only summary counts; full order rows live on the customer page.
+    setActiveCustomerSummary(null);
+    void loadCustomerSummary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeOrder?.id]);
 
@@ -4274,7 +4240,7 @@ function DashboardPageContent() {
       setError(null);
     }
     setOrdersLoading(!cached);
-    setOlderOrdersLoading(!!search);
+    setOlderOrdersLoading(!!search && ordersTab === 'all');
     try {
       if (search) {
         const buildLaneUrl = (searchLane: 'recent' | 'older') => {
@@ -4282,6 +4248,14 @@ function DashboardPageContent() {
           laneParams.set('searchLane', searchLane);
           return `/api/orders?${laneParams.toString()}`;
         };
+        if (ordersTab !== 'all') {
+          const next = await apiGet<OrdersListPayload>(buildLaneUrl('recent'), stateId);
+          ordersSearchCacheRef.current.set(requestKey, next);
+          if (activeOrdersRequestKeyRef.current !== requestKey) return;
+          setOrdersList(next);
+          setError(null);
+          return;
+        }
         let mergedPayload: OrdersListPayload | null = null;
         let isFirstSearchLane = true;
         const applyLanePayload = (next: OrdersListPayload) => {
@@ -6838,7 +6812,19 @@ function DashboardPageContent() {
             <>
               <div className="order-header">
                 <div>
-                  <h2>{activeOrder.orderNumber} • {activeOrder.customer}</h2>
+                  <h2>
+                    {activeOrder.orderNumber} • {' '}
+                    {(activeCustomerSummary?.shopifyCustomerUrl || activeOrder.shopifyCustomerUrl) ? (
+                      <a
+                        className="customer-name-large"
+                        href={activeCustomerSummary?.shopifyCustomerUrl || activeOrder.shopifyCustomerUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        {activeOrder.customer}
+                      </a>
+                    ) : activeOrder.customer}
+                  </h2>
                   <p>
                     Due {activeOrder.dueDate} • {activeOrder.customerEmail || 'No email'} • {activeOrder.phone || 'No phone'} • {activeOrder.paymentType.toUpperCase()}
                   </p>
@@ -6910,21 +6896,20 @@ function DashboardPageContent() {
 
               <div className="action-row">
                 <button className="solid-btn" onClick={() => void saveOrderDetails()} disabled={saving || isShopifyReadOnly}>Save Order Details</button>
-                <Link
-                  className="ghost-btn"
-                  href={`/dashboard/customers/${encodeURIComponent(activeOrder.customerEmail || activeOrder.phone || activeOrder.customer || activeOrder.id)}`}
-                >
-                  View Customer History
-                </Link>
+                {(activeCustomerSummary?.shopifyCustomerUrl || activeOrder.shopifyCustomerUrl) ? (
+                  <a
+                    className="ghost-btn"
+                    href={activeCustomerSummary?.shopifyCustomerUrl || activeOrder.shopifyCustomerUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View Customer History
+                  </a>
+                ) : null}
               </div>
 
               <section className="history-grid customer-history-metrics compact-history-metrics">
-                <div className="mini-row"><strong>Customer Orders</strong><span>{historyLoading && !customerHistory ? 'Loading...' : customerHistory?.totalOrders ?? 'N/A'}</span></div>
-                <div className="mini-row"><strong>Delivered</strong><span>{customerHistory?.deliveredOrders ?? 'N/A'}</span></div>
-                <div className="mini-row"><strong>RTO</strong><span>{customerHistory?.rtoOrders ?? 'N/A'}</span></div>
-                <div className="mini-row"><strong>Cancelled</strong><span>{customerHistory?.cancelledOrders ?? 'N/A'}</span></div>
-                <div className="mini-row"><strong>Total Spent</strong><span>{customerHistory ? `Rs ${Number(customerHistory.totalSpent || 0).toLocaleString('en-IN')}` : 'N/A'}</span></div>
-                <div className="mini-row history-products"><strong>Previous Products</strong><span>{customerHistory?.previousProducts?.join(', ') || 'None'}</span></div>
+                <div className="mini-row"><strong>Customer Orders</strong><span>{historyLoading && !activeCustomerSummary ? 'Loading...' : activeCustomerSummary?.totalOrders ?? activeOrder.customerOrderCount ?? 'N/A'}</span></div>
               </section>
 
               <div className="barcode-row">
