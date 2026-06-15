@@ -1740,3 +1740,9 @@ fabrics 173ms / requirements 323ms / WIP-deducted 169ms (the §30.2 partial inde
   round-trips. **Did NOT** refactor the global payload gate to render Fabric independently — invasive on a
   6.5k-line component, and the DB is fast when warm. Offered as an optional follow-up if the owner wants
   the Fabric tab to render before the full dashboard payload.
+
+### 31.5 Used-By link follow-up — it WAS a link, just invisible
+First cut (§31.3) rendered the product name as a bare `<a>`, but the global `a { color: inherit }`
+(globals.css) made it look like plain text → client reported "still not a link." Fix: gave the anchor
+the existing **`.fabric-link-btn`** class (pink + underline, same as the Used-By count). It opens the
+product in the Shopify admin. (Pushed `b9d5824`.)
