@@ -6545,7 +6545,7 @@ function DashboardPageContent() {
                           </td>
                           <td>
                             {shopifyProductUrl ? (
-                              <a href={shopifyProductUrl} target="_blank" rel="noreferrer" title="Open this product in Shopify">{p.productTitle}</a>
+                              <a className="fabric-link-btn" href={shopifyProductUrl} target="_blank" rel="noreferrer" title="Open this product in Shopify">{p.productTitle}</a>
                             ) : p.productTitle}
                           </td>
                           <td>{p.productCode}</td>
