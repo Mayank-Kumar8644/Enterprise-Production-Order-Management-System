@@ -48,6 +48,18 @@ const writeCachedJson = (key: string, value: unknown) => {
   }
 };
 
+// Public storefront URL for a product, derived from its title (same slug logic as the order detail
+// page) so a product card opens the live indubindu.com listing.
+const getPublicProductUrl = (productName?: string) => {
+  const slug = String(productName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['"]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug ? `https://www.indubindu.com/products/${slug}` : null;
+};
+
 export default function ProductsPage() {
   const router = useRouter();
   const stateId = getWebStateId();
@@ -156,10 +168,14 @@ export default function ProductsPage() {
 
             <div className="inventory-product-grid">
               {filtered.map((product) => (
-                <article
+                <a
                   key={product.key}
                   className="inventory-product-card clickable"
-                  onClick={() => router.push(`/dashboard/products/${encodeURIComponent(product.sku)}`)}
+                  href={getPublicProductUrl(product.title) || '#'}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="Open this product on indubindu.com"
+                  style={{ textDecoration: 'none', color: 'inherit' }}
                 >
                   {product.image ? (
                     <Image
@@ -187,7 +203,7 @@ export default function ProductsPage() {
                         .join(' • ') || 'No sizes'}
                     </small>
                   </div>
-                </article>
+                </a>
               ))}
             </div>
 

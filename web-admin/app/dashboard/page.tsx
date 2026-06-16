@@ -687,6 +687,18 @@ const FABRIC_PAGE_SIZE = 25;
 const TERMINAL_ITEM_STAGES = new Set(['shipped', 'delivered', 'cancelled']);
 const TERMINAL_ORDER_STATUSES = new Set(['shipped', 'delivered', 'cancelled']);
 
+// Public storefront URL for a product, derived from its title (same slug logic as the order detail
+// page). Used so product links open the live indubindu.com product instead of the internal page.
+const getPublicProductUrl = (productName?: string) => {
+  const slug = String(productName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/['"]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug ? `https://www.indubindu.com/products/${slug}` : null;
+};
+
 const normalizeInventorySizeToken = (value: unknown) => String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
 const normalizeText = (value: unknown) => String(value || '').trim();
 const normalizeSize = normalizeInventorySizeToken;
@@ -1243,6 +1255,37 @@ function DashboardPageContent() {
     const path = query ? `/dashboard?${query}` : '/dashboard';
     router.push(path);
   }, [router]);
+
+  // Real URL for each top-level tab so the nav items are true links (right-click → open in new tab,
+  // middle-click, etc.). Left-click still does the in-app switch via navigateTab (preventDefault).
+  const tabHref = useCallback((tab: ViewTab) => (tab === 'home' ? '/dashboard' : `/dashboard?tab=${tab}`), []);
+
+  const renderNavSidebar = useCallback(() => {
+    const navTabs: Array<{ tab: ViewTab; label: string }> = [
+      { tab: 'home', label: 'Home' },
+      { tab: 'orders', label: 'Orders' },
+      { tab: 'manufacturing', label: 'Manufacturing' },
+      { tab: 'manage', label: 'Shipment' },
+      { tab: 'inventory', label: 'Inventory' },
+      ...(canManageTeamUsers ? [{ tab: 'team' as ViewTab, label: 'Team' }] : []),
+      { tab: 'wages' as ViewTab, label: 'Wages' },
+      { tab: 'fabric' as ViewTab, label: 'Fabric' },
+    ];
+    return (
+      <aside className="shopify-sidebar">
+        {navTabs.map(({ tab, label }) => (
+          <Link
+            key={tab}
+            className={viewTab === tab ? 'shopify-nav-btn active' : 'shopify-nav-btn'}
+            href={tabHref(tab)}
+            onClick={(event) => { event.preventDefault(); navigateTab(tab); }}
+          >
+            {label}
+          </Link>
+        ))}
+      </aside>
+    );
+  }, [viewTab, canManageTeamUsers, navigateTab, tabHref]);
 
   // ---- Fabric Inventory (see fabric.md v2) ----
   const loadFabrics = useCallback(async () => {
@@ -2015,18 +2058,7 @@ function DashboardPageContent() {
       </header>
 
       <section className="shopify-shell">
-        <aside className="shopify-sidebar">
-          <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
-          <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
-          <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
-          <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
-          <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
-          {canManageTeamUsers ? (
-            <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
-          ) : null}
-          <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
-          <button className={viewTab === 'fabric' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('fabric')}>Fabric</button>
-        </aside>
+        {renderNavSidebar()}
 
         <div className="shopify-main">
           <section className="panel shopify-orders-panel">
@@ -5221,18 +5253,7 @@ function DashboardPageContent() {
         </header>
 
         <section className="shopify-shell">
-          <aside className="shopify-sidebar">
-            <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
-            <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
-            <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
-            <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
-            <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
-            {canManageTeamUsers ? (
-              <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
-            ) : null}
-            <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
-            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('fabric')}>Fabric</button>
-          </aside>
+          {renderNavSidebar()}
 
           <div className="shopify-main">
             <section className="panel shopify-orders-panel">
@@ -5284,18 +5305,7 @@ function DashboardPageContent() {
         ) : null}
 
         <section className="shopify-shell">
-          <aside className="shopify-sidebar">
-            <button className={viewTab === 'home' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('home')}>Home</button>
-            <button className={viewTab === 'orders' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('orders')}>Orders</button>
-            <button className={viewTab === 'manufacturing' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
-            <button className={viewTab === 'manage' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('manage')}>Shipment</button>
-            <button className={viewTab === 'inventory' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('inventory')}>Inventory</button>
-            {canManageTeamUsers ? (
-              <button className={viewTab === 'team' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('team')}>Team</button>
-            ) : null}
-            <button className={viewTab === 'wages' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('wages')}>Wages</button>
-            <button className={viewTab === 'fabric' ? 'shopify-nav-btn active' : 'shopify-nav-btn'} onClick={() => navigateTab('fabric')}>Fabric</button>
-          </aside>
+          {renderNavSidebar()}
 
           <div className="shopify-main">
             {viewTab === 'home' ? (
@@ -5388,18 +5398,31 @@ function DashboardPageContent() {
                     </>
                   ) : null}
                   {olderOrdersLoading ? <span className="field-hint">Searching orders older than 2 months...</span> : null}
-                  {ordersTab !== 'all' ? (
-                    <button className="ghost-btn" onClick={toggleAllOrderRows}>
-                      Toggle Pending Selection
-                    </button>
-                  ) : null}
                 </div>
 
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
                     <thead>
                       <tr>
-                        {ordersTab !== 'all' ? <th /> : null}
+                        {ordersTab !== 'all' ? (
+                          <th>
+                            {pagedOrders.some((order) => order.status === 'pendingConfirmation') ? (
+                              <input
+                                type="checkbox"
+                                aria-label="Select all pending orders"
+                                title="Select all pending"
+                                checked={pagedOrders.filter((order) => order.status === 'pendingConfirmation').every((order) => !!selectedOrderRows[order.id])}
+                                ref={(el) => {
+                                  if (!el) return;
+                                  const selectable = pagedOrders.filter((order) => order.status === 'pendingConfirmation');
+                                  const selected = selectable.filter((order) => !!selectedOrderRows[order.id]).length;
+                                  el.indeterminate = selected > 0 && selected < selectable.length;
+                                }}
+                                onChange={toggleAllOrderRows}
+                              />
+                            ) : null}
+                          </th>
+                        ) : null}
                         <th>Order</th>
                         <th>Customer</th>
                         <th>Items</th>
@@ -5757,16 +5780,19 @@ function DashboardPageContent() {
                       {pagedInventoryRows.map((row) => (
                           <tr key={row.id}>
                             <td>
-                              <Link
-                                className="link-btn"
-                                href={`/dashboard/products/${encodeURIComponent(displayCatalogCode(row) || row.productId || row.id)}`}
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  router.push(`/dashboard/products/${encodeURIComponent(displayCatalogCode(row) || row.productId || row.id)}`);
-                                }}
-                              >
-                                {row.productTitle || row.variantTitle || displayCatalogCode(row)}
-                              </Link>
+                              {getPublicProductUrl(row.productTitle || row.variantTitle) ? (
+                                <a
+                                  className="link-btn"
+                                  href={getPublicProductUrl(row.productTitle || row.variantTitle) || '#'}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Open this product on indubindu.com"
+                                >
+                                  {row.productTitle || row.variantTitle || displayCatalogCode(row)}
+                                </a>
+                              ) : (
+                                <span>{row.productTitle || row.variantTitle || displayCatalogCode(row)}</span>
+                              )}
                             </td>
                             <td>{displayCatalogCode(row)}</td>
                             <td>{row.size}</td>
