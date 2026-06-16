@@ -5524,7 +5524,7 @@ function DashboardPageContent() {
 
                 {manufacturingTab === 'qr' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
-                    <button className="solid-btn" onClick={() => void bulkRouteManufacturingItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Just Cutting ({selectedManufacturingItemIds.length})</button>
+                    <button className="solid-btn" onClick={() => void bulkRouteManufacturingItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Cutting ({selectedManufacturingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void bulkRouteManufacturingItems('readyForQc')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to QC ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
@@ -5615,7 +5615,17 @@ function DashboardPageContent() {
                               </td>
                             ) : null}
                             <td>
-                              <button className="link-btn" onClick={() => openOrderDetails(entry.order.id)}>{entry.order.orderNumber}</button>
+                              <Link
+                                className="link-btn"
+                                href={`/dashboard/orders/${encodeURIComponent(entry.order.id)}`}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  openOrderDetails(entry.order.id);
+                                }}
+                              >
+                                {entry.order.orderNumber}
+                              </Link>
                               <BulkStatusIndicator status={bulkStatuses[entry.id]?.status} error={bulkStatuses[entry.id]?.error} />
                             </td>
                             <td>
@@ -5681,7 +5691,7 @@ function DashboardPageContent() {
                               {manufacturingTab === 'qr' ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                                   <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={isRoutingInventoryItem}>
-                                    {isRoutingInventoryItem ? 'Sending...' : 'Just Cutting'}
+                                    {isRoutingInventoryItem ? 'Sending...' : 'Cutting'}
                                   </button>
                                   {exactInventoryMatch ? (
                                     <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={isRoutingInventoryItem}>
@@ -5747,12 +5757,16 @@ function DashboardPageContent() {
                       {pagedInventoryRows.map((row) => (
                           <tr key={row.id}>
                             <td>
-                              <button
+                              <Link
                                 className="link-btn"
-                                onClick={() => router.push(`/dashboard/products/${encodeURIComponent(displayCatalogCode(row) || row.productId || row.id)}`)}
+                                href={`/dashboard/products/${encodeURIComponent(displayCatalogCode(row) || row.productId || row.id)}`}
+                                onClick={(event) => {
+                                  event.preventDefault();
+                                  router.push(`/dashboard/products/${encodeURIComponent(displayCatalogCode(row) || row.productId || row.id)}`);
+                                }}
                               >
                                 {row.productTitle || row.variantTitle || displayCatalogCode(row)}
-                              </button>
+                              </Link>
                             </td>
                             <td>{displayCatalogCode(row)}</td>
                             <td>{row.size}</td>
