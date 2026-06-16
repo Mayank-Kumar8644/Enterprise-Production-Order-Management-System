@@ -4486,8 +4486,26 @@ export async function restockFabricInDb(code: string, amount: number): Promise<F
   if (!supabase) return null;
   const target = normalizeText(code);
   if (!target) throw new Error('Fabric code is required.');
-  if (!(amount > 0)) throw new Error('Restock amount must be greater than zero.');
+  if (!Number.isFinite(amount) || amount === 0) throw new Error('Adjustment amount must be a non-zero number.');
   const now = new Date().toISOString();
+
+  // Negative amount = manual deduction from CURRENT only (total is never touched) — used when an
+  // automatic deduction didn't land and the manager corrects the on-hand figure by hand. Done as a
+  // read-modify-write (the restock RPC would also bump total, which we don't want here). Current is
+  // floored at 0 so it can't go negative.
+  if (amount < 0) {
+    const { data: rows, error: readError } = await supabase
+      .from('indubindu_fabrics').select('current_amount').eq('code', target).limit(1);
+    if (readError) throw new Error(readError.message);
+    if (!rows?.length) throw new Error('Fabric not found.');
+    const nextCurrent = Math.max(0, Number(rows[0].current_amount || 0) + amount);
+    const { error: updError } = await supabase
+      .from('indubindu_fabrics')
+      .update({ current_amount: nextCurrent, updated_at: now })
+      .eq('code', target);
+    if (updError) throw new Error(updError.message);
+    return readFabricStock(target);
+  }
 
   // Fast path: the RPC returns the new totals, so a restock is a single round-trip.
   const { data, error } = await supabase.rpc('restock_indubindu_fabric', { p_code: target, p_amount: amount });

@@ -1301,8 +1301,8 @@ function DashboardPageContent() {
   // fire Add on many rows back-to-back; each saves independently and reconciles on its own.
   const restockFabric = useCallback(async (code: string) => {
     const amount = Number(fabricRestockDraft[code]);
-    if (!(amount > 0)) {
-      showNotice('info', 'Enter an amount greater than zero to restock.', { durationMs: 2000 });
+    if (!Number.isFinite(amount) || amount === 0) {
+      showNotice('info', 'Enter a non-zero amount (use a negative value to deduct).', { durationMs: 2500 });
       return;
     }
     setFabricBusy((prev) => ({ ...prev, [code]: true }));
@@ -1310,7 +1310,9 @@ function DashboardPageContent() {
     try {
       const updated = await apiPost<FabricStock>('/api/fabric/restock', { code, amount }, stateId);
       setFabricList((prev) => prev.map((f) => (f.code === code ? { ...f, total: updated.total, current: updated.current } : f)));
-      showNotice('success', `Added ${amount} to ${code}.`, { durationMs: 1600 });
+      // A negative amount is a manual deduction from current only (total untouched) — used when an
+      // automatic deduction didn't land. A positive amount adds to both total and current.
+      showNotice('success', amount < 0 ? `Deducted ${Math.abs(amount)} from current of ${code}.` : `Added ${amount} to ${code}.`, { durationMs: 1600 });
     } catch (err) {
       setFabricRestockDraft((prev) => ({ ...prev, [code]: String(amount) }));
       showNotice('error', (err as Error).message || 'Failed to restock fabric.', { durationMs: 4000 });
@@ -5509,7 +5511,6 @@ function DashboardPageContent() {
 
                 {manufacturingTab === 'pending' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
-                    <button className="ghost-btn" onClick={toggleAllPendingItems}>Toggle Selection</button>
                     <button className="solid-btn" onClick={() => void prepareSelectedQrCodes()} disabled={saving || exportingCodes || !selectedPendingItemIds.length}>Download QR Codes ({selectedPendingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void removeSelectedQrRows()} disabled={saving || !selectedPendingItemIds.length}>Remove Selected</button>
                   </div>
@@ -5517,29 +5518,25 @@ function DashboardPageContent() {
 
                 {manufacturingTab === 'all' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
-                    <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
                     <button className="solid-btn" onClick={() => void prepareSelectedManufacturingQrCodes()} disabled={saving || exportingCodes || !selectedManufacturingItemIds.length}>Generate QR Codes ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
 
                 {manufacturingTab === 'qr' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
-                    <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
-                    <button className="solid-btn" onClick={() => void bulkRouteManufacturingItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to Cutting ({selectedManufacturingItemIds.length})</button>
+                    <button className="solid-btn" onClick={() => void bulkRouteManufacturingItems('readyForCutting')} disabled={saving || !selectedManufacturingItemIds.length}>Just Cutting ({selectedManufacturingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void bulkRouteManufacturingItems('readyForQc')} disabled={saving || !selectedManufacturingItemIds.length}>Send Selected to QC ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
 
                 {manufacturingTab === 'qc' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
-                    <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
                     <button className="ghost-btn" onClick={() => void removeSelectedQcRows()} disabled={saving || !selectedManufacturingItemIds.length}>Remove Selected ({selectedManufacturingItemIds.length})</button>
                   </div>
                 ) : null}
 
                 {manufacturingTab === 'hold' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
-                    <button className="ghost-btn" onClick={toggleAllManufacturingItems}>Toggle Selection</button>
                     <button className="solid-btn" onClick={() => void bulkReleaseHeldItems('resume')} disabled={saving || !selectedManufacturingItemIds.length}>Resume Selected ({selectedManufacturingItemIds.length})</button>
                     <button className="ghost-btn" onClick={() => void bulkClearResolvedHolds()} disabled={saving || !selectedManufacturingItemIds.length}>Remove from Hold ({selectedManufacturingItemIds.length})</button>
                   </div>
@@ -5549,7 +5546,25 @@ function DashboardPageContent() {
                   <table className="shopify-table">
                     <thead>
                       <tr>
-                        {['pending', 'qr', 'qc', 'all', 'hold'].includes(manufacturingTab) ? <th /> : null}
+                        {['pending', 'qr', 'qc', 'all', 'hold'].includes(manufacturingTab) ? (
+                          <th>
+                            {visibleManufacturingRows.length ? (
+                              <input
+                                type="checkbox"
+                                aria-label="Select all rows"
+                                title="Select all"
+                                checked={visibleManufacturingRows.every((entry) => (manufacturingTab === 'pending' ? selectedPendingItems[entry.id] : selectedManufacturingItems[entry.id]))}
+                                ref={(el) => {
+                                  if (!el) return;
+                                  const total = visibleManufacturingRows.length;
+                                  const selected = visibleManufacturingRows.filter((entry) => (manufacturingTab === 'pending' ? selectedPendingItems[entry.id] : selectedManufacturingItems[entry.id])).length;
+                                  el.indeterminate = selected > 0 && selected < total;
+                                }}
+                                onChange={() => (manufacturingTab === 'pending' ? toggleAllPendingItems() : toggleAllManufacturingItems())}
+                              />
+                            ) : null}
+                          </th>
+                        ) : null}
                         <th>Order</th>
                         <th>Product</th>
                         <th>SKU / Size</th>
@@ -5666,7 +5681,7 @@ function DashboardPageContent() {
                               {manufacturingTab === 'qr' ? (
                                 <div className="action-row" style={{ flexWrap: 'wrap', gap: 8 }}>
                                   <button className="solid-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForCutting')} disabled={isRoutingInventoryItem}>
-                                    {isRoutingInventoryItem ? 'Sending...' : 'Send for Cutting'}
+                                    {isRoutingInventoryItem ? 'Sending...' : 'Just Cutting'}
                                   </button>
                                   {exactInventoryMatch ? (
                                     <button className="ghost-btn" onClick={() => void routeFromInventoryCheck(entry, 'readyForQc')} disabled={isRoutingInventoryItem}>
@@ -5883,14 +5898,6 @@ function DashboardPageContent() {
                   ) : null}
                 </div>
                 <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-                  <button
-                    type="button"
-                    className="ghost-btn"
-                    onClick={toggleAllManageOrders}
-                    style={{ margin: 0 }}
-                  >
-                    Toggle Selection
-                  </button>
                   <span style={{ fontSize: 13, opacity: 0.8 }}>
                     {pagedManageOrders.filter(o => selectedManageOrders[o.id]).length} of {pagedManageOrders.length} orders selected on this page
                   </span>
@@ -5899,7 +5906,23 @@ function DashboardPageContent() {
                   <table className="shopify-table">
                     <thead>
                       <tr>
-                        <th />
+                        <th>
+                          {pagedManageOrders.length ? (
+                            <input
+                              type="checkbox"
+                              aria-label="Select all orders"
+                              title="Select all"
+                              checked={pagedManageOrders.every((order) => !!selectedManageOrders[order.id])}
+                              ref={(el) => {
+                                if (!el) return;
+                                const total = pagedManageOrders.length;
+                                const selected = pagedManageOrders.filter((order) => !!selectedManageOrders[order.id]).length;
+                                el.indeterminate = selected > 0 && selected < total;
+                              }}
+                              onChange={toggleAllManageOrders}
+                            />
+                          ) : null}
+                        </th>
                         <th>Order</th>
                         <th>Customer</th>
                         <th>Items Ready</th>
@@ -6488,10 +6511,10 @@ function DashboardPageContent() {
                                   <input
                                     type="text"
                                     inputMode="numeric"
-                                    placeholder="+ meters"
+                                    placeholder="+ / - meters"
                                     style={{ maxWidth: 80 }}
                                     value={fabricRestockDraft[f.code] ?? ''}
-                                    onChange={(event) => setFabricRestockDraft((prev) => ({ ...prev, [f.code]: event.target.value.replace(/[^0-9]/g, '') }))}
+                                    onChange={(event) => setFabricRestockDraft((prev) => ({ ...prev, [f.code]: event.target.value.replace(/[^0-9-]/g, '').replace(/(?!^)-/g, '') }))}
                                   />
                                   <button type="button" className="solid-btn" disabled={!!fabricBusy[f.code]} onClick={() => void restockFabric(f.code)}>Add</button>
                                 </div>
@@ -7250,14 +7273,6 @@ function DashboardPageContent() {
             />
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 12 }}>
-            <button
-              type="button"
-              className="ghost-btn"
-              onClick={toggleAllManageOrders}
-              style={{ margin: 0 }}
-            >
-              Toggle Selection
-            </button>
             <span style={{ fontSize: 13, opacity: 0.8 }}>
               {pagedManageOrders.filter(o => selectedManageOrders[o.id]).length} of {pagedManageOrders.length} orders selected on this page
             </span>
@@ -7266,7 +7281,23 @@ function DashboardPageContent() {
             <table className="shopify-table">
               <thead>
                 <tr>
-                  <th />
+                  <th>
+                    {pagedManageOrders.length ? (
+                      <input
+                        type="checkbox"
+                        aria-label="Select all orders"
+                        title="Select all"
+                        checked={pagedManageOrders.every((order) => !!selectedManageOrders[order.id])}
+                        ref={(el) => {
+                          if (!el) return;
+                          const total = pagedManageOrders.length;
+                          const selected = pagedManageOrders.filter((order) => !!selectedManageOrders[order.id]).length;
+                          el.indeterminate = selected > 0 && selected < total;
+                        }}
+                        onChange={toggleAllManageOrders}
+                      />
+                    ) : null}
+                  </th>
                   <th>Order</th>
                   <th>Customer</th>
                   <th>Items Ready</th>
