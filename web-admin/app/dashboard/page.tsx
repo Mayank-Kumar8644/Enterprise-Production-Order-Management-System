@@ -3540,11 +3540,14 @@ function DashboardPageContent() {
         const gap = 6; // horizontal gap between columns (unchanged)
         // Vertical gap between rows. QR labels print onto physical stickers, so they get extra
         // breathing room (equal between every row) to align better and keep "CUSTOM" from clipping.
-        const rowGap = exportMode === 'qr' ? 14 : 6;
+        const rowGap = exportMode === 'qr' ? 19 : 6;
         const columns = exportMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
         const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
         const cardHeight = exportMode === 'barcode' ? 62 : 82;
         const imageHeight = exportMode === 'barcode' ? 20 : 32;
+        // QR sheets use tighter top/bottom page margins so the wide 19mm row gap still fits 3 rows/page.
+        const topMargin = exportMode === 'qr' ? 6 : margin;
+        const bottomMargin = exportMode === 'qr' ? 4 : margin;
 
         // QR sheets show only the label blocks — no page title at the very top. Barcodes keep the title.
         const showHeader = exportMode !== 'qr';
@@ -3555,7 +3558,7 @@ function DashboardPageContent() {
         }
         const topOffset = showHeader ? 10 : 0;
 
-        let cursorY = margin + topOffset;
+        let cursorY = topMargin + topOffset;
         for (let index = 0; index < batchRows.length; index += 1) {
           const row = batchRows[index];
           const absoluteIndex = batchStart + index + 1;
@@ -3565,9 +3568,9 @@ function DashboardPageContent() {
             cursorY += cardHeight + rowGap;
           }
 
-          if (cursorY + cardHeight > pageHeight - margin) {
+          if (cursorY + cardHeight > pageHeight - bottomMargin) {
             pdf.addPage();
-            cursorY = margin + topOffset;
+            cursorY = topMargin + topOffset;
           }
 
           const x = margin + column * (cardWidth + gap);
