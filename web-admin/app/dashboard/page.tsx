@@ -192,7 +192,7 @@ type OrderDetailsPayload = {
 
 type OrderDatePreset = 'all' | 'today' | 'yesterday' | 'week' | 'month' | 'rollingTwoMonths' | 'year' | 'custom';
 type ShipmentDatePreset = OrderDatePreset;
-type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
+type OrderStatusFilter = 'all' | 'pendingConfirmation' | 'confirmed' | 'inManufacturing' | 'onHold' | 'readyForShipping' | 'shipped' | 'delivered' | 'cancelled';
 type ShipmentTab = 'all' | 'partiallyReady' | 'readyForShipping';
 
 type SessionUser = {
@@ -3537,29 +3537,37 @@ function DashboardPageContent() {
         const pageWidth = pdf.internal.pageSize.getWidth();
         const pageHeight = pdf.internal.pageSize.getHeight();
         const margin = PDF_PAGE_MARGIN_MM;
-        const gap = 6;
+        const gap = 6; // horizontal gap between columns (unchanged)
+        // Vertical gap between rows. QR labels print onto physical stickers, so they get extra
+        // breathing room (equal between every row) to align better and keep "CUSTOM" from clipping.
+        const rowGap = exportMode === 'qr' ? 14 : 6;
         const columns = exportMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
         const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
         const cardHeight = exportMode === 'barcode' ? 62 : 82;
         const imageHeight = exportMode === 'barcode' ? 20 : 32;
 
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(16);
-        pdf.text(`InduBindu ${exportMode === 'barcode' ? 'Barcodes' : 'QR Codes'}`, margin, margin + 4);
+        // QR sheets show only the label blocks — no page title at the very top. Barcodes keep the title.
+        const showHeader = exportMode !== 'qr';
+        if (showHeader) {
+          pdf.setFont('helvetica', 'bold');
+          pdf.setFontSize(16);
+          pdf.text('InduBindu Barcodes', margin, margin + 4);
+        }
+        const topOffset = showHeader ? 10 : 0;
 
-        let cursorY = margin + 10;
+        let cursorY = margin + topOffset;
         for (let index = 0; index < batchRows.length; index += 1) {
           const row = batchRows[index];
           const absoluteIndex = batchStart + index + 1;
           const column = index % columns;
 
           if (index > 0 && column === 0) {
-            cursorY += cardHeight + gap;
+            cursorY += cardHeight + rowGap;
           }
 
           if (cursorY + cardHeight > pageHeight - margin) {
             pdf.addPage();
-            cursorY = margin + 10;
+            cursorY = margin + topOffset;
           }
 
           const x = margin + column * (cardWidth + gap);
@@ -5371,6 +5379,7 @@ function DashboardPageContent() {
                     <option value="pendingConfirmation">Pending confirmation</option>
                     <option value="confirmed">Confirmed</option>
                     <option value="inManufacturing">In manufacturing</option>
+                    <option value="onHold">Hold</option>
                     <option value="readyForShipping">Ready to ship</option>
                     <option value="shipped">Shipped</option>
                     <option value="delivered">Delivered</option>
