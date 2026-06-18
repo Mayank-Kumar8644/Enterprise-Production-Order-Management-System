@@ -5,6 +5,7 @@ import { useParams, useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, apiPatch, getWebStateId } from '@/lib/client/api';
+import { shopifyThumb, fullImageUrl } from '@/lib/client/imageUrl';
 import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
 
 type StageTimelineEntry = {
@@ -959,14 +960,21 @@ export default function OrderDetailsPage() {
                           <article key={item.key} className="order-line-row">
                             <div className="order-line-copy">
                               {item.image ? (
-                                <Image
-                                  src={item.image}
-                                  alt={item.title}
-                                  width={56}
-                                  height={56}
-                                  unoptimized
-                                  className="order-line-image"
-                                />
+                                <a
+                                  href={fullImageUrl(item.image)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Open full-resolution image in a new tab"
+                                >
+                                  <Image
+                                    src={shopifyThumb(item.image, 160)}
+                                    alt={item.title}
+                                    width={56}
+                                    height={56}
+                                    unoptimized
+                                    className="order-line-image"
+                                  />
+                                </a>
                               ) : null}
                               <div>
                                 {getPublicProductUrl(item.title) ? (
@@ -1151,14 +1159,22 @@ export default function OrderDetailsPage() {
                     <td>
                       {item.image || item.representativeItem.productImage ? (
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                          <Image
-                            src={item.image || item.representativeItem.productImage || ''}
-                            alt={item.title}
-                            width={56}
-                            height={56}
-                            unoptimized
-                            style={{ borderRadius: 8, border: '1px solid #eed2d8', objectFit: 'cover' }}
-                          />
+                          <a
+                            href={fullImageUrl(item.image || item.representativeItem.productImage || '')}
+                            target="_blank"
+                            rel="noreferrer"
+                            title="Open full-resolution image in a new tab"
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <Image
+                              src={shopifyThumb(item.image || item.representativeItem.productImage || '', 160)}
+                              alt={item.title}
+                              width={56}
+                              height={56}
+                              unoptimized
+                              style={{ borderRadius: 8, border: '1px solid #eed2d8', objectFit: 'cover' }}
+                            />
+                          </a>
                           <div>
                             {getPublicProductUrl(item.title) ? (
                               <a href={getPublicProductUrl(item.title) || '#'} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>

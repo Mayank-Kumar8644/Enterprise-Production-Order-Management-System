@@ -6,6 +6,7 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 import { displaySizeLabel, groupInventoryBySku, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
+import { shopifyThumb } from '@/lib/client/imageUrl';
 
 type SessionUser = {
   id: number;
@@ -179,7 +180,7 @@ export default function ProductsPage() {
                 >
                   {product.image ? (
                     <Image
-                      src={product.image}
+                      src={shopifyThumb(product.image, 192)}
                       alt={product.title}
                       className="inventory-product-thumb"
                       width={96}

@@ -8,6 +8,7 @@ import { BrandMotion } from '@/components/BrandMotion';
 import { StatCard } from '@/components/StatCard';
 import { apiDelete, apiGet, apiPatch, apiPost, getWebStateId, type WebStateId } from '@/lib/client/api';
 import { displayCatalogCode, displaySizeLabel, sortSizes } from '@/lib/client/catalog';
+import { shopifyThumb } from '@/lib/client/imageUrl';
 import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
 import type { DashboardStats, FabricInventory, FabricStock, FabricUsedByProduct, ProductFabricRule, StageTimelineEntry, User, UserRole } from '@/lib/server/domain';
 import { jsPDF } from 'jspdf';
@@ -631,7 +632,6 @@ type InventoryGroupedRow = {
   sources: string[];
 };
 
-const PDF_CARD_COLUMNS = 2;
 const PDF_PAGE_MARGIN_MM = 10;
 const CODES_PAGE_SIZE = 60;
 const PDF_EXPORT_BATCH_SIZE = 350;
@@ -3533,48 +3533,60 @@ function DashboardPageContent() {
         const batchRows = rows.slice(batchStart, batchStart + PDF_EXPORT_BATCH_SIZE);
         let skippedRows = 0;
         let renderedRows = 0;
-        const pdf = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+        const isQr = exportMode === 'qr';
+        // QR labels print onto physical 2"x2" die-cut stickers, two side-by-side per row on the roll.
+        // Per the client spec, the QR PDF is therefore a 4"x2" (288x144pt) page holding exactly two
+        // 2"x2" (144x144pt) labels — print at 100% / actual size, NO printer scaling. Barcodes keep
+        // the original A4 multi-up sheet.
+        const pdf = isQr
+          ? new jsPDF({ orientation: 'landscape', unit: 'pt', format: [144, 288] })
+          : new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
         const pageWidth = pdf.internal.pageSize.getWidth();
         const pageHeight = pdf.internal.pageSize.getHeight();
-        const margin = PDF_PAGE_MARGIN_MM;
-        const gap = 6; // horizontal gap between columns (unchanged)
-        // Vertical gap between rows. QR labels print onto physical stickers, so they get extra
-        // breathing room (equal between every row) to align better and keep "CUSTOM" from clipping.
-        const rowGap = exportMode === 'qr' ? 19 : 6;
-        const columns = exportMode === 'barcode' ? 1 : PDF_CARD_COLUMNS;
-        const cardWidth = columns === 1 ? (pageWidth - margin * 2) : (pageWidth - margin * 2 - gap) / columns;
-        const cardHeight = exportMode === 'barcode' ? 62 : 82;
-        const imageHeight = exportMode === 'barcode' ? 20 : 32;
-        // QR sheets use tighter top/bottom page margins so the wide 19mm row gap still fits 3 rows/page.
-        const topMargin = exportMode === 'qr' ? 6 : margin;
-        const bottomMargin = exportMode === 'qr' ? 4 : margin;
 
-        // QR sheets show only the label blocks — no page title at the very top. Barcodes keep the title.
-        const showHeader = exportMode !== 'qr';
-        if (showHeader) {
+        // Barcode (A4) layout — unchanged from the original sheet export.
+        const margin = PDF_PAGE_MARGIN_MM;
+        const gap = 6;
+        const columns = 1;
+        const cardWidth = pageWidth - margin * 2;
+        const cardHeight = 62;
+        const imageHeight = 20;
+        if (!isQr) {
           pdf.setFont('helvetica', 'bold');
           pdf.setFontSize(16);
           pdf.text('InduBindu Barcodes', margin, margin + 4);
         }
-        const topOffset = showHeader ? 10 : 0;
+        let cursorY = margin + 10;
 
-        let cursorY = topMargin + topOffset;
+        // QR (2"x2" label) geometry, in points.
+        const QR_LABEL = 144; // 2 inches
+
         for (let index = 0; index < batchRows.length; index += 1) {
           const row = batchRows[index];
           const absoluteIndex = batchStart + index + 1;
-          const column = index % columns;
 
-          if (index > 0 && column === 0) {
-            cursorY += cardHeight + rowGap;
+          let x: number;
+          let y: number;
+          if (isQr) {
+            const slot = index % 2; // 0 = left label, 1 = right label
+            if (index > 0 && slot === 0) {
+              pdf.addPage([QR_LABEL, QR_LABEL * 2], 'landscape');
+            }
+            x = slot * QR_LABEL;
+            y = 0;
+          } else {
+            const column = index % columns;
+            if (index > 0 && column === 0) {
+              cursorY += cardHeight + gap;
+            }
+            if (cursorY + cardHeight > pageHeight - margin) {
+              pdf.addPage();
+              cursorY = margin + 10;
+            }
+            x = margin + column * (cardWidth + gap);
+            y = cursorY;
           }
 
-          if (cursorY + cardHeight > pageHeight - bottomMargin) {
-            pdf.addPage();
-            cursorY = topMargin + topOffset;
-          }
-
-          const x = margin + column * (cardWidth + gap);
-          const y = cursorY;
           let image: string;
           try {
             image = await renderCodeDataUrl(canvas, exportMode, row.value, barcodeRenderer, qrRenderer);
@@ -3584,74 +3596,81 @@ function DashboardPageContent() {
           }
           renderedRows += 1;
 
-          pdf.setDrawColor(220);
-          pdf.setFillColor(255, 255, 255);
-          pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
+          if (isQr) {
+            // 2"x2" label, top→bottom centered: "Handcrafted For <NAME>" (bold, CAPS, up to 2 lines),
+            // order number (large), SKU • size, inventory flag [Y]/[N] (+ measurements), the QR, and
+            // "CUSTOM" only if the item has a note. No drawn border — the page edge IS the die-cut edge.
+            const pad = 4;
+            const cx = x + QR_LABEL / 2;
+            const innerWidth = QR_LABEL - pad * 2;
 
-          if (exportMode === 'qr') {
-            // QR label layout: centered. Top→bottom: "Handcrafted For <NAME>" (bold, name in CAPS,
-            // up to 2 lines), the order number (large), SKU • size, an inventory flag [Y]/[N] with the
-            // measurement text (verbatim — not hardcoded), the QR, and "CUSTOM" only if the item has a note.
-            const cx = x + cardWidth / 2;
-
-            // 1) Handcrafted For NAME — bold; wrap to <=2 lines, slightly smaller font when 2 lines so
-            // it stays inside the (unchanged) card box.
+            // 1) Handcrafted For NAME.
             const custName = String(row.customerName || '').toUpperCase().trim();
             let twoLineHeader = false;
             if (custName) {
               const text = `Handcrafted For ${custName}`;
-              let hcFont = 12;
+              let hcFont = 7;
               pdf.setFont('helvetica', 'bold');
               pdf.setFontSize(hcFont);
-              let hcLines: string[] = pdf.splitTextToSize(text, cardWidth - 8);
+              let hcLines: string[] = pdf.splitTextToSize(text, innerWidth);
               if (hcLines.length > 1) {
-                hcFont = 10;
+                hcFont = 6;
                 pdf.setFontSize(hcFont);
-                hcLines = pdf.splitTextToSize(text, cardWidth - 8).slice(0, 2);
+                hcLines = pdf.splitTextToSize(text, innerWidth).slice(0, 2);
                 twoLineHeader = hcLines.length > 1;
               }
-              hcLines.forEach((ln, i) => pdf.text(ln, cx, y + 6 + i * 4.5, { align: 'center' }));
+              hcLines.forEach((ln, i) => pdf.text(ln, cx, y + 9 + i * 7, { align: 'center' }));
             }
 
             // 2) Order number — large bold.
-            let ty = custName ? (twoLineHeader ? y + 21 : y + 17) : y + 9;
+            let ty = custName ? (twoLineHeader ? y + 28 : y + 22) : y + 14;
             pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(20);
+            pdf.setFontSize(13);
             pdf.text(String(row.orderNumber || ''), cx, ty, { align: 'center' });
 
             // 3) SKU • size — shrink to keep on one line.
-            ty += 6.5;
+            ty += 9;
             const skuLine = `${row.sku} • ${row.size}`;
-            let skuFont = 11;
+            let skuFont = 7;
             pdf.setFont('helvetica', 'normal');
             pdf.setFontSize(skuFont);
-            while (skuFont > 7 && pdf.getTextWidth(skuLine) > cardWidth - 8) {
+            while (skuFont > 4.5 && pdf.getTextWidth(skuLine) > innerWidth) {
               skuFont -= 0.5;
               pdf.setFontSize(skuFont);
             }
             pdf.text(skuLine, cx, ty, { align: 'center' });
 
-            // 4) Inventory flag [Y]/[N] + measurement text (whatever the item carries).
-            ty += 6;
+            // 4) Inventory flag [Y]/[N] + measurement text — shrink to fit.
+            ty += 8;
             const flag = `[${row.inventoryTag === 'IN-Y' ? 'Y' : 'N'}]`;
             const meas = String(row.customSize || '').trim();
+            const flagLine = meas ? `${flag}  ${meas}` : flag;
+            let flagFont = 7;
             pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(11);
-            pdf.text(meas ? `${flag}    ${meas}` : flag, cx, ty, { align: 'center' });
+            pdf.setFontSize(flagFont);
+            while (flagFont > 4.5 && pdf.getTextWidth(flagLine) > innerWidth) {
+              flagFont -= 0.5;
+              pdf.setFontSize(flagFont);
+            }
+            pdf.text(flagLine, cx, ty, { align: 'center' });
 
             // 5) QR image, centered.
-            const imageWidth = imageHeight; // square
-            const imageX = x + (cardWidth - imageWidth) / 2;
-            const imageY = ty + 4;
-            pdf.addImage(image, 'PNG', imageX, imageY, imageWidth, imageHeight, undefined, 'FAST');
+            const qrSize = 56;
+            const imageX = cx - qrSize / 2;
+            const imageY = ty + 3;
+            pdf.addImage(image, 'PNG', imageX, imageY, qrSize, qrSize, undefined, 'FAST');
 
             // 6) CUSTOM — only when the item has a note.
             if (String(row.itemNote || '').trim()) {
               pdf.setFont('helvetica', 'bold');
-              pdf.setFontSize(12);
-              pdf.text('CUSTOM', cx, imageY + imageHeight + 6, { align: 'center' });
+              pdf.setFontSize(7);
+              pdf.text('CUSTOM', cx, imageY + qrSize + 7, { align: 'center' });
             }
           } else {
+            pdf.setDrawColor(220);
+            pdf.setFillColor(255, 255, 255);
+            pdf.roundedRect(x, y, cardWidth, cardHeight, 3, 3, 'FD');
+
             pdf.setFont('helvetica', 'bold');
             pdf.setFontSize(10);
             const maxLines = 1;
@@ -7082,7 +7101,7 @@ function DashboardPageContent() {
                   <article key={item.id} className={focusedItemId === item.id ? 'item-card highlighted' : 'item-card'}>
                     {item.productImage ? (
                       <a className="item-image-wrap" href={item.productImage} target="_blank" rel="noreferrer" aria-label={`Open ${item.productName} image in a new tab`}>
-                        <Image src={item.productImage} alt={item.productName} className="item-image" width={760} height={760} sizes="(max-width: 860px) 100vw, 180px" unoptimized />
+                        <Image src={shopifyThumb(item.productImage, 400)} alt={item.productName} className="item-image" width={760} height={760} sizes="(max-width: 860px) 100vw, 180px" unoptimized />
                         <span className="item-image-hint">Open full image</span>
                       </a>
                     ) : null}
@@ -7471,7 +7490,7 @@ function DashboardPageContent() {
                   <strong>{item.reviewOrderNumber}</strong>
                   <span className={`status-pill status-${item.reviewStatus}`}>{item.reviewPaymentType.toUpperCase()}</span>
                 </div>
-                {item.productImage ? <Image src={item.productImage} alt={item.productName} className="review-thumb" width={720} height={420} sizes="(max-width: 860px) 100vw, 50vw" unoptimized /> : null}
+                {item.productImage ? <Image src={shopifyThumb(item.productImage, 720)} alt={item.productName} className="review-thumb" width={720} height={420} sizes="(max-width: 860px) 100vw, 50vw" unoptimized /> : null}
                 <p>{item.reviewCustomer}</p>
                 <p>{item.productName} • {displayDualSku(item.sku)} • Qty {item.quantity} • {item.currentStage}</p>
                 <p>Decision: {item.reviewInventoryReviewed ? (item.inventoryUsed ? `In Inventory${item.inventoryQuantityUsed ? ` (${item.inventoryQuantityUsed})` : ''}` : 'Not In Inventory') : 'Pending'}</p>

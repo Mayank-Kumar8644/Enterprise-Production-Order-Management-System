@@ -6,6 +6,7 @@ import Image from 'next/image';
 import { BrandMotion } from '@/components/BrandMotion';
 import { apiGet, getWebStateId } from '@/lib/client/api';
 import { displayCatalogCode, displaySizeLabel, sortSizes, type CatalogInventoryRow } from '@/lib/client/catalog';
+import { shopifyThumb, fullImageUrl } from '@/lib/client/imageUrl';
 import { formatTimelineActorLabel } from '@/lib/shared/timelineDisplay';
 
 type StageTimelineEntry = {
@@ -323,7 +324,7 @@ export default function GenericItemDetailsPage() {
                 <div className="item-sidebar-product">
                   {productImage ? (
                     <Image
-                      src={productImage}
+                      src={shopifyThumb(productImage, 256)}
                       alt={productTitle}
                       width={120}
                       height={120}
@@ -371,14 +372,21 @@ export default function GenericItemDetailsPage() {
                 <section className="item-detail-card">
                   <div className="item-detail-hero">
                     {productImage ? (
-                      <Image
-                        src={productImage}
-                        alt={productTitle}
-                        width={260}
-                        height={260}
-                        unoptimized
-                        className="item-detail-image"
-                      />
+                      <a
+                        href={fullImageUrl(productImage)}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open full-resolution image in a new tab"
+                      >
+                        <Image
+                          src={shopifyThumb(productImage, 520)}
+                          alt={productTitle}
+                          width={260}
+                          height={260}
+                          unoptimized
+                          className="item-detail-image"
+                        />
+                      </a>
                     ) : (
                       <div className="item-detail-image item-detail-image-fallback">No Image</div>
                     )}
