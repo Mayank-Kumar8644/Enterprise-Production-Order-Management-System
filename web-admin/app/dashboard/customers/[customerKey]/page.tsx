@@ -121,12 +121,12 @@ export default function CustomerHistoryPage() {
 
       <section className="shopify-shell">
         <aside className="shopify-sidebar">
-          <button className="shopify-nav-btn" onClick={() => navigateTab('home')}>Home</button>
           <button className="shopify-nav-btn active" onClick={() => navigateTab('orders')}>Orders</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('manufacturing')}>Manufacturing</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('inventory')}>Inventory</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('team')}>Team</button>
           <button className="shopify-nav-btn" onClick={() => navigateTab('fabric')}>Fabric</button>
+          <button className="shopify-nav-btn" onClick={() => navigateTab('home')}>Home</button>
         </aside>
 
         <div className="shopify-main">

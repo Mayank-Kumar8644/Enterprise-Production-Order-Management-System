@@ -66,12 +66,12 @@ type ItemCache = {
 
 const ITEM_CACHE_PREFIX = 'indubindu:web-admin:item-cache:';
 const NAV_LINKS = [
-  { label: 'Home', path: '/dashboard' },
   { label: 'Orders', path: '/dashboard?tab=orders' },
   { label: 'Products', path: '/dashboard/products' },
   { label: 'Manufacturing', path: '/dashboard?tab=manufacturing' },
   { label: 'Inventory', path: '/dashboard?tab=inventory' },
   { label: 'Team', path: '/dashboard?tab=team' },
+  { label: 'Home', path: '/dashboard' },
 ] as const;
 
 const readCachedJson = <T,>(key: string): T | null => {

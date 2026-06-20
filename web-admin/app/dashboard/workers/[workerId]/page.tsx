@@ -442,7 +442,6 @@ export default function WorkerDetailsPage() {
 
       <section className="shopify-shell">
         <aside className="shopify-sidebar">
-          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard')}>Home</button>
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=orders')}>Orders</button>
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=manufacturing')}>Manufacturing</button>
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=manage')}>Shipment</button>
@@ -450,6 +449,7 @@ export default function WorkerDetailsPage() {
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=team')}>Team</button>
           <button className="shopify-nav-btn active" onClick={() => router.push('/dashboard?tab=wages')}>Wages</button>
           <button className="shopify-nav-btn" onClick={() => router.push('/dashboard?tab=fabric')}>Fabric</button>
+          <button className="shopify-nav-btn" onClick={() => router.push('/dashboard')}>Home</button>
         </aside>
 
         <div className="shopify-main">

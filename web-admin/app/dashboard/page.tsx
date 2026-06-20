@@ -458,7 +458,7 @@ const readDashboardCache = (): DashboardCacheSnapshot | null => {
       version: DASHBOARD_CACHE_VERSION,
       payload: parsed.payload,
       currentUser: (parsed.currentUser as SessionUser | null) || null,
-      viewTab: (parsed.viewTab as ViewTab) || 'home',
+      viewTab: (parsed.viewTab as ViewTab) || 'orders',
       activeOrderId: typeof parsed.activeOrderId === 'string' ? parsed.activeOrderId : null,
       savedAt: String(parsed.savedAt || ''),
     };
@@ -967,7 +967,7 @@ function DashboardPageContent() {
   const [error, setError] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [stateId] = useState<WebStateId>('shopify-cache');
-  const [viewTab, setViewTab] = useState<ViewTab>('home');
+  const [viewTab, setViewTab] = useState<ViewTab>('orders');
   const [ordersTab, setOrdersTab] = useState<OrdersTab>('cod');
   const [manufacturingTab, setManufacturingTab] = useState<ManufacturingTab>('qr');
   const [selectedOrderRows, setSelectedOrderRows] = useState<Record<string, boolean>>({});
@@ -1250,7 +1250,7 @@ function DashboardPageContent() {
   const navigateTab = useCallback((tab: ViewTab) => {
     setViewTab(tab);
     const params = new URLSearchParams();
-    if (tab !== 'home') params.set('tab', tab);
+    if (tab !== 'orders') params.set('tab', tab);
     const query = params.toString();
     const path = query ? `/dashboard?${query}` : '/dashboard';
     router.push(path);
@@ -1258,11 +1258,11 @@ function DashboardPageContent() {
 
   // Real URL for each top-level tab so the nav items are true links (right-click → open in new tab,
   // middle-click, etc.). Left-click still does the in-app switch via navigateTab (preventDefault).
-  const tabHref = useCallback((tab: ViewTab) => (tab === 'home' ? '/dashboard' : `/dashboard?tab=${tab}`), []);
+  // Orders is the default tab, so it lives at the bare /dashboard URL.
+  const tabHref = useCallback((tab: ViewTab) => (tab === 'orders' ? '/dashboard' : `/dashboard?tab=${tab}`), []);
 
   const renderNavSidebar = useCallback(() => {
     const navTabs: Array<{ tab: ViewTab; label: string }> = [
-      { tab: 'home', label: 'Home' },
       { tab: 'orders', label: 'Orders' },
       { tab: 'manufacturing', label: 'Manufacturing' },
       { tab: 'manage', label: 'Shipment' },
@@ -1270,6 +1270,7 @@ function DashboardPageContent() {
       ...(canManageTeamUsers ? [{ tab: 'team' as ViewTab, label: 'Team' }] : []),
       { tab: 'wages' as ViewTab, label: 'Wages' },
       { tab: 'fabric' as ViewTab, label: 'Fabric' },
+      { tab: 'home', label: 'Home' },
     ];
     return (
       <aside className="shopify-sidebar">
@@ -1433,7 +1434,7 @@ function DashboardPageContent() {
       // Update URL to remove "q" parameter
       const params = new URLSearchParams(window.location.search);
       params.delete('q');
-      if (viewTab === 'home') {
+      if (viewTab === 'orders') {
         params.delete('tab');
       } else {
         params.set('tab', viewTab);
@@ -1449,7 +1450,7 @@ function DashboardPageContent() {
     if (cachedDashboard) {
       setPayload(cachedDashboard.payload);
       setCurrentUser(cachedDashboard.currentUser);
-      setViewTab(cachedDashboard.viewTab || 'home');
+      setViewTab(cachedDashboard.viewTab || 'orders');
       activeOrderIdRef.current = cachedDashboard.activeOrderId || null;
       setActiveOrderId(cachedDashboard.activeOrderId || null);
     }
@@ -1465,7 +1466,7 @@ function DashboardPageContent() {
       : path.endsWith('/manufacturing') ? 'manufacturing'
         : path.endsWith('/inventory') ? 'inventory'
           : '';
-    const nextTab = token || fromPath;
+    const nextTab = token || fromPath || 'orders';
     const allowedTabs: ViewTab[] = ['home', 'orders', 'manufacturing', 'inventory', 'workbench', 'review', 'manage', 'team', 'wages', 'reports', 'codes'];
     if (allowedTabs.includes(nextTab as ViewTab)) {
       setViewTab(nextTab as ViewTab);
@@ -3597,51 +3598,44 @@ function DashboardPageContent() {
           renderedRows += 1;
 
           if (isQr) {
-            // 2"x2" label, top→bottom centered: "Handcrafted For <NAME>" (bold, CAPS, up to 2 lines),
-            // order number (large), SKU • size, inventory flag [Y]/[N] (+ measurements), the QR, and
-            // "CUSTOM" only if the item has a note. No drawn border — the page edge IS the die-cut edge.
+            // 2"x2" label, top→bottom centered: "CUSTOM" (small, only if the item has a note) above the
+            // order number (large), SKU • size, the QR, inventory flag [Y]/[N] (+ measurements) just below
+            // the QR, then "Handcrafted for" (small) + customer NAME (bigger) at the very bottom. The order
+            // number and QR keep their exact prior positions. No drawn border — the page edge is the die-cut edge.
             const pad = 4;
             const cx = x + QR_LABEL / 2;
             const innerWidth = QR_LABEL - pad * 2;
 
-            // 1) Handcrafted For NAME.
-            const custName = String(row.customerName || '').toUpperCase().trim();
-            let twoLineHeader = false;
-            if (custName) {
-              const text = `Handcrafted For ${custName}`;
-              let hcFont = 7;
+            // 1) CUSTOM — at the very top, only when the item has a note. Small (matches the old header font).
+            if (String(row.itemNote || '').trim()) {
               pdf.setFont('helvetica', 'bold');
-              pdf.setFontSize(hcFont);
-              let hcLines: string[] = pdf.splitTextToSize(text, innerWidth);
-              if (hcLines.length > 1) {
-                hcFont = 6;
-                pdf.setFontSize(hcFont);
-                hcLines = pdf.splitTextToSize(text, innerWidth).slice(0, 2);
-                twoLineHeader = hcLines.length > 1;
-              }
-              hcLines.forEach((ln, i) => pdf.text(ln, cx, y + 9 + i * 7, { align: 'center' }));
+              pdf.setFontSize(7);
+              pdf.text('CUSTOM', cx, y + 9, { align: 'center' });
             }
 
-            // 2) Order number — large bold.
-            let ty = custName ? (twoLineHeader ? y + 28 : y + 22) : y + 14;
+            // 2) Order number — large bold (kept in its exact prior position).
             pdf.setFont('helvetica', 'bold');
             pdf.setFontSize(13);
-            pdf.text(String(row.orderNumber || ''), cx, ty, { align: 'center' });
+            pdf.text(String(row.orderNumber || ''), cx, y + 22, { align: 'center' });
 
-            // 3) SKU • size — shrink to keep on one line.
-            ty += 9;
+            // 3) SKU • size — slightly bigger; shrink to keep on one line.
             const skuLine = `${row.sku} • ${row.size}`;
-            let skuFont = 7;
+            let skuFont = 9;
             pdf.setFont('helvetica', 'normal');
             pdf.setFontSize(skuFont);
             while (skuFont > 4.5 && pdf.getTextWidth(skuLine) > innerWidth) {
               skuFont -= 0.5;
               pdf.setFontSize(skuFont);
             }
-            pdf.text(skuLine, cx, ty, { align: 'center' });
+            pdf.text(skuLine, cx, y + 32, { align: 'center' });
 
-            // 4) Inventory flag [Y]/[N] + measurement text — shrink to fit.
-            ty += 8;
+            // 4) QR image, centered (kept in its exact prior position).
+            const qrSize = 56;
+            const imageX = cx - qrSize / 2;
+            const imageY = y + 42;
+            pdf.addImage(image, 'PNG', imageX, imageY, qrSize, qrSize, undefined, 'FAST');
+
+            // 5) Inventory flag [Y]/[N] + measurement text — just below the QR; shrink to fit.
             const flag = `[${row.inventoryTag === 'IN-Y' ? 'Y' : 'N'}]`;
             const meas = String(row.customSize || '').trim();
             const flagLine = meas ? `${flag}  ${meas}` : flag;
@@ -3652,19 +3646,26 @@ function DashboardPageContent() {
               flagFont -= 0.5;
               pdf.setFontSize(flagFont);
             }
-            pdf.text(flagLine, cx, ty, { align: 'center' });
+            pdf.text(flagLine, cx, imageY + qrSize + 7, { align: 'center' });
 
-            // 5) QR image, centered.
-            const qrSize = 56;
-            const imageX = cx - qrSize / 2;
-            const imageY = ty + 3;
-            pdf.addImage(image, 'PNG', imageX, imageY, qrSize, qrSize, undefined, 'FAST');
+            // 6) Handcrafted for + customer NAME — at the very bottom; label small, name bigger.
+            const custName = String(row.customerName || '').toUpperCase().trim();
+            if (custName) {
+              pdf.setFont('helvetica', 'normal');
+              pdf.setFontSize(6);
+              pdf.text('Handcrafted for', cx, y + 120, { align: 'center' });
 
-            // 6) CUSTOM — only when the item has a note.
-            if (String(row.itemNote || '').trim()) {
               pdf.setFont('helvetica', 'bold');
-              pdf.setFontSize(7);
-              pdf.text('CUSTOM', cx, imageY + qrSize + 7, { align: 'center' });
+              let nameFont = 11;
+              pdf.setFontSize(nameFont);
+              let nameLines: string[] = pdf.splitTextToSize(custName, innerWidth);
+              while (nameFont > 6 && nameLines.length > 1) {
+                nameFont -= 1;
+                pdf.setFontSize(nameFont);
+                nameLines = pdf.splitTextToSize(custName, innerWidth);
+              }
+              nameLines = nameLines.slice(0, 2);
+              nameLines.forEach((ln, i) => pdf.text(ln, cx, y + 130 + i * (nameFont * 0.85), { align: 'center' }));
             }
           } else {
             pdf.setDrawColor(220);

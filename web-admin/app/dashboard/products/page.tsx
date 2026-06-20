@@ -21,12 +21,12 @@ type ProductCache = {
 
 const PRODUCTS_CACHE_KEY = 'indubindu:web-admin:products-cache';
 const NAV_LINKS = [
-  { label: 'Home', path: '/dashboard' },
   { label: 'Orders', path: '/dashboard?tab=orders' },
   { label: 'Products', path: '/dashboard/products' },
   { label: 'Manufacturing', path: '/dashboard?tab=manufacturing' },
   { label: 'Inventory', path: '/dashboard?tab=inventory' },
   { label: 'Team', path: '/dashboard?tab=team' },
+  { label: 'Home', path: '/dashboard' },
 ] as const;
 
 const readCachedJson = <T,>(key: string): T | null => {
