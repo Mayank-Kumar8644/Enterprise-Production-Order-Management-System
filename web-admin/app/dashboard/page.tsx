@@ -1132,8 +1132,7 @@ function DashboardPageContent() {
   const [fabricSyncingRules, setFabricSyncingRules] = useState(false);
   const [fabricSyncingCatalog, setFabricSyncingCatalog] = useState(false);
   // No Fabric tab (items flagged by the view-only app user; resolved here via remove / replace SKU).
-  const [noFabricItems, setNoFabricItems] = useState<any[]>([]);
-  const [noFabricLoading, setNoFabricLoading] = useState(false);
+  // The list is derived from the dashboard payload (noFabricRows), not a separate fetch.
   const [selectedNoFabric, setSelectedNoFabric] = useState<Record<string, boolean>>({});
   const [noFabricReplaceDraft, setNoFabricReplaceDraft] = useState<Record<string, string>>({});
   const [noFabricBusy, setNoFabricBusy] = useState<Record<string, boolean>>({});
@@ -1408,71 +1407,9 @@ function DashboardPageContent() {
     }
   }, [stateId, showNotice, loadFabrics]);
 
-  // ---- No Fabric tab ----
-  const loadNoFabricItems = useCallback(async () => {
-    setNoFabricLoading(true);
-    try {
-      const data = await apiGet<{ items: any[] }>('/api/no-fabric', stateId);
-      setNoFabricItems(Array.isArray(data?.items) ? data.items : []);
-    } catch (err) {
-      showNotice('error', (err as Error).message || 'Failed to load No Fabric items.', { durationMs: 5000 });
-    } finally {
-      setNoFabricLoading(false);
-    }
-  }, [stateId, showNotice]);
-
-  useEffect(() => {
-    if (viewTab === 'manufacturing' && manufacturingTab === 'noFabric') void loadNoFabricItems();
-  }, [viewTab, manufacturingTab, loadNoFabricItems]);
-
-  // Replace a No Fabric item with a new SKU (→ a fresh normal item starting at inventory check).
-  const replaceNoFabricItem = useCallback(async (itemId: string) => {
-    const newSku = String(noFabricReplaceDraft[itemId] || '').trim();
-    if (!newSku) { showNotice('info', 'Enter the new SKU first.', { durationMs: 2500 }); return; }
-    setNoFabricBusy((prev) => ({ ...prev, [itemId]: true }));
-    try {
-      await apiPost('/api/no-fabric/resolve', { action: 'replace', itemId, newSku }, stateId);
-      showNotice('success', `Item replaced with ${newSku}. The new item is in Inventory Check.`, { durationMs: 3500 });
-      setNoFabricReplaceDraft((prev) => { const next = { ...prev }; delete next[itemId]; return next; });
-      await loadNoFabricItems();
-    } catch (err) {
-      showNotice('error', (err as Error).message || 'Failed to replace item.', { durationMs: 5000 });
-    } finally {
-      setNoFabricBusy((prev) => { const next = { ...prev }; delete next[itemId]; return next; });
-    }
-  }, [noFabricReplaceDraft, stateId, showNotice, loadNoFabricItems]);
-
-  // Bulk-remove selected PENDING No Fabric items (treated as if they never existed in the order).
-  const removeSelectedNoFabric = useCallback(async () => {
-    const ids = noFabricItems.filter((it) => selectedNoFabric[it.id] && it.noFabricStatus === 'pending').map((it) => it.id);
-    if (!ids.length) { showNotice('info', 'Select at least one pending item to remove.', { durationMs: 2500 }); return; }
-    if (!window.confirm(`Remove ${ids.length} item(s) from their order(s)? They will be marked Removed.`)) return;
-    try {
-      for (const itemId of ids) {
-        // eslint-disable-next-line no-await-in-loop
-        await apiPost('/api/no-fabric/resolve', { action: 'remove', itemId }, stateId);
-      }
-      showNotice('success', `Removed ${ids.length} item(s).`, { durationMs: 3000 });
-      setSelectedNoFabric({});
-      await loadNoFabricItems();
-    } catch (err) {
-      showNotice('error', (err as Error).message || 'Failed to remove items.', { durationMs: 5000 });
-    }
-  }, [noFabricItems, selectedNoFabric, stateId, showNotice, loadNoFabricItems]);
-
-  // Clear selected RESOLVED rows (removed/replaced) from the No Fabric list (view-level cleanup only).
-  const clearSelectedNoFabric = useCallback(async () => {
-    const ids = noFabricItems.filter((it) => selectedNoFabric[it.id] && it.noFabricStatus !== 'pending').map((it) => it.id);
-    if (!ids.length) { showNotice('info', 'Select at least one resolved row to clear.', { durationMs: 2500 }); return; }
-    try {
-      await apiPost('/api/no-fabric/resolve', { action: 'clear', itemIds: ids }, stateId);
-      showNotice('success', `Cleared ${ids.length} row(s) from the list.`, { durationMs: 2500 });
-      setSelectedNoFabric({});
-      await loadNoFabricItems();
-    } catch (err) {
-      showNotice('error', (err as Error).message || 'Failed to clear items.', { durationMs: 5000 });
-    }
-  }, [noFabricItems, selectedNoFabric, stateId, showNotice, loadNoFabricItems]);
+  // No Fabric tab is payload-fed (see noFabricRows + handlers declared after manufacturingRows below) —
+  // no separate fetch, so it opens instantly like the Hold tab and a flag from the app moves the item
+  // live via the normal scoped-signal patch.
 
   const fabricFiltered = useMemo(() => {
     const q = fabricSearch.trim().toLowerCase();
@@ -1792,15 +1729,18 @@ function DashboardPageContent() {
       : item;
     const mergeOrderForItem = (order: OrderRow) => {
       const hasItem = order.items.some((item) => item.id === updatedItem.id);
-      if (!hasItem) return order;
       const stage = String(updatedItem.currentStage || updatedItem.workflowStatus || '');
-      return {
-        ...order,
-        status: order.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
-          ? 'inManufacturing'
-          : order.status,
-        items: order.items.map(mergeItem),
-      };
+      const nextStatus = order.status === 'confirmed' && ITEM_STAGES_AFTER_INVENTORY_CHECK.has(stage)
+        ? 'inManufacturing'
+        : order.status;
+      if (!hasItem) {
+        // A brand-new item (e.g. a No Fabric replacement) doesn't exist in any order yet — append it to
+        // its OWN order so it shows live (in Inventory Check) without a full reload. Other orders are
+        // left untouched, and items whose order isn't loaded are simply dropped, exactly as before.
+        if (String((updatedItem as any).orderId || '') !== order.id) return order;
+        return { ...order, status: nextStatus, items: [...order.items, updatedItem] };
+      }
+      return { ...order, status: nextStatus, items: order.items.map(mergeItem) };
     };
     setPayload((prev) => prev ? {
       ...prev,
@@ -4582,6 +4522,9 @@ function DashboardPageContent() {
       // Hold tab shows currently-held items AND just-resumed ones (holdResolvedPending) — the latter
       // stay listed as "Resumed" so the manager can confirm and clear them via "Remove from Hold".
       if (manufacturingTab === 'hold') return stage === 'onHold' || entry.holdResolvedPending === true;
+      // No Fabric tab: anything ever flagged (still 'noFabric' OR resolved to 'removed' but carrying
+      // noFabricAt) until a manager clears it from the list. Mirrors how Hold keeps resumed rows.
+      if (manufacturingTab === 'noFabric') return !!(entry as any).noFabricAt && !(entry as any).noFabricListDismissedAt;
       if (manufacturingTab === 'qc') return !entry.qcQueueRemovedAt && stage !== 'confirmed' && (stage === 'readyForQc' || stage === 'inQualityCheck' || !!entry.qcDecision);
       return ['readyForShipping', 'shipped', 'delivered'].includes(stage);
     });
@@ -4601,6 +4544,70 @@ function DashboardPageContent() {
       return String(b.order.orderNumber || '').localeCompare(String(a.order.orderNumber || ''));
     });
   }, [manufacturingItems, manufacturingTab]);
+
+  // No Fabric rows — derived straight from the payload (every item ever flagged, still 'noFabric' or
+  // resolved to 'removed', that isn't cleared from the list). Each carries a derived status for display.
+  const noFabricRows = useMemo(() => {
+    return manufacturingItems
+      .filter((entry) => !!(entry as any).noFabricAt && !(entry as any).noFabricListDismissedAt)
+      .map((entry) => {
+        const removed = !!(entry as any).removed;
+        const reason = String((entry as any).removedReason || '');
+        const status = removed ? (reason === 'replaced' ? 'replaced' : 'removed') : 'pending';
+        return { ...entry, noFabricStatus: status as 'pending' | 'removed' | 'replaced' };
+      });
+  }, [manufacturingItems]);
+
+  // Replace a No Fabric item with a new SKU (→ a fresh normal item starting at inventory check). Patches
+  // the old item (→ "Replaced") and the new item (→ Inventory Check) into the payload in place.
+  const replaceNoFabricItem = useCallback(async (itemId: string) => {
+    const newSku = String(noFabricReplaceDraft[itemId] || '').trim();
+    if (!newSku) { showNotice('info', 'Enter the new SKU first.', { durationMs: 2500 }); return; }
+    setNoFabricBusy((prev) => ({ ...prev, [itemId]: true }));
+    try {
+      const res = await apiPost<{ removed?: ItemRow; replacement?: ItemRow }>('/api/no-fabric/resolve', { action: 'replace', itemId, newSku }, stateId);
+      if (res?.removed) applyItemPatch(res.removed);
+      if (res?.replacement) applyItemPatch(res.replacement);
+      showNotice('success', `Item replaced with ${newSku}. The new item is in Inventory Check.`, { durationMs: 3500 });
+      setNoFabricReplaceDraft((prev) => { const next = { ...prev }; delete next[itemId]; return next; });
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to replace item.', { durationMs: 5000 });
+    } finally {
+      setNoFabricBusy((prev) => { const next = { ...prev }; delete next[itemId]; return next; });
+    }
+  }, [noFabricReplaceDraft, stateId, showNotice, applyItemPatch]);
+
+  // Bulk-remove selected PENDING No Fabric items (treated as if they never existed in the order).
+  const removeSelectedNoFabric = useCallback(async () => {
+    const ids = noFabricRows.filter((it) => selectedNoFabric[it.id] && it.noFabricStatus === 'pending').map((it) => it.id);
+    if (!ids.length) { showNotice('info', 'Select at least one pending item to remove.', { durationMs: 2500 }); return; }
+    if (!window.confirm(`Remove ${ids.length} item(s) from their order(s)? They will be marked Removed.`)) return;
+    try {
+      for (const itemId of ids) {
+        // eslint-disable-next-line no-await-in-loop
+        const res = await apiPost<{ removed?: ItemRow }>('/api/no-fabric/resolve', { action: 'remove', itemId }, stateId);
+        if (res?.removed) applyItemPatch(res.removed);
+      }
+      showNotice('success', `Removed ${ids.length} item(s).`, { durationMs: 3000 });
+      setSelectedNoFabric({});
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to remove items.', { durationMs: 5000 });
+    }
+  }, [noFabricRows, selectedNoFabric, stateId, showNotice, applyItemPatch]);
+
+  // Clear selected RESOLVED rows (removed/replaced) from the No Fabric list (view-level cleanup only).
+  const clearSelectedNoFabric = useCallback(async () => {
+    const ids = noFabricRows.filter((it) => selectedNoFabric[it.id] && it.noFabricStatus !== 'pending').map((it) => it.id);
+    if (!ids.length) { showNotice('info', 'Select at least one resolved row to clear.', { durationMs: 2500 }); return; }
+    try {
+      const res = await apiPost<{ cleared?: ItemRow[] }>('/api/no-fabric/resolve', { action: 'clear', itemIds: ids }, stateId);
+      (res?.cleared || []).forEach((it) => applyItemPatch(it));
+      showNotice('success', `Cleared ${ids.length} row(s) from the list.`, { durationMs: 2500 });
+      setSelectedNoFabric({});
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to clear items.', { durationMs: 5000 });
+    }
+  }, [noFabricRows, selectedNoFabric, stateId, showNotice, applyItemPatch]);
 
   // Pre-compute per-item searchable string once when manufacturingRows changes.
   const mfgSearchIndex = useMemo(() => {
@@ -5616,7 +5623,6 @@ function DashboardPageContent() {
                 {manufacturingTab === 'noFabric' ? (
                   <div className="shopify-table-wrap">
                     <div className="action-row" style={{ marginBottom: 12 }}>
-                      <button className="ghost-btn" onClick={() => void loadNoFabricItems()} disabled={noFabricLoading}>{noFabricLoading ? 'Refreshing…' : 'Refresh'}</button>
                       <button className="solid-btn" onClick={() => void removeSelectedNoFabric()} disabled={!Object.values(selectedNoFabric).some(Boolean)}>Remove Selected</button>
                       <button className="ghost-btn" onClick={() => void clearSelectedNoFabric()} disabled={!Object.values(selectedNoFabric).some(Boolean)}>Clear Selected from List</button>
                     </div>
@@ -5634,7 +5640,7 @@ function DashboardPageContent() {
                         </tr>
                       </thead>
                       <tbody>
-                        {noFabricItems.map((it) => {
+                        {noFabricRows.map((it) => {
                           const status = it.noFabricStatus || 'pending';
                           const tone = status === 'replaced' ? 'replaced' : status === 'removed' ? 'removed' : 'noFabric';
                           const label = status === 'replaced' ? 'Replaced' : status === 'removed' ? 'Removed' : 'No Fabric';
@@ -5659,7 +5665,7 @@ function DashboardPageContent() {
                               <td>{it.size}</td>
                               <td>{it.quantity}</td>
                               <td>
-                                <a href={`/dashboard/orders/${encodeURIComponent(it.orderId)}`}>{it.orderNumber || it.orderId}</a>
+                                <a href={`/dashboard/orders/${encodeURIComponent(it.orderId)}`}>{it.order?.orderNumber || it.orderId}</a>
                               </td>
                               <td><span className={`status-pill status-${tone}`}>{label}</span></td>
                               <td>
@@ -5681,7 +5687,7 @@ function DashboardPageContent() {
                         })}
                       </tbody>
                     </table>
-                    {!noFabricItems.length ? <p className="empty-text">{noFabricLoading ? 'Loading…' : 'No items flagged No Fabric.'}</p> : null}
+                    {!noFabricRows.length ? <p className="empty-text">No items flagged No Fabric.</p> : null}
                   </div>
                 ) : (
                 <div className="shopify-table-wrap">

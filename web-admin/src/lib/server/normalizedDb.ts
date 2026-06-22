@@ -2295,12 +2295,11 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
         .range(from, from + pageSize - 1);
       if (error) throw new Error(error.message);
       (items || []).forEach((item: any) => {
-        // noFabric/removed items are out of production — they have their own No Fabric tab and the
-        // order detail page (separate fetch). Keep them out of the dashboard manufacturing buckets so
-        // they never pollute stage tabs, counts, or order-derived inventory.
-        const itemStage = normalizeText(item.workflow_status);
-        const itemRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
-        if (itemStage === 'noFabric' || itemStage === 'removed' || itemRaw.removed === true) return;
+        // noFabric/removed items ride along in the payload (like any item) so the No Fabric tab can read
+        // them from the dashboard payload — instant, like the Hold tab, and so a flag from the app moves
+        // the item live via the normal scoped-signal patch. The client tab filters keep them out of the
+        // other manufacturing stage tabs (their stage isn't in MANUFACTURING_ALL_STAGES and their QR is
+        // cleared, so the "All" tab excludes them too).
         const orderId = normalizeText(item.order_id);
         const bucket = itemsByOrder.get(orderId) || [];
         bucket.push(item);
