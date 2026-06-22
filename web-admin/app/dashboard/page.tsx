@@ -226,7 +226,7 @@ type ViewTab =
 
 type OrdersTab = 'all' | 'cod' | 'prepaid';
 
-type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc' | 'hold';
+type ManufacturingTab = 'pending' | 'all' | 'qr' | 'master-cutter' | 'tailor' | 'handwork' | 'qc' | 'hold' | 'noFabric';
 
 type ReviewFilter = 'queue' | 'all' | 'cod' | 'prepaid' | 'inventory' | 'not-inventory';
 
@@ -1131,6 +1131,12 @@ function DashboardPageContent() {
   const [fabricImageEdit, setFabricImageEdit] = useState<{ code: string; url: string } | null>(null);
   const [fabricSyncingRules, setFabricSyncingRules] = useState(false);
   const [fabricSyncingCatalog, setFabricSyncingCatalog] = useState(false);
+  // No Fabric tab (items flagged by the view-only app user; resolved here via remove / replace SKU).
+  const [noFabricItems, setNoFabricItems] = useState<any[]>([]);
+  const [noFabricLoading, setNoFabricLoading] = useState(false);
+  const [selectedNoFabric, setSelectedNoFabric] = useState<Record<string, boolean>>({});
+  const [noFabricReplaceDraft, setNoFabricReplaceDraft] = useState<Record<string, string>>({});
+  const [noFabricBusy, setNoFabricBusy] = useState<Record<string, boolean>>({});
   const [fabricSearch, setFabricSearch] = useState('');
   const [fabricPage, setFabricPage] = useState(1);
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
@@ -1401,6 +1407,72 @@ function DashboardPageContent() {
       setFabricSyncingCatalog(false);
     }
   }, [stateId, showNotice, loadFabrics]);
+
+  // ---- No Fabric tab ----
+  const loadNoFabricItems = useCallback(async () => {
+    setNoFabricLoading(true);
+    try {
+      const data = await apiGet<{ items: any[] }>('/api/no-fabric', stateId);
+      setNoFabricItems(Array.isArray(data?.items) ? data.items : []);
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to load No Fabric items.', { durationMs: 5000 });
+    } finally {
+      setNoFabricLoading(false);
+    }
+  }, [stateId, showNotice]);
+
+  useEffect(() => {
+    if (viewTab === 'manufacturing' && manufacturingTab === 'noFabric') void loadNoFabricItems();
+  }, [viewTab, manufacturingTab, loadNoFabricItems]);
+
+  // Replace a No Fabric item with a new SKU (→ a fresh normal item starting at inventory check).
+  const replaceNoFabricItem = useCallback(async (itemId: string) => {
+    const newSku = String(noFabricReplaceDraft[itemId] || '').trim();
+    if (!newSku) { showNotice('info', 'Enter the new SKU first.', { durationMs: 2500 }); return; }
+    setNoFabricBusy((prev) => ({ ...prev, [itemId]: true }));
+    try {
+      await apiPost('/api/no-fabric/resolve', { action: 'replace', itemId, newSku }, stateId);
+      showNotice('success', `Item replaced with ${newSku}. The new item is in Inventory Check.`, { durationMs: 3500 });
+      setNoFabricReplaceDraft((prev) => { const next = { ...prev }; delete next[itemId]; return next; });
+      await loadNoFabricItems();
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to replace item.', { durationMs: 5000 });
+    } finally {
+      setNoFabricBusy((prev) => { const next = { ...prev }; delete next[itemId]; return next; });
+    }
+  }, [noFabricReplaceDraft, stateId, showNotice, loadNoFabricItems]);
+
+  // Bulk-remove selected PENDING No Fabric items (treated as if they never existed in the order).
+  const removeSelectedNoFabric = useCallback(async () => {
+    const ids = noFabricItems.filter((it) => selectedNoFabric[it.id] && it.noFabricStatus === 'pending').map((it) => it.id);
+    if (!ids.length) { showNotice('info', 'Select at least one pending item to remove.', { durationMs: 2500 }); return; }
+    if (!window.confirm(`Remove ${ids.length} item(s) from their order(s)? They will be marked Removed.`)) return;
+    try {
+      for (const itemId of ids) {
+        // eslint-disable-next-line no-await-in-loop
+        await apiPost('/api/no-fabric/resolve', { action: 'remove', itemId }, stateId);
+      }
+      showNotice('success', `Removed ${ids.length} item(s).`, { durationMs: 3000 });
+      setSelectedNoFabric({});
+      await loadNoFabricItems();
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to remove items.', { durationMs: 5000 });
+    }
+  }, [noFabricItems, selectedNoFabric, stateId, showNotice, loadNoFabricItems]);
+
+  // Clear selected RESOLVED rows (removed/replaced) from the No Fabric list (view-level cleanup only).
+  const clearSelectedNoFabric = useCallback(async () => {
+    const ids = noFabricItems.filter((it) => selectedNoFabric[it.id] && it.noFabricStatus !== 'pending').map((it) => it.id);
+    if (!ids.length) { showNotice('info', 'Select at least one resolved row to clear.', { durationMs: 2500 }); return; }
+    try {
+      await apiPost('/api/no-fabric/resolve', { action: 'clear', itemIds: ids }, stateId);
+      showNotice('success', `Cleared ${ids.length} row(s) from the list.`, { durationMs: 2500 });
+      setSelectedNoFabric({});
+      await loadNoFabricItems();
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to clear items.', { durationMs: 5000 });
+    }
+  }, [noFabricItems, selectedNoFabric, stateId, showNotice, loadNoFabricItems]);
 
   const fabricFiltered = useMemo(() => {
     const q = fabricSearch.trim().toLowerCase();
@@ -5493,17 +5565,20 @@ function DashboardPageContent() {
                     <button className={manufacturingTab === 'tailor' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('tailor')}>Tailor</button>
                     <button className={manufacturingTab === 'qc' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('qc')}>Quality Check</button>
                     <button className={manufacturingTab === 'hold' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('hold')}>Hold</button>
+                    <button className={manufacturingTab === 'noFabric' ? 'tab-btn active' : 'tab-btn'} onClick={() => setManufacturingTab('noFabric')}>No Fabric</button>
                   </div>
                 </div>
 
-                <div className="control-row" style={{ marginBottom: 12 }}>
-                  <input
-                    className="search-input"
-                    placeholder="Search order, customer, SKU, barcode, cutter"
-                    value={manufacturingSearchDraft}
-                    onChange={(event) => setManufacturingSearchDraft(event.target.value)}
-                  />
-                </div>
+                {manufacturingTab !== 'noFabric' ? (
+                  <div className="control-row" style={{ marginBottom: 12 }}>
+                    <input
+                      className="search-input"
+                      placeholder="Search order, customer, SKU, barcode, cutter"
+                      value={manufacturingSearchDraft}
+                      onChange={(event) => setManufacturingSearchDraft(event.target.value)}
+                    />
+                  </div>
+                ) : null}
 
                 {manufacturingTab === 'pending' ? (
                   <div className="action-row" style={{ marginBottom: 12 }}>
@@ -5538,6 +5613,77 @@ function DashboardPageContent() {
                   </div>
                 ) : null}
 
+                {manufacturingTab === 'noFabric' ? (
+                  <div className="shopify-table-wrap">
+                    <div className="action-row" style={{ marginBottom: 12 }}>
+                      <button className="ghost-btn" onClick={() => void loadNoFabricItems()} disabled={noFabricLoading}>{noFabricLoading ? 'Refreshing…' : 'Refresh'}</button>
+                      <button className="solid-btn" onClick={() => void removeSelectedNoFabric()} disabled={!Object.values(selectedNoFabric).some(Boolean)}>Remove Selected</button>
+                      <button className="ghost-btn" onClick={() => void clearSelectedNoFabric()} disabled={!Object.values(selectedNoFabric).some(Boolean)}>Clear Selected from List</button>
+                    </div>
+                    <table className="shopify-table">
+                      <thead>
+                        <tr>
+                          <th></th>
+                          <th>Product</th>
+                          <th>SKU</th>
+                          <th>Size</th>
+                          <th>Qty</th>
+                          <th>Order</th>
+                          <th>Status</th>
+                          <th>Replace (new SKU)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {noFabricItems.map((it) => {
+                          const status = it.noFabricStatus || 'pending';
+                          const tone = status === 'replaced' ? 'replaced' : status === 'removed' ? 'removed' : 'noFabric';
+                          const label = status === 'replaced' ? 'Replaced' : status === 'removed' ? 'Removed' : 'No Fabric';
+                          return (
+                            <tr key={it.id}>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={!!selectedNoFabric[it.id]}
+                                  onChange={() => setSelectedNoFabric((prev) => ({ ...prev, [it.id]: !prev[it.id] }))}
+                                />
+                              </td>
+                              <td>
+                                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                                  {it.productImage ? (
+                                    <Image src={cdnThumb(it.productImage, 96)} alt={it.productName} width={40} height={40} unoptimized style={{ borderRadius: 6, objectFit: 'cover' }} />
+                                  ) : null}
+                                  <span>{it.productName}</span>
+                                </div>
+                              </td>
+                              <td>{it.displaySku || it.sku}</td>
+                              <td>{it.size}</td>
+                              <td>{it.quantity}</td>
+                              <td>
+                                <a href={`/dashboard/orders/${encodeURIComponent(it.orderId)}`}>{it.orderNumber || it.orderId}</a>
+                              </td>
+                              <td><span className={`status-pill status-${tone}`}>{label}</span></td>
+                              <td>
+                                {status === 'pending' ? (
+                                  <div style={{ display: 'flex', gap: 6 }}>
+                                    <input
+                                      value={noFabricReplaceDraft[it.id] || ''}
+                                      placeholder="New SKU"
+                                      onChange={(e) => setNoFabricReplaceDraft((prev) => ({ ...prev, [it.id]: e.target.value }))}
+                                    />
+                                    <button className="solid-btn" onClick={() => void replaceNoFabricItem(it.id)} disabled={!!noFabricBusy[it.id]}>Replace</button>
+                                  </div>
+                                ) : (
+                                  <span className="field-hint">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {!noFabricItems.length ? <p className="empty-text">{noFabricLoading ? 'Loading…' : 'No items flagged No Fabric.'}</p> : null}
+                  </div>
+                ) : (
                 <div className="shopify-table-wrap">
                   <table className="shopify-table">
                     <thead>
@@ -5708,6 +5854,7 @@ function DashboardPageContent() {
                   </table>
                   {!visibleManufacturingRows.length ? <p className="empty-text">No rows in this manufacturing stage.</p> : null}
                 </div>
+                )}
               </section>
             ) : null}
 

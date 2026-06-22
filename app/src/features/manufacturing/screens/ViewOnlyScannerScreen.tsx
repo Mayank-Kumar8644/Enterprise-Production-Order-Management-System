@@ -41,6 +41,8 @@ export const ViewOnlyScannerScreen = () => {
   const scanningRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [image, setImage] = useState<string>('');
+  const [lastToken, setLastToken] = useState<string>('');
+  const [marking, setMarking] = useState(false);
   const logout = useAuthStore((state) => state.logout);
 
   // Zoom / pan state for the shown image.
@@ -67,9 +69,41 @@ export const ViewOnlyScannerScreen = () => {
 
   const scanAnother = () => {
     setImage('');
+    setLastToken('');
     resetViewer();
     scanningRef.current = false;
     setScanned(false);
+  };
+
+  // Flag the scanned item "No Fabric": it leaves the QR/cutting flow and lands in the web No Fabric
+  // tab for a manager to remove or replace. Available to this view-only user (the person who only sees
+  // the product picture), exactly as the client intends. No worker is paid by this action.
+  const markNoFabric = () => {
+    const token = String(lastToken || '').trim();
+    if (!token || marking) return;
+    Alert.alert(
+      'No Fabric?',
+      'Mark this item as having no fabric? It will be removed from the cutting queue and sent to the No Fabric list for the office to handle.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Yes, No Fabric',
+          style: 'destructive',
+          onPress: async () => {
+            setMarking(true);
+            try {
+              await apiClient.post('/no-fabric', { token });
+              Alert.alert('Marked No Fabric', 'The item has been sent to the No Fabric list.', [{ text: 'OK', onPress: scanAnother }]);
+            } catch (err: any) {
+              const msg = err?.response?.data?.message || 'Could not mark this item. Please try again.';
+              Alert.alert('Failed', msg);
+            } finally {
+              setMarking(false);
+            }
+          },
+        },
+      ],
+    );
   };
 
   const handleBarCodeScanned = async ({ data }: { data: string }) => {
@@ -91,6 +125,7 @@ export const ViewOnlyScannerScreen = () => {
         return;
       }
       resetViewer();
+      setLastToken(raw);
       setImage(found);
     } catch (err: any) {
       const msg = err?.response?.data?.message || 'Could not load the image. Please try again.';
@@ -194,6 +229,11 @@ export const ViewOnlyScannerScreen = () => {
             <Image source={{ uri: image }} style={[s.viewerImage, { transform: [{ scale: zoom }, { translateX: pan.x }, { translateY: pan.y }] }]} resizeMode="contain" />
           </View>
         </View>
+        <SafeAreaView edges={['bottom']} style={s.viewerFooter}>
+          <TouchableOpacity onPress={markNoFabric} disabled={marking} style={[s.noFabricBtn, marking && { opacity: 0.6 }]}>
+            {marking ? <ActivityIndicator color={Colors.white} /> : <Text style={s.noFabricBtnText}>No Fabric</Text>}
+          </TouchableOpacity>
+        </SafeAreaView>
       </View>
     );
   }
@@ -306,4 +346,7 @@ const s = StyleSheet.create({
   viewerGestureArea: { flex: 1 },
   viewerScroll: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: Spacing.xl },
   viewerImage: { width: '100%', height: '100%' },
+  viewerFooter: { paddingHorizontal: Spacing.xl, paddingTop: Spacing.md },
+  noFabricBtn: { backgroundColor: Colors.danger, paddingVertical: 16, borderRadius: Radius.md, alignItems: 'center' },
+  noFabricBtnText: { color: Colors.white, fontWeight: '900', ...Typography.base },
 });

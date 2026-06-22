@@ -39,6 +39,8 @@ export type WorkflowStage =
   | 'shipped'
   | 'delivered'
   | 'onHold'
+  | 'noFabric'
+  | 'removed'
   | 'cancelled';
 
 export type Priority = 'urgent' | 'high' | 'medium' | 'low';
@@ -206,6 +208,22 @@ export type OrderItem = {
   // "Rejected" tag in the inventory-check section only; the permanent record is in qcDecision +
   // stageTimeline. Stays set so the tag survives until the item is processed forward again.
   previouslyRejected?: boolean;
+  // --- No Fabric handling (item flagged by the view-only app user when there is no fabric) ---
+  // Set when the item is flagged "No Fabric"; keeps it visible in the No Fabric tab even after it is
+  // resolved (removed/replaced) until a manager clears it from the list.
+  noFabricAt?: string;
+  noFabricBy?: string;
+  // When the item is removed (or replaced) it is excluded from manufacturing/worker/QR/wage flows and
+  // only shown on the order detail page tagged "Removed". removedReason distinguishes the two cases.
+  removed?: boolean;
+  removedReason?: 'noFabric' | 'replaced';
+  removedAt?: string;
+  // Links between an original (removed) item and the replacement item created for it.
+  replacedByItemId?: string;   // on the OLD item → the new item that replaced it
+  replacedFromItemId?: string; // on the NEW item → the old item it replaced
+  // Set when a manager clears a resolved row from the No Fabric tab (view-level only; the underlying
+  // removed/replaced record still shows on the order detail page).
+  noFabricListDismissedAt?: string;
 };
 
 export type Order = {

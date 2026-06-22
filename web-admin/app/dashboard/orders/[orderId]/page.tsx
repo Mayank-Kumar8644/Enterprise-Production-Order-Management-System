@@ -54,6 +54,10 @@ type ItemRow = {
     inspectedAt?: string;
   };
   productionCodes?: string[];
+  removed?: boolean;
+  removedReason?: 'noFabric' | 'replaced';
+  replacedByItemId?: string;
+  replacedFromItemId?: string;
 };
 
 type OrderRow = {
@@ -197,6 +201,16 @@ const formatTimelineStamp = (entry: StageTimelineEntry) => {
     return `${formatShopifyDateTime(entry.startedAt)} to ${formatShopifyDateTime(entry.completedAt)}`;
   }
   return formatShopifyDateTime(stamp);
+};
+
+// A removed/replaced/no-fabric badge for an item on the order page. Removed items (incl. the old item
+// of a replacement) show "Removed"; the new replacement item shows "Replaced"; an unresolved item
+// still flagged no-fabric shows "No Fabric".
+const itemLifecycleBadge = (item: ItemRow): { label: string; tone: 'removed' | 'replaced' | 'noFabric' } | null => {
+  if (item.removed) return { label: 'Removed', tone: 'removed' };
+  if (item.replacedFromItemId) return { label: 'Replaced', tone: 'replaced' };
+  if ((item.currentStage || item.workflowStatus) === 'noFabric') return { label: 'No Fabric', tone: 'noFabric' };
+  return null;
 };
 
 const mapTimelineRows = (item: ItemRow, workerNames?: Map<number, string>) => {
@@ -628,6 +642,8 @@ export default function OrderDetailsPage() {
   }, [order?.items]);
   const subtotal = useMemo(
     () => groupedItems.reduce((sum, item) => {
+      // Removed/replaced(old) items are out of the order — don't let them inflate the total.
+      if (item.representativeItem.removed) return sum;
       const line = Number(item.linePrice || 0);
       if (line > 0) return sum + line;
       const unit = Number(item.unitPrice || 0);
@@ -979,12 +995,18 @@ export default function OrderDetailsPage() {
                               <div>
                                 {getPublicProductUrl(item.title) ? (
                                   <a href={getPublicProductUrl(item.title) || '#'} target="_blank" rel="noreferrer">
-                                    <strong>{item.title}</strong>
+                                    <strong style={item.representativeItem.removed ? { textDecoration: 'line-through', color: '#9ca3af' } : undefined}>{item.title}</strong>
                                   </a>
                                 ) : (
-                                  <strong>{item.title}</strong>
+                                  <strong style={item.representativeItem.removed ? { textDecoration: 'line-through', color: '#9ca3af' } : undefined}>{item.title}</strong>
                                 )}
-                                <p>{displayDualSku(item.sku)} • {item.size}</p>
+                                <p>
+                                  {displayDualSku(item.sku)} • {item.size}
+                                  {(() => {
+                                    const badge = itemLifecycleBadge(item.representativeItem);
+                                    return badge ? <span className={`status-pill status-${badge.tone}`} style={{ marginLeft: 8 }}>{badge.label}</span> : null;
+                                  })()}
+                                </p>
                               </div>
                             </div>
                             <div className="order-line-price">
@@ -1213,7 +1235,20 @@ export default function OrderDetailsPage() {
                       />
                     </td>
                     <td>
-                      <span className={`status-pill status-${item.representativeItem.currentStage || 'unknown'}`}>{item.representativeItem.currentStage || item.representativeItem.workflowStatus || 'unknown'}</span>
+                      {(() => {
+                        const it = item.representativeItem;
+                        // Removed (incl. the old item of a replacement) → just "Removed". The replacement
+                        // (new) item keeps its real stage pill plus a "Replaced" tag so its normal
+                        // progression is still visible.
+                        if (it.removed) return <span className="status-pill status-removed">Removed</span>;
+                        const badge = itemLifecycleBadge(it);
+                        return (
+                          <span style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <span className={`status-pill status-${it.currentStage || 'unknown'}`}>{formatStageLabel(it.currentStage || it.workflowStatus)}</span>
+                            {badge ? <span className={`status-pill status-${badge.tone}`}>{badge.label}</span> : null}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td>{item.quantity}</td>
                     <td>

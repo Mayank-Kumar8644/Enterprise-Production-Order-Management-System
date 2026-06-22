@@ -3,6 +3,7 @@ import { FABRIC_COLLECTION_ID, SHOPIFY_ADMIN_ACCESS_TOKEN, SHOPIFY_API_VERSION, 
 import type { AppState, DashboardStats, FabricStock, FabricUsedByProduct, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
+import { extractScanTokens, parseOrderItemScan } from './scanTokens';
 import { getWorkerItemEarningRate } from './state';
 import { canonicalProductType } from './productType';
 import { clearRoleCache } from './roleCache';
@@ -730,8 +731,13 @@ const reconcileOrderStatusAfterItemProgress = async (orderIds: string[], timesta
     (itemsResult.data || []).forEach((item: any) => {
       const orderId = normalizeText(item.order_id);
       if (!orderId) return;
+      const stage = normalizeShipmentStage(normalizeText(item.workflow_status) || 'confirmed');
+      // Removed/replaced items are out of production — ignore them so the order can still advance to
+      // readyForShipping/delivered on the strength of its remaining live items. (noFabric is kept: an
+      // unresolved no-fabric item legitimately blocks the order from shipping until it is handled.)
+      if (stage === 'removed') return;
       const bucket = stagesByOrder.get(orderId) || [];
-      bucket.push(normalizeShipmentStage(normalizeText(item.workflow_status) || 'confirmed'));
+      bucket.push(stage);
       stagesByOrder.set(orderId, bucket);
     });
 
@@ -1508,7 +1514,10 @@ export async function getOrderDetailsFromDb(orderId: string) {
   const finalAwbNumber = normalizeText(order.awb_number) || trackingFallback || undefined;
 
   const orderStatus = normalizeText(order.status).toLowerCase();
-  const allItemsDelivered = mappedItems.length > 0 && mappedItems.every((item: any) => item.currentStage === 'delivered');
+  // Removed/replaced items behave as if they don't exist for fulfillment, so the order can still be
+  // considered fully delivered when every NON-removed item is delivered.
+  const liveItems = mappedItems.filter((item: any) => !item.removed && item.currentStage !== 'removed');
+  const allItemsDelivered = liveItems.length > 0 && liveItems.every((item: any) => item.currentStage === 'delivered');
   const finalStatus = (orderStatus !== 'cancelled' && allItemsDelivered) ? 'delivered' : order.status;
   const finalFulfillment = (orderStatus !== 'cancelled' && allItemsDelivered) ? 'fulfilled' : (normalizeText(order.fulfillment_status) || undefined);
 
@@ -2286,6 +2295,12 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
         .range(from, from + pageSize - 1);
       if (error) throw new Error(error.message);
       (items || []).forEach((item: any) => {
+        // noFabric/removed items are out of production — they have their own No Fabric tab and the
+        // order detail page (separate fetch). Keep them out of the dashboard manufacturing buckets so
+        // they never pollute stage tabs, counts, or order-derived inventory.
+        const itemStage = normalizeText(item.workflow_status);
+        const itemRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
+        if (itemStage === 'noFabric' || itemStage === 'removed' || itemRaw.removed === true) return;
         const orderId = normalizeText(item.order_id);
         const bucket = itemsByOrder.get(orderId) || [];
         bucket.push(item);
@@ -3183,7 +3198,9 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     'shipped',
     'delivered',
     'cancelled',
-    'onHold'
+    'onHold',
+    'noFabric',
+    'removed'
   ].includes(resolvedStage);
 
   if (isQueueOrTerminal && raw.assignedWorkerId !== undefined && raw.assignedWorkerId !== null) {
@@ -3271,6 +3288,15 @@ export const mapDbItem = (item: any, fallbackOrderId = '', fallbackUnitPrice = 0
     holdResolvedPending: raw.holdResolvedPending === true || undefined,
     stageTimeline: Array.isArray(raw.stageTimeline) ? raw.stageTimeline : [],
     productType: normalizeText(item.product_type) || normalizeText(raw.productType) || undefined,
+    // No Fabric handling flags (see no-fabric flow).
+    noFabricAt: normalizeText(raw.noFabricAt) || undefined,
+    noFabricBy: normalizeText(raw.noFabricBy) || undefined,
+    removed: raw.removed === true || undefined,
+    removedReason: (normalizeText(raw.removedReason) as 'noFabric' | 'replaced') || undefined,
+    removedAt: normalizeText(raw.removedAt) || undefined,
+    replacedByItemId: normalizeText(raw.replacedByItemId) || undefined,
+    replacedFromItemId: normalizeText(raw.replacedFromItemId) || undefined,
+    noFabricListDismissedAt: normalizeText(raw.noFabricListDismissedAt) || undefined,
   };
 };
 
@@ -5278,6 +5304,339 @@ export async function clearResolvedHoldsInDb(itemIds: string[]) {
 
   await notifyDashboardRefresh('clear-hold-resolved');
   return updatedRows.map((row) => mapDbItem(row));
+}
+
+
+// ----------------------------------------------------------------------------------------------
+// No Fabric handling — the view-only app user flags an item with no fabric; a manager then removes it
+// or replaces it (edit SKU) from the web No Fabric tab. See the no-fabric flow notes.
+// ----------------------------------------------------------------------------------------------
+
+// Resolve a single order-item row from a scanned token / barcode / id (mirrors the lookup-image matcher).
+async function resolveOrderItemRowByToken(token: string): Promise<any | null> {
+  if (!supabase) return null;
+  const tokens = extractScanTokens(String(token || ''));
+  const parsedPair = tokens.map((t) => parseOrderItemScan(t)).find(Boolean) || null;
+  const candidates = Array.from(new Set([
+    ...tokens,
+    parsedPair?.itemId,
+    parsedPair?.canonicalBarcode,
+  ].filter(Boolean) as string[])).map((v) => v.toUpperCase());
+  if (!candidates.length) return null;
+  const [idLookup, barcodeLookup] = await Promise.all([
+    supabase.from('indubindu_order_items').select('*').in('id', candidates).limit(5),
+    supabase.from('indubindu_order_items').select('*').in('barcode', candidates).limit(5),
+  ]);
+  if (idLookup.error) throw new Error(idLookup.error.message);
+  if (barcodeLookup.error) throw new Error(barcodeLookup.error.message);
+  const rows = [...(idLookup.data || []), ...(barcodeLookup.data || [])];
+  return rows.find((row: any) => {
+    const id = String(row.id || '').trim().toUpperCase();
+    const barcode = String(row.barcode || '').trim().toUpperCase();
+    return candidates.includes(id) || candidates.includes(barcode);
+  }) || rows[0] || null;
+}
+
+// Resolve a product's display details by SKU from Shopify (used to build a replacement item). Returns
+// null when no product/variant matches the SKU so the caller can reject the replace.
+async function resolveProductDetailsBySku(sku: string): Promise<{
+  productCode: string; title: string; image: string; productType: string; variantId: string; productId: string;
+} | null> {
+  const code = normalizeText(sku);
+  if (!code) return null;
+  const query = `query ProdBySku($q: String!) {
+    products(first: 10, query: $q) {
+      nodes { id title productType featuredImage { url } variants(first: 50) { nodes { id sku } } }
+    }
+  }`;
+  const data = await shopifyAdminGraphQL(query, { q: `sku:${code}` });
+  for (const node of data?.products?.nodes || []) {
+    const variants = node?.variants?.nodes || [];
+    const variant = variants.find((v: any) => {
+      const vsku = normalizeText(v?.sku);
+      return vsku === code || extractCatalogCode(vsku) === code;
+    });
+    if (variant || extractCatalogCode(normalizeText(node?.title)) === code) {
+      return {
+        productCode: code,
+        title: normalizeText(node?.title),
+        image: normalizeText(node?.featuredImage?.url),
+        productType: normalizeText(node?.productType),
+        variantId: normalizeText(variant?.id).replace(/^gid:\/\/shopify\/ProductVariant\//, ''),
+        productId: normalizeText(node?.id).replace(/^gid:\/\/shopify\/Product\//, ''),
+      };
+    }
+  }
+  return null;
+}
+
+// Flag an item "No Fabric" (callable by the view-only app identity). Pulls it out of the QR/cutting
+// flow and parks it in the No Fabric tab. If a cutter had already scanned it (an OPEN in* timeline
+// entry), that entry is REMOVED — not closed — exactly like Undo-Scan, so no completed worker entry
+// exists and the wage engine pays nothing (it also never shows in earnings). Idempotent.
+export async function flagItemNoFabricInDb(token: string, actorLabel?: string) {
+  getSupabase();
+  if (!supabase) return null;
+  const now = new Date().toISOString();
+  const row = await resolveOrderItemRowByToken(token);
+  if (!row) throw new Error('No item found for this code.');
+
+  const currentRaw = getRawObject(row);
+  const stage = normalizeText(row.workflow_status || currentRaw.currentStage || currentRaw.workflowStatus);
+  if (stage === 'noFabric' || stage === 'removed' || currentRaw.removed === true) {
+    return mapDbItem(row); // idempotent — already flagged or resolved
+  }
+  if (['shipped', 'delivered', 'cancelled'].includes(stage)) {
+    throw new Error('This item can no longer be flagged No Fabric.');
+  }
+
+  const timeline: any[] = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
+  // Undo-scan: drop any OPEN active (in*) entry without closing it, so no paid completion is recorded.
+  const reversedIdx = [...timeline].reverse().findIndex((e: any) => /^in[A-Z]/.test(normalizeText(e?.stage)) && !e?.completedAt);
+  if (reversedIdx !== -1) timeline.splice(timeline.length - 1 - reversedIdx, 1);
+  timeline.push({ stage: 'noFabric', startedAt: now });
+
+  const updatedRaw = mergeRaw(currentRaw, {
+    stageTimeline: timeline,
+    currentStage: 'noFabric',
+    workflowStatus: 'noFabric',
+    assignedWorkerId: null,
+    assignedWorkerName: null,
+    noFabricAt: now,
+    noFabricBy: normalizeText(actorLabel) || 'view-only',
+    noFabricListDismissedAt: null,
+    // Drop it out of QR generation / the cutting queue.
+    qrGeneratedAt: null,
+    qrGeneratedBy: null,
+    qrDownloadedAt: null,
+  });
+
+  const { data: updated, error } = await supabase
+    .from('indubindu_order_items')
+    .update({ workflow_status: 'noFabric', updated_at: now, raw: updatedRaw })
+    .eq('id', row.id)
+    .select('*')
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+
+  await reconcileOrderStatusAfterItemProgress([normalizeText(row.order_id)], now);
+  await refreshRecentOrderSearchIndex([normalizeText(row.order_id)]);
+  await notifyDashboardRefresh('no-fabric-flag', { itemId: normalizeText(row.id), orderId: normalizeText(row.order_id) });
+  return updated ? mapDbItem(updated) : null;
+}
+
+// Resolve a No Fabric item: 'remove' (treat as if it never existed) or 'replace' (edit SKU → a fresh
+// normal item under the same order, starting at inventory check). The original is marked 'removed'
+// with its history collapsed to a single "removed" entry, so it shows only on the order detail page.
+export async function resolveNoFabricItemInDb(
+  itemId: string,
+  action: 'remove' | 'replace',
+  opts?: { newSku?: string }
+) {
+  getSupabase();
+  if (!supabase) return null;
+  const now = new Date().toISOString();
+  const id = normalizeText(itemId);
+  if (!id) throw new Error('Item id is required.');
+
+  const { data: row, error } = await supabase
+    .from('indubindu_order_items')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (!row) throw new Error('Item not found.');
+
+  const currentRaw = getRawObject(row);
+  const stage = normalizeText(row.workflow_status || currentRaw.currentStage);
+  if (currentRaw.removed === true || stage === 'removed') throw new Error('This item has already been resolved.');
+  if (stage !== 'noFabric') throw new Error('Only items in the No Fabric tab can be removed or replaced.');
+  const orderId = normalizeText(row.order_id);
+
+  if (action === 'replace') {
+    const newSku = normalizeText(opts?.newSku);
+    if (!newSku) throw new Error('Provide the new SKU.');
+    const details = await resolveProductDetailsBySku(newSku);
+    if (!details) throw new Error(`No Shopify product found for SKU "${newSku}".`);
+
+    const newId = `${row.id}-RP-${Date.now().toString(36).toUpperCase()}`;
+    const newBarcode = `${orderId}-${newId}`;
+    const newRaw = {
+      currentStage: 'confirmed',
+      workflowStatus: 'confirmed',
+      stageTimeline: [{ stage: 'confirmed', startedAt: now }],
+      inventoryStatus: 'pending',
+      productId: details.productId || undefined,
+      productType: details.productType || undefined,
+      displaySku: newSku,
+      parentSku: details.productCode || newSku,
+      childSku: newSku,
+      replacedFromItemId: row.id,
+    };
+    const newRow = {
+      id: newId,
+      order_id: orderId,
+      order_number: row.order_number,
+      product_name: details.title || newSku,
+      product_code: details.productCode || newSku,
+      production_codes: productionCodesForCatalogCode(details.productCode || newSku),
+      sku: newSku,
+      size: row.size,                 // size stays identical
+      quantity: Math.max(1, Number(row.quantity || 1)),
+      unit_price: Number(row.unit_price || 0),
+      line_price: Number(row.line_price || 0),
+      image_url: details.image || null,
+      variant_id: details.variantId || null,
+      barcode: newBarcode,
+      workflow_status: 'confirmed',   // → inventory check (confirmed + pending), then flows normally
+      inventory_status: 'pending',
+      inventory_used: null,
+      inventory_quantity_used: 0,
+      item_notes: null,
+      created_at: now,
+      due_date: row.due_date || null,
+      raw: newRaw,
+    };
+    const { data: inserted, error: insErr } = await supabase
+      .from('indubindu_order_items')
+      .insert(newRow)
+      .select('*')
+      .maybeSingle();
+    if (insErr) throw new Error(insErr.message);
+
+    const oldRaw = mergeRaw(currentRaw, {
+      currentStage: 'removed',
+      workflowStatus: 'removed',
+      stageTimeline: [{ stage: 'removed', startedAt: now, completedAt: now }],
+      assignedWorkerId: null,
+      assignedWorkerName: null,
+      removed: true,
+      removedReason: 'replaced',
+      removedAt: now,
+      replacedByItemId: newId,
+      qrGeneratedAt: null,
+      qrGeneratedBy: null,
+    });
+    const { data: updatedOld, error: updErr } = await supabase
+      .from('indubindu_order_items')
+      .update({ workflow_status: 'removed', updated_at: now, raw: oldRaw })
+      .eq('id', row.id)
+      .select('*')
+      .maybeSingle();
+    if (updErr) throw new Error(updErr.message);
+
+    await reconcileOrderStatusAfterItemProgress([orderId], now);
+    await refreshRecentOrderSearchIndex([orderId]);
+    await notifyDashboardRefresh('no-fabric-replace', { itemId: row.id, orderId });
+    return {
+      removed: updatedOld ? mapDbItem(updatedOld) : null,
+      replacement: inserted ? mapDbItem(inserted) : null,
+    };
+  }
+
+  // action === 'remove'
+  const removedRaw = mergeRaw(currentRaw, {
+    currentStage: 'removed',
+    workflowStatus: 'removed',
+    stageTimeline: [{ stage: 'removed', startedAt: now, completedAt: now }],
+    assignedWorkerId: null,
+    assignedWorkerName: null,
+    removed: true,
+    removedReason: 'noFabric',
+    removedAt: now,
+    qrGeneratedAt: null,
+    qrGeneratedBy: null,
+  });
+  const { data: updated, error: updErr } = await supabase
+    .from('indubindu_order_items')
+    .update({ workflow_status: 'removed', updated_at: now, raw: removedRaw })
+    .eq('id', row.id)
+    .select('*')
+    .maybeSingle();
+  if (updErr) throw new Error(updErr.message);
+
+  await reconcileOrderStatusAfterItemProgress([orderId], now);
+  await refreshRecentOrderSearchIndex([orderId]);
+  await notifyDashboardRefresh('no-fabric-remove', { itemId: row.id, orderId });
+  return { removed: updated ? mapDbItem(updated) : null, replacement: null };
+}
+
+// Lists everything ever flagged No Fabric — still-pending ('noFabric') plus resolved ('removed') rows
+// that carry noFabricAt — so the tab can show each row's status. Cleared rows drop out of the list.
+export async function listNoFabricItemsFromDb() {
+  getSupabase();
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('indubindu_order_items')
+    .select('*')
+    .not('raw->>noFabricAt', 'is', null)
+    .order('updated_at', { ascending: false })
+    .limit(500);
+  if (error) {
+    if (okTableMissing(error)) return [];
+    throw new Error(error.message);
+  }
+  const rows = (data || []).filter((row: any) => !normalizeText(getRawObject(row).noFabricListDismissedAt));
+  const orderIds = Array.from(new Set(rows.map((r: any) => normalizeText(r.order_id)).filter(Boolean)));
+  const orderInfo = new Map<string, { note: string; number: string }>();
+  if (orderIds.length) {
+    const { data: orderRows } = await supabase
+      .from('indubindu_orders')
+      .select('id, order_notes, order_number')
+      .in('id', orderIds);
+    (orderRows || []).forEach((o: any) => orderInfo.set(normalizeText(o.id), {
+      note: normalizeText(o.order_notes),
+      number: normalizeText(o.order_number),
+    }));
+  }
+  return rows.map((row: any) => {
+    const mapped = mapDbItem(row);
+    const info = orderInfo.get(normalizeText(row.order_id));
+    const status = mapped.removed
+      ? (mapped.removedReason === 'replaced' ? 'replaced' : 'removed')
+      : 'pending';
+    return {
+      ...mapped,
+      orderNotes: info?.note || (mapped as any).orderNotes,
+      orderNumber: info?.number || mapped.orderNumber,
+      noFabricStatus: status,
+    };
+  });
+}
+
+// "Clear from list" — hides selected RESOLVED rows from the No Fabric tab (view-level only; the
+// removed/replaced record still shows on the order detail page). Only resolved rows can be cleared.
+export async function dismissNoFabricListItemsInDb(itemIds: string[]) {
+  getSupabase();
+  if (!supabase) return null;
+  const now = new Date().toISOString();
+  const ids = Array.from(new Set((itemIds || []).map((x) => normalizeText(x)).filter(Boolean)));
+  if (!ids.length) throw new Error('Select at least one item to clear.');
+  if (ids.length > 200) throw new Error('A maximum of 200 items can be processed at once.');
+
+  const { data: rows, error } = await supabase
+    .from('indubindu_order_items')
+    .select('id, raw')
+    .in('id', ids);
+  if (error) throw new Error(error.message);
+
+  const updated: any[] = [];
+  for (const row of rows || []) {
+    const raw = getRawObject(row);
+    if (!normalizeText(raw.noFabricAt)) continue;            // never flagged → skip
+    if (raw.removed !== true) continue;                       // only resolved rows can be cleared
+    if (normalizeText(raw.noFabricListDismissedAt)) continue; // already cleared
+    const { data: u, error: uErr } = await supabase
+      .from('indubindu_order_items')
+      .update({ updated_at: now, raw: mergeRaw(raw, { noFabricListDismissedAt: now }) })
+      .eq('id', row.id)
+      .select('*')
+      .maybeSingle();
+    if (uErr) throw new Error(uErr.message);
+    if (u) updated.push(u);
+  }
+  await notifyDashboardRefresh('no-fabric-clear');
+  return updated.map((r) => mapDbItem(r));
 }
 
 
