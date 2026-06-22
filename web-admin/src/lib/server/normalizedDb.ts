@@ -5382,8 +5382,10 @@ export async function flagItemNoFabricInDb(token: string, actorLabel?: string) {
 
   const currentRaw = getRawObject(row);
   const stage = normalizeText(row.workflow_status || currentRaw.currentStage || currentRaw.workflowStatus);
+  // Already flagged or resolved → the old QR is dead; do NOT silently succeed again. The view-only
+  // lookup also blocks this code, so reaching here means a stale scan — reject it as invalid.
   if (stage === 'noFabric' || stage === 'removed' || currentRaw.removed === true) {
-    return mapDbItem(row); // idempotent — already flagged or resolved
+    throw new Error('This code is no longer valid — the item is already in the No Fabric list.');
   }
   if (['shipped', 'delivered', 'cancelled'].includes(stage)) {
     throw new Error('This item can no longer be flagged No Fabric.');

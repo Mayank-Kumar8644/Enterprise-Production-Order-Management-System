@@ -154,6 +154,13 @@ export async function GET(request: Request) {
     for (const candidate of itemCandidates) {
       const resolvedItem = await tryItem(candidate);
       if (resolvedItem?.id) {
+        // An item parked in No Fabric, or removed/replaced, is no longer a live order — its old QR is
+        // dead (the item will be removed, or replaced with a brand-new QR). Reject so the app shows the
+        // standard not-found instead of treating it as a valid item/order.
+        const stage = String((resolvedItem as any).currentStage || (resolvedItem as any).workflowStatus || '');
+        if (stage === 'noFabric' || stage === 'removed' || (resolvedItem as any).removed) {
+          return fail('This code is no longer valid (item moved to No Fabric / removed).', 404);
+        }
         const resolvedBarcode = String(resolvedItem.barcode || candidate).trim();
         return ok({
           type: 'item',

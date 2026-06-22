@@ -54,8 +54,8 @@ export async function GET(request: Request) {
     // Match the scanned candidates against the order item by id or barcode. Select only what we need
     // to build image URLs — no customer/order columns are read.
     const [idLookup, barcodeLookup] = await Promise.all([
-      supabase.from('indubindu_order_items').select('id, barcode, image_url, raw').in('id', candidates).limit(5),
-      supabase.from('indubindu_order_items').select('id, barcode, image_url, raw').in('barcode', candidates).limit(5),
+      supabase.from('indubindu_order_items').select('id, barcode, image_url, workflow_status, raw').in('id', candidates).limit(5),
+      supabase.from('indubindu_order_items').select('id, barcode, image_url, workflow_status, raw').in('barcode', candidates).limit(5),
     ]);
     if (idLookup.error) throw new Error(idLookup.error.message);
     if (barcodeLookup.error) throw new Error(barcodeLookup.error.message);
@@ -66,6 +66,15 @@ export async function GET(request: Request) {
       const barcode = String(row.barcode || '').trim().toUpperCase();
       return candidates.includes(id) || candidates.includes(barcode);
     }) || rows[0];
+
+    // An item already in No Fabric, or removed/replaced, is no longer a live order — its old QR must be
+    // dead. Report it as not found so the view-only scanner shows "no image"/not-found and never offers
+    // the No Fabric button again (the item will be removed, or replaced with a brand-new QR).
+    const matchRaw = (match as any)?.raw && typeof (match as any).raw === 'object' ? (match as any).raw : {};
+    const matchStage = String((match as any)?.workflow_status || matchRaw.currentStage || matchRaw.workflowStatus || '');
+    if (match && (matchStage === 'noFabric' || matchStage === 'removed' || matchRaw.removed === true)) {
+      return fail('This code is no longer valid.', 404);
+    }
 
     const images = collectImages(match as any);
     if (!images.length) return fail('Image not found for this code.', 404);
