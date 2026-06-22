@@ -133,6 +133,11 @@ export const SHOPIFY_LOOKBACK_DAYS = Math.max(
   Number(process.env.SHOPIFY_LOOKBACK_DAYS || 120)
 );
 
+// Shopify "Fabrics" collection (product type "FABRIC LENGTHS"). Fabric master codes are the trailing
+// number of the F001F-series product title (e.g. "...Per Meter - F001F3082" -> 3082). Used by the
+// fabric-collection sync (manual button + nightly cron) to mirror new fabrics into indubindu_fabrics.
+export const FABRIC_COLLECTION_ID = String(process.env.FABRIC_COLLECTION_ID || '33189953639').trim();
+
 export const SHOPIFY_PREVIEW_ORDERS_FIRST = Math.max(
   10,
   Math.min(10000, Number(process.env.SHOPIFY_PREVIEW_ORDERS_FIRST || 100))

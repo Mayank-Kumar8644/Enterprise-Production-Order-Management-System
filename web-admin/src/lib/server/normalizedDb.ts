@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { SHOPIFY_ADMIN_ACCESS_TOKEN, SHOPIFY_API_VERSION, SHOPIFY_SHOP_DOMAIN, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
+import { FABRIC_COLLECTION_ID, SHOPIFY_ADMIN_ACCESS_TOKEN, SHOPIFY_API_VERSION, SHOPIFY_SHOP_DOMAIN, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_URL } from './env';
 import type { AppState, DashboardStats, FabricStock, FabricUsedByProduct, Order, ReadyInventory, User } from './domain';
 import { createTeamUser, listTeamUsers, listWorkers, removeTeamUser, updateTeamUser } from './operations';
 import { normalizeScannedItemToken } from '../shared/itemIdentity';
@@ -4390,7 +4390,7 @@ export async function listFabricsWithAggregatesFromDb(): Promise<FabricStock[] |
 
   const { data: fabricRows, error } = await supabase
     .from('indubindu_fabrics')
-    .select('code, image_url, total_added, current_amount, threshold, unit')
+    .select('code, image_url, total_added, current_amount, threshold, unit, used_by_count')
     .eq('is_active', true)
     .order('code', { ascending: false });
   if (error) {
@@ -4407,21 +4407,8 @@ export async function listFabricsWithAggregatesFromDb(): Promise<FabricStock[] |
     return normalizeText(b.code).localeCompare(normalizeText(a.code));
   });
 
-  // Used By: distinct products per fabric code, from the requirements catalog.
-  const usedByMap = new Map<string, Set<string>>();
-  const { data: reqRows, error: reqError } = await supabase
-    .from('indubindu_product_fabric_requirements')
-    .select('product_code, requirements');
-  if (reqError && !okTableMissing(reqError)) throw new Error(reqError.message);
-  for (const row of reqRows || []) {
-    const reqs = Array.isArray(row.requirements) ? row.requirements : [];
-    for (const r of reqs) {
-      const code = normalizeText(r?.fabric_code);
-      if (!code) continue;
-      if (!usedByMap.has(code)) usedByMap.set(code, new Set());
-      usedByMap.get(code)!.add(normalizeText(row.product_code));
-    }
-  }
+  // Used By: read straight off the denormalized used_by_count maintained by syncFabricProductsIndex —
+  // no full requirements scan. (The materialized index lives in indubindu_fabric_products.)
 
   // Total Orders: distinct active orders that have already consumed each fabric. Only items currently
   // in manufacturing AND already deducted matter — a small slice of the (large) order_items table.
@@ -4452,7 +4439,7 @@ export async function listFabricsWithAggregatesFromDb(): Promise<FabricStock[] |
     threshold: Number(f.threshold) || 0,
     unit: normalizeText(f.unit) || 'meters',
     totalOrders: ordersMap.get(f.code)?.size || 0,
-    usedByCount: usedByMap.get(f.code)?.size || 0,
+    usedByCount: Number(f.used_by_count) || 0,
   }));
 }
 
@@ -4462,22 +4449,22 @@ export async function getFabricUsedByProductsFromDb(code: string): Promise<Fabri
   if (!supabase) return null;
   const target = normalizeText(code);
   if (!target) return [];
+  // Single indexed lookup against the materialized index — no full requirements scan.
   const { data, error } = await supabase
-    .from('indubindu_product_fabric_requirements')
-    .select('product_code, product_id, product_title, image_url, requirements');
+    .from('indubindu_fabric_products')
+    .select('product_code, product_id, product_title, image_url')
+    .eq('fabric_code', target)
+    .order('product_title', { ascending: true });
   if (error) {
     if (okTableMissing(error)) return [];
     throw new Error(error.message);
   }
-  return (data || [])
-    .filter((row: any) => (Array.isArray(row.requirements) ? row.requirements : [])
-      .some((r: any) => normalizeText(r?.fabric_code) === target))
-    .map((row: any) => ({
-      productCode: normalizeText(row.product_code),
-      productTitle: normalizeText(row.product_title) || normalizeText(row.product_code),
-      imageUrl: normalizeText(row.image_url),
-      productId: normalizeText(row.product_id),
-    }));
+  return (data || []).map((row: any) => ({
+    productCode: normalizeText(row.product_code),
+    productTitle: normalizeText(row.product_title) || normalizeText(row.product_code),
+    imageUrl: normalizeText(row.image_url),
+    productId: normalizeText(row.product_id),
+  }));
 }
 
 // Restock: add the amount to BOTH total and current (atomic RPC + RMW fallback).
@@ -4593,6 +4580,171 @@ export async function upsertFabricsInDb(rows: Array<Record<string, any>>): Promi
   return payload.length;
 }
 
+// Maintain the materialized fabric -> products index for the given (already-normalized) requirement
+// rows. For each product we replace its index rows with its current fabric set (handles added/removed
+// fabrics on re-sync), then recompute used_by_count for every affected fabric. Best-effort: a failure
+// here never blocks requirement recording — the index just lags until the next write.
+async function syncFabricProductsIndex(payload: Array<Record<string, any>>): Promise<void> {
+  if (!supabase || !payload.length) return;
+  const now = new Date().toISOString();
+  const affected = new Set<string>();
+  try {
+    for (const row of payload) {
+      const productCode = normalizeText(row?.product_code);
+      if (!productCode) continue;
+      const fabricCodes = Array.from(new Set(
+        (Array.isArray(row?.requirements) ? row.requirements : [])
+          .map((r: any) => normalizeText(r?.fabric_code))
+          .filter(Boolean),
+      ));
+
+      // Existing index rows for this product feed the recount (a fabric it no longer uses must drop).
+      const { data: existing, error: readError } = await supabase
+        .from('indubindu_fabric_products').select('fabric_code').eq('product_code', productCode);
+      if (readError) { if (okTableMissing(readError)) return; throw new Error(readError.message); }
+      (existing || []).forEach((e: any) => affected.add(normalizeText(e.fabric_code)));
+      fabricCodes.forEach((c) => affected.add(c));
+
+      // Replace this product's rows with its current fabric set.
+      await supabase.from('indubindu_fabric_products').delete().eq('product_code', productCode);
+      if (fabricCodes.length) {
+        const indexRows = fabricCodes.map((fc) => ({
+          fabric_code: fc,
+          product_code: productCode,
+          product_id: normalizeText(row?.product_id),
+          product_title: normalizeText(row?.product_title),
+          image_url: normalizeText(row?.image_url ?? row?.imageUrl),
+          updated_at: now,
+        }));
+        await supabase.from('indubindu_fabric_products').upsert(indexRows, { onConflict: 'fabric_code,product_code' });
+      }
+    }
+
+    const codes = Array.from(affected).filter(Boolean);
+    if (!codes.length) return;
+    const { error: rpcError } = await supabase.rpc('recount_indubindu_fabric_used_by', { p_codes: codes });
+    if (rpcError && /function .* does not exist|schema cache/i.test(rpcError.message || '')) {
+      // RPC missing — recompute each affected fabric's count with a head-only count query.
+      for (const code of codes) {
+        const { count } = await supabase
+          .from('indubindu_fabric_products').select('*', { count: 'exact', head: true }).eq('fabric_code', code);
+        await supabase.from('indubindu_fabrics').update({ used_by_count: count || 0, updated_at: now }).eq('code', code);
+      }
+    }
+  } catch {
+    // Index maintenance is non-critical; never let it break requirement recording.
+  }
+}
+
+// ---- Fabric master sync from the Shopify "Fabrics" collection (manual button + nightly cron) ----
+
+// Extract the canonical fabric code from a fabric-length product title. Only the F001F series maps to
+// our numeric fabric codes (e.g. "Hand Block Printed Cotton Fabric Per Meter - F001F3082" -> "3082").
+// Other series (F002F/F003F/...) use a different numbering that does not match our master, so they are
+// skipped to avoid collisions. Returns null for anything that isn't an F001F-series product.
+function extractF001FabricCode(title: string): string | null {
+  const m = String(title || '').match(/-\s*([A-Za-z0-9]+)\s*$/);
+  if (!m) return null;
+  const tok = m[1];
+  const fm = tok.match(/^F001F(\d+)$/i);
+  return fm ? String(Number(fm[1])) : null;
+}
+
+// Mirror the Shopify fabric catalog into indubindu_fabrics. Lightweight by design:
+//  - incremental (default): only products updated within the last `sinceDays` are fetched from Shopify
+//    (collection_id + updated_at filter) — usually a handful of rows, so most runs do near-zero work.
+//  - full: paginate the whole collection (one-time backfill).
+// New codes are inserted (image + stock seeded from Shopify on-hand, floored at 0). Existing codes get
+// ONLY their image refreshed — current/total/threshold stay under web-admin control (restock/deduction).
+export async function syncFabricsFromCollectionInDb(
+  opts: { full?: boolean; sinceDays?: number } = {},
+): Promise<{ scanned: number; matched: number; created: number; imagesUpdated: number; newCodes: string[] }> {
+  getSupabase();
+  const result = { scanned: 0, matched: 0, created: 0, imagesUpdated: 0, newCodes: [] as string[] };
+  if (!supabase) return result;
+  if (!(await resolveShopifyAdminCreds())) return result;
+
+  let queryFilter = `collection_id:${FABRIC_COLLECTION_ID}`;
+  if (!opts.full) {
+    const days = Math.max(1, Number(opts.sinceDays) || 7);
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    queryFilter += ` updated_at:>=${since}`;
+  }
+
+  const gql = `query FabricCollection($q: String!, $cursor: String) {
+    products(first: 200, after: $cursor, sortKey: UPDATED_AT, reverse: true, query: $q) {
+      pageInfo { hasNextPage endCursor }
+      nodes { title featuredImage { url } totalInventory }
+    }
+  }`;
+
+  // Pull the matching fabric products from Shopify (paged), keeping only F001F-series rows.
+  const fabrics: Array<{ code: string; imageUrl: string; qty: number }> = [];
+  let cursor: string | null = null;
+  for (let page = 0; page < 80; page++) {
+    const data = await shopifyAdminGraphQL(gql, { q: queryFilter, cursor });
+    const conn = data?.products;
+    if (!conn) break;
+    for (const node of conn.nodes || []) {
+      result.scanned++;
+      const code = extractF001FabricCode(node?.title);
+      if (!code) continue;
+      result.matched++;
+      fabrics.push({
+        code,
+        imageUrl: normalizeText(node?.featuredImage?.url),
+        qty: Math.max(0, Number(node?.totalInventory) || 0),
+      });
+    }
+    if (!conn.pageInfo?.hasNextPage) break;
+    cursor = conn.pageInfo.endCursor;
+  }
+  if (!fabrics.length) return result;
+
+  // De-dupe by code (keep last seen) and process in chunks: one existence check + one insert (new) and
+  // one image upsert (existing) per chunk — a handful of round-trips even for a full backfill.
+  const byCode = new Map<string, { code: string; imageUrl: string; qty: number }>();
+  for (const f of fabrics) byCode.set(f.code, f);
+  const rows = [...byCode.values()];
+  const now = new Date().toISOString();
+
+  for (let i = 0; i < rows.length; i += 200) {
+    const chunk = rows.slice(i, i + 200);
+    const codes = chunk.map((r) => r.code);
+    const { data: existingRows, error: exErr } = await supabase
+      .from('indubindu_fabrics').select('code').in('code', codes);
+    if (exErr) { if (okTableMissing(exErr)) return result; throw new Error(exErr.message); }
+    const existing = new Set((existingRows || []).map((r: any) => normalizeText(r.code)));
+
+    const toInsert = chunk.filter((r) => !existing.has(r.code)).map((r) => ({
+      code: r.code,
+      image_url: r.imageUrl,
+      total_added: r.qty,
+      current_amount: r.qty,
+      threshold: 0,
+      unit: 'meters',
+      is_active: true,
+      updated_at: now,
+    }));
+    // Refresh images on existing rows WITHOUT touching stock (columns omitted from upsert are unchanged).
+    const toUpdateImage = chunk.filter((r) => existing.has(r.code) && r.imageUrl)
+      .map((r) => ({ code: r.code, image_url: r.imageUrl, updated_at: now }));
+
+    if (toInsert.length) {
+      const { error } = await supabase.from('indubindu_fabrics').insert(toInsert);
+      if (error && !okTableMissing(error)) throw new Error(error.message);
+      result.created += toInsert.length;
+      result.newCodes.push(...toInsert.map((r) => r.code));
+    }
+    if (toUpdateImage.length) {
+      const { error } = await supabase.from('indubindu_fabrics').upsert(toUpdateImage, { onConflict: 'code' });
+      if (error && !okTableMissing(error)) throw new Error(error.message);
+      result.imagesUpdated += toUpdateImage.length;
+    }
+  }
+  return result;
+}
+
 // Backfill / metafield import: upsert per-product fabric requirements (keyed by catalog code).
 export async function upsertProductFabricRequirementsInDb(rows: Array<Record<string, any>>): Promise<number> {
   getSupabase();
@@ -4622,6 +4774,8 @@ export async function upsertProductFabricRequirementsInDb(rows: Array<Record<str
   if (!payload.length) return 0;
   const { error } = await supabase.from('indubindu_product_fabric_requirements').upsert(payload, { onConflict: 'product_code' });
   if (error && !okTableMissing(error)) throw new Error(error.message);
+  // Keep the materialized fabric -> products index (and used_by_count) in step with this write.
+  await syncFabricProductsIndex(payload);
   return payload.length;
 }
 

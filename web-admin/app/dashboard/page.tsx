@@ -240,12 +240,6 @@ type UserFormState = {
   isActive: boolean;
 };
 
-type FabricRuleForm = {
-  skuPrefix: string;
-  productName: string;
-  amountPerUnit: string;
-};
-
 const itemFreshness = (item: Pick<ItemRow, 'updatedAt' | 'createdAt' | 'stageTimeline'> | null | undefined) => {
   if (!item) return 0;
   const timeline = Array.isArray(item.stageTimeline) ? item.stageTimeline : [];
@@ -1087,12 +1081,6 @@ function DashboardPageContent() {
     bankId: '',
     isActive: true,
   });
-  const [fabricRules, setFabricRules] = useState<ProductFabricRule[]>([]);
-  const [fabricRuleForm, setFabricRuleForm] = useState<FabricRuleForm>({
-    skuPrefix: '',
-    productName: '',
-    amountPerUnit: '',
-  });
   const [workerProfile, setWorkerProfile] = useState<TeamUser | null>(null);
   const [editingProfileName, setEditingProfileName] = useState('');
   const [editingProfilePhone, setEditingProfilePhone] = useState('');
@@ -1142,6 +1130,7 @@ function DashboardPageContent() {
   const [fabricImageZoom, setFabricImageZoom] = useState<{ url: string; label: string } | null>(null);
   const [fabricImageEdit, setFabricImageEdit] = useState<{ code: string; url: string } | null>(null);
   const [fabricSyncingRules, setFabricSyncingRules] = useState(false);
+  const [fabricSyncingCatalog, setFabricSyncingCatalog] = useState(false);
   const [fabricSearch, setFabricSearch] = useState('');
   const [fabricPage, setFabricPage] = useState(1);
   const [wagesProductTypes, setWagesProductTypes] = useState<string[]>([]);
@@ -1399,6 +1388,20 @@ function DashboardPageContent() {
     }
   }, [stateId, showNotice, loadFabrics]);
 
+  // Pull new/changed fabrics from the Shopify "Fabrics" collection into the inventory (incremental).
+  const syncFabricsFromShopify = useCallback(async () => {
+    setFabricSyncingCatalog(true);
+    try {
+      const res = await apiPost<{ created: number; imagesUpdated: number }>('/api/fabric/sync-collection', {}, stateId);
+      showNotice('success', `Fabrics synced: ${res?.created || 0} new, ${res?.imagesUpdated || 0} updated.`, { durationMs: 3500 });
+      await loadFabrics();
+    } catch (err) {
+      showNotice('error', (err as Error).message || 'Failed to sync fabrics from Shopify.', { durationMs: 4500 });
+    } finally {
+      setFabricSyncingCatalog(false);
+    }
+  }, [stateId, showNotice, loadFabrics]);
+
   const fabricFiltered = useMemo(() => {
     const q = fabricSearch.trim().toLowerCase();
     return q ? fabricList.filter((f) => f.code.toLowerCase().includes(q)) : fabricList;
@@ -1626,7 +1629,6 @@ function DashboardPageContent() {
         mergedPayload = mergeFreshDashboardPayload(previous, data, dirtyOrderIds, dirtyItemIds, dirtyInventoryIds);
         return mergedPayload;
       });
-      setFabricRules(data.productFabricRules || []);
       if (auth?.user && !['admin', 'manager'].includes(auth.user.role)) {
         setTeamUsers([]);
         setTeamLoaded(false);
@@ -4140,67 +4142,6 @@ function DashboardPageContent() {
     return 'green';
   };
 
-  const saveFabricRule = async () => {
-    if (!ensureWritableState()) return;
-
-    const skuPrefix = String(fabricRuleForm.skuPrefix || '').trim();
-    const productName = String(fabricRuleForm.productName || '').trim();
-    const amountPerUnit = Number(fabricRuleForm.amountPerUnit || 0);
-
-    if ((!skuPrefix && !productName) || amountPerUnit <= 0) {
-      const message = 'Please enter SKU prefix or product name and set a valid usage amount.';
-      setError(message);
-      showNotice('error', message, { durationMs: 5000 });
-      return;
-    }
-
-    setSaving(true);
-    setError(null);
-    try {
-      const nextRules = await apiPatch<ProductFabricRule[]>('/api/fabric/config', {
-        rules: [
-          ...fabricRules,
-          {
-            id: `rule-${Date.now()}`,
-            skuPrefix: skuPrefix || undefined,
-            productName: productName || undefined,
-            amountPerUnit,
-            updatedAt: new Date().toISOString(),
-          },
-        ],
-      }, stateId);
-      setFabricRules(nextRules);
-      setFabricRuleForm({ skuPrefix: '', productName: '', amountPerUnit: '' });
-      showNotice('success', 'Fabric rule saved.');
-    } catch (err) {
-      const message = (err as Error).message || 'Unable to save fabric usage rule.';
-      setError(message);
-      showNotice('error', message, { durationMs: 5000 });
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const removeFabricRule = async (ruleId: string) => {
-    if (!ensureWritableState()) return;
-
-    setSaving(true);
-    setError(null);
-    try {
-      const nextRules = await apiPatch<ProductFabricRule[]>('/api/fabric/config', {
-        rules: fabricRules.filter((rule) => rule.id !== ruleId),
-      }, stateId);
-      setFabricRules(nextRules);
-      showNotice('success', 'Fabric rule removed.');
-    } catch (err) {
-      const message = (err as Error).message || 'Unable to remove fabric usage rule.';
-      setError(message);
-      showNotice('error', message, { durationMs: 5000 });
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const openOrderDetails = useCallback((orderId: string) => {
     // Do not seed the detail cache from a list row: after inventory routing, a list row can be older
     // than the just-mutated item/order and would flash `confirmed` before the live fetch arrives.
@@ -6506,6 +6447,9 @@ function DashboardPageContent() {
                     value={fabricSearch}
                     onChange={(event) => setFabricSearch(event.target.value)}
                   />
+                  <button type="button" className="ghost-btn" onClick={() => void syncFabricsFromShopify()} disabled={fabricSyncingCatalog}>
+                    {fabricSyncingCatalog ? 'Syncing fabrics…' : 'Sync fabrics'}
+                  </button>
                   <button type="button" className="ghost-btn" onClick={() => void refreshFabricRules()} disabled={fabricSyncingRules}>
                     {fabricSyncingRules ? 'Syncing rules…' : 'Sync fabric rules'}
                   </button>
@@ -7521,40 +7465,6 @@ function DashboardPageContent() {
                   <span>Code {fabric.code} • Left {fabric.amountLeft} m</span>
                 </div>
               ))}
-            </div>
-          </article>
-          <article className="panel inventory-panel inventory-rules-panel">
-            <h3>Product Fabric Usage Rules</h3>
-            <p className="rules-help">Set consumption per product type. Fabric is auto-selected by matching code suffix in SKU.</p>
-            <div className="control-row">
-              <input
-                placeholder="SKU prefix (optional)"
-                value={fabricRuleForm.skuPrefix}
-                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, skuPrefix: event.target.value }))}
-              />
-              <input
-                placeholder="Product name contains"
-                value={fabricRuleForm.productName}
-                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, productName: event.target.value }))}
-              />
-              <input
-                placeholder="Amount per unit (m)"
-                value={fabricRuleForm.amountPerUnit}
-                onChange={(event) => setFabricRuleForm((prev) => ({ ...prev, amountPerUnit: event.target.value }))}
-              />
-              <button className="solid-btn" onClick={() => void saveFabricRule()} disabled={saving || isShopifyReadOnly}>Add Rule</button>
-            </div>
-
-            <div className="stack-list">
-              {fabricRules.length ? fabricRules.map((rule) => {
-                return (
-                  <div key={rule.id} className="mini-row">
-                    <strong>{rule.skuPrefix || rule.productName}</strong>
-                    <span>{rule.amountPerUnit}m per unit</span>
-                    <button className="danger-btn" onClick={() => void removeFabricRule(rule.id)} disabled={saving || isShopifyReadOnly}>Remove</button>
-                  </div>
-                );
-              }) : <p className="empty-text">No fabric usage rules configured.</p>}
             </div>
           </article>
         </section>
