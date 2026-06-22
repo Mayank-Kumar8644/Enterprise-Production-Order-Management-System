@@ -3,7 +3,7 @@
 > Single source of truth for engineers/agents picking up this project. Built fresh from the
 > codebase (not copied from the old `InduBindu_AI_Context/INDUBINDU_FRESH_SESSION_CONTEXT_*.md`,
 > which is large and messy). Keep this lean: document what's non-obvious, not what the code
-> already says. Last refreshed: 2026-06-15 (see §32 — newest session).
+> already says. Last refreshed: 2026-06-22 (see §33 — newest session: No Fabric handling).
 
 ---
 
@@ -1856,3 +1856,36 @@ and products (products = 213 today, safe, but paged too so it can't silently tru
 grows). Verified against live data: with all 1779 variants read, `KS76B2942D` S/M/L compute to 10.
 **Lesson / audit follow-up:** any `.select('*')` on a table that can exceed 1000 rows must paginate —
 worth grepping for other unpaginated full-table reads on `indubindu_*` tables.
+
+## 33. Session 2026-06-22 — No Fabric handling (app flag → web remove/replace) (`150e712`, pushed)
+
+Lets the floor flag an item that has no fabric and lets the office resolve it, without touching Shopify.
+**No fabric pre-check anywhere** — stock may still go negative (deducted at `inCutting→readyForStitching`
+as before).
+
+- **Flag (app):** the view-only image-only user (`app/.../ViewOnlyScannerScreen.tsx`) gets a **No Fabric**
+  button under the product image → `POST /api/no-fabric` (auth `requireAuthenticated`, the same any-signed-in
+  identity that `/api/lookup-image` uses). The item moves to stage `noFabric`, is dropped from QR
+  (`qrGeneratedAt` cleared). If a cutter had already scanned it (OPEN `in*` timeline entry), that entry is
+  **removed Undo-Scan style (NOT closed)** so the wage trigger pays nothing and it never appears in earnings —
+  exactly the "cutter won't get paid" requirement.
+- **Resolve (web):** new **No Fabric** sub-tab in the Manufacturing section (`GET /api/no-fabric`,
+  `POST /api/no-fabric/resolve`). Admin/manager can **Remove** (item then behaves as if it never existed in
+  the order), **Replace** (edit SKU → a fresh NORMAL item created in the same order at `confirmed`+inventory
+  pending = Inventory Check, new barcode/QR, **same size**, and it deducts the NEW SKU's fabric at stitching —
+  behaves exactly like a normal item), or **Clear from List** (sets `raw.noFabricListDismissedAt` to hide
+  resolved rows). Resolved rows stay in the tab showing **Removed/Replaced** until cleared.
+- **Two new `WorkflowStage`s `noFabric` + `removed`** (migration `20260622140000_no_fabric_and_removed_stages.sql`,
+  applied live): added to the `enforce_order_item_assignment_integrity` null-worker list. `removed` is a
+  DISTINCT terminal stage (deliberately NOT `cancelled`) so it never triggers `worker_cancellation_notices`
+  compensation. `removed` is excluded from the dashboard payload buckets, the reconciliation ready-to-ship
+  `.every()`, and `allItemsDelivered`; `noFabric` is KEPT in reconciliation so an unresolved item legitimately
+  blocks the order from shipping until it's handled.
+- **Order detail page** shows ALL items incl. removed/replaced (separate fetch `getOrderDetailsFromDb`): the
+  old/removed item is tagged **Removed** with its history collapsed to a single "removed" entry; the
+  replacement item is tagged **Replaced** but keeps its real stage/progression. Helper `itemLifecycleBadge`.
+  Removed items don't inflate the order subtotal.
+- **Server fns** in `web-admin/src/lib/server/normalizedDb.ts`: `flagItemNoFabricInDb`,
+  `resolveNoFabricItemInDb`, `listNoFabricItemsFromDb`, `dismissNoFabricListItemsInDb`.
+- **App:** APK rebuilt to **1.8.3 (versionCode 12)** so the No Fabric button ships (points at the DO backend
+  via `EXPO_PUBLIC_API_URL`). Web changes deploy on push (Vercel + DO).
