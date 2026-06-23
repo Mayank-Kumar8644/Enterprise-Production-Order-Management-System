@@ -969,7 +969,7 @@ export default function OrderDetailsPage() {
                   <div className="order-detail-main">
                     <section className="order-detail-card">
                       <div className="shopify-section-head">
-                        <h3>{formatFulfillmentLabel(order.fulfillmentStatus)} ({groupedItems.length})</h3>
+                        <h3>{formatFulfillmentLabel(order.fulfillmentStatus)} ({groupedItems.filter((group) => !group.representativeItem.removed).length})</h3>
                       </div>
                       <div className="order-line-list">
                         {groupedItems.map((item) => (

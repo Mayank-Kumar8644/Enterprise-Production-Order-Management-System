@@ -2547,7 +2547,7 @@ export async function getDashboardPayloadFromDb(fallbackState: AppState) {
       totalOrders: stats?.totalOrders || orders.length,
       codPending: stats?.codPending || 0,
       prepaidPending: stats?.prepaidPending || 0,
-      inManufacturing: stats?.inManufacturing || orders.filter((order) => order.status === 'confirmed' || order.items.some((item: any) => !['pendingConfirmation', 'confirmed'].includes(String(item.currentStage || '')))).length,
+      inManufacturing: stats?.inManufacturing || orders.filter((order) => order.status === 'confirmed' || order.items.some((item: any) => !item.removed && !['pendingConfirmation', 'confirmed', 'removed'].includes(String(item.currentStage || '')))).length,
       readyToShip: stats?.readyToShip || 0,
       shipped: stats?.shipped || 0,
       delivered: stats?.delivered || 0,
@@ -3020,7 +3020,10 @@ export async function updateOrderInDb(orderId: string, payload: Record<string, a
           const currentRaw = item.raw && typeof item.raw === 'object' && !Array.isArray(item.raw) ? item.raw : {};
           const timeline = Array.isArray(currentRaw.stageTimeline) ? [...currentRaw.stageTimeline] : [];
           const itemStatus = normalizeText(item.workflow_status || currentRaw.workflowStatus || currentRaw.currentStage);
-          if (itemStatus !== 'cancelled' && itemStatus !== 'delivered') {
+          // Never sweep removed/replaced or No-Fabric items into confirm/ship/deliver/cancel. A removed
+          // item is out of the order (shipping it would un-remove it); a noFabric item is unresolved
+          // (must not be shipped/delivered). Leave both exactly as-is so order actions ignore them.
+          if (itemStatus !== 'cancelled' && itemStatus !== 'delivered' && itemStatus !== 'removed' && itemStatus !== 'noFabric' && currentRaw.removed !== true) {
             if (action === 'cancel') {
               // Items that were in active-work stages were already handled above by the
               // compensation code (they already have workflow_status='cancelled' and the

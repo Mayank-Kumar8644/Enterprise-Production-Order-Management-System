@@ -846,7 +846,12 @@ const BulkStatusIndicator = ({ status, error }: { status?: 'processing' | 'succe
 };
 
 const getShipmentSummary = (order: OrderRow) => {
-  const items = Array.isArray(order.items) ? order.items : [];
+  // Removed/replaced(old) items are out of the order — exclude them from EVERY shipment count (ready,
+  // active, total, shipped). Otherwise a single-item order whose item was replaced reads as "1 of 2 →
+  // partially ready" because the dead removed row is still counted. The replacement (a normal item) and
+  // any noFabric item (legitimately not-ready, so it keeps the order partial) are kept.
+  const items = (Array.isArray(order.items) ? order.items : [])
+    .filter((item) => !(item as any).removed && String(item.currentStage || item.workflowStatus || '').trim() !== 'removed');
   const orderStatus = String(order.status || '').trim();
   const terminalOrder = TERMINAL_ORDER_STATUSES.has(orderStatus);
   const normalizeShipmentStage = (item: ItemRow) => {
@@ -2212,7 +2217,10 @@ function DashboardPageContent() {
 
   const hasPendingInventoryDecision = useMemo(() => {
     if (!activeOrder) return false;
-    return activeOrder.items.some((item) => typeof item.inventoryUsed !== 'boolean');
+    // Ignore removed/replaced(old) items — only live items can need an inventory decision.
+    return activeOrder.items.some((item) => !(item as any).removed
+      && String(item.currentStage || item.workflowStatus || '') !== 'removed'
+      && typeof item.inventoryUsed !== 'boolean');
   }, [activeOrder]);
 
   useEffect(() => {
@@ -2719,7 +2727,9 @@ function DashboardPageContent() {
       qcDecisionCount: 0,
       qcRejectedCount: 0,
     };
-    const allItems = payload.allOrders.flatMap((order) => order.items);
+    // Exclude removed/replaced(old) items from product metrics — they were never produced.
+    const allItems = payload.allOrders.flatMap((order) => order.items)
+      .filter((item) => !(item as any).removed && String(item.currentStage || item.workflowStatus || '') !== 'removed');
     const byProduct = new Map<string, number>();
     allItems.forEach((item) => {
       byProduct.set(item.productName, (byProduct.get(item.productName) || 0) + 1);
