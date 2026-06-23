@@ -2,16 +2,9 @@
   "title": "InduBindu Knowledge Base",
   "description": "Cited answers and context for the InduBindu project.",
   "sources": [
-    "README.md",
-    "jules-solns-part2.md",
-    "InduBindu_AI_Context",
-    "indu_bindu_react_native_plan.md",
-    "web-admin/README.md",
-    "WAGES_EXPLANATION.md",
-    "app/src/constants/wages_table.md",
-    "app/supabase/SHOPIFY_CREDENTIALS_SETUP.md"
+    "."
   ],
-  "ignore": ["node_modules", ".git", ".answerloom", "dist"],
+  "ignore": ["node_modules", ".git", ".answerloom", "dist", ".venv", "venv", "build"],
   "questions": [
     "How are wages calculated?",
     "What is the stitching wage for a Kurta Set?",
