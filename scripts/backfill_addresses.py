@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
+import os
 """
 Backfill missing address/pincode from shopify-cache web state into indubindu_orders postgres table.
 """
 import requests, json, sys
 
 URL = 'https://pxhotzevcvzqeapyxwig.supabase.co'
-KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4aG90emV2Y3Z6cWVhcHl4d2lnIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NjI0MjAxMCwiZXhwIjoyMDkxODE4MDEwfQ.7MxuuPrDfy4eeZJoNJCR-jZAXLK1c0SxMQa3Em7-JkA'
+KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
 HEADERS = {'apikey': KEY, 'Authorization': f'Bearer {KEY}', 'Content-Type': 'application/json', 'Prefer': 'return=minimal'}
 
 print("Loading shopify-cache web state...")

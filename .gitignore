@@ -32,6 +32,9 @@ bulk-exports/
 **/*.env.*
 **/scripts/*.mjs
 **/scratch/*.mjs
+# Throwaway/ad-hoc query & debug scripts — never commit (they tend to hardcode keys)
+scratch/
+**/*.service-key.*
 jules*.md
 
 # Old/messy session context — superseded by Organized_Context.md

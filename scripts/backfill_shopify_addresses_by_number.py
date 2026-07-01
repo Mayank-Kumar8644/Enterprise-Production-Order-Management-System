@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 """
 Backfill addresses by searching for Order Numbers in Shopify.
 Queries Shopify for each order number missing address.
@@ -6,7 +7,7 @@ Queries Shopify for each order number missing address.
 import requests, json, time
 
 SUPABASE_URL = 'https://pxhotzevcvzqeapyxwig.supabase.co'
-SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4aG90emV2Y3Z6cWVhcHl4d2lnIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NjI0MjAxMCwiZXhwIjoyMDkxODE4MDEwfQ.7MxuuPrDfy4eeZJoNJCR-jZAXLK1c0SxMQa3Em7-JkA'
+SERVICE_KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
 PREVIEW_URL = f'{SUPABASE_URL}/functions/v1/shopify-preview'
 PREVIEW_HEADERS = {'Authorization': f'Bearer {SERVICE_KEY}'}
 

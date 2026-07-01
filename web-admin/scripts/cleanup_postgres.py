@@ -1,9 +1,10 @@
+import os
 import requests
 import json
 import re
 
 URL = "https://pxhotzevcvzqeapyxwig.supabase.co"
-KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4aG90emV2Y3Z6cWVhcHl4d2lnIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NjI0MjAxMCwiZXhwIjoyMDkxODE4MDEwfQ.7MxuuPrDfy4eeZJoNJCR-jZAXLK1c0SxMQa3Em7-JkA"
+KEY = os.environ['SUPABASE_SERVICE_ROLE_KEY']
 
 headers = {
     "apikey": KEY,
