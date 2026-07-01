@@ -43,7 +43,39 @@ const corsHeaders = {
 };
 
 const supabaseUrl = String(Deno.env.get('SUPABASE_URL') || '').trim().replace(/\/+$/, '');
-const supabaseServiceKey = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
+
+// Resolve a Supabase secret/service key that survives revocation of the Legacy HS256 signing key.
+// Preference order:
+//   1. SERVICE_ROLE_SECRET_KEY  - a custom (non-reserved) secret you set to the new `sb_secret_...` key.
+//   2. SUPABASE_SECRET_KEYS      - reserved dict Supabase auto-provides with the new secret API keys.
+//   3. SUPABASE_SERVICE_ROLE_KEY - DEPRECATED legacy key (auto-injected; dies when Legacy HS256 is revoked).
+// The legacy fallback keeps this working today; set (1) and redeploy before revoking HS256.
+const resolveSupabaseSecretKey = (): string => {
+  const explicit = String(Deno.env.get('SERVICE_ROLE_SECRET_KEY') || '').trim();
+  if (explicit) return explicit;
+
+  const raw = String(Deno.env.get('SUPABASE_SECRET_KEYS') || '').trim();
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      const values: string[] = [];
+      const push = (v: unknown) => {
+        if (typeof v === 'string') values.push(v);
+        else if (v && typeof v === 'object') {
+          const o = v as Record<string, unknown>;
+          [o.api_key, o.secret, o.key, o.value].forEach((x) => { if (typeof x === 'string') values.push(x); });
+        }
+      };
+      if (Array.isArray(parsed)) parsed.forEach(push);
+      else if (parsed && typeof parsed === 'object') Object.values(parsed).forEach(push);
+      const trimmed = values.map((x) => String(x || '').trim()).filter(Boolean);
+      return trimmed.find((x) => x.startsWith('sb_secret_')) || trimmed[0] || '';
+    } catch { /* not JSON — ignore and fall through */ }
+  }
+
+  return String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
+};
+const supabaseServiceKey = resolveSupabaseSecretKey();
 const credentialsTable = String(Deno.env.get('SHOPIFY_CREDENTIALS_TABLE') || 'indubindu_shopify_credentials').trim();
 const envShopifyApiVersion = Deno.env.get('SHOPIFY_API_VERSION')?.trim() || '2026-01';
 const envShopDomain = normalizeDomain(Deno.env.get('SHOPIFY_SHOP_DOMAIN'));
