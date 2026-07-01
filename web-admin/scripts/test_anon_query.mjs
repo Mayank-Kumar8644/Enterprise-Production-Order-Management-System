@@ -1,8 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
 
 const supabaseUrl = "https://pxhotzevcvzqeapyxwig.supabase.co";
-// ANON KEY (used by the mobile app)
-const anonKey = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InB4aG90emV2Y3Z6cWVhcHl4d2lnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYyNDIwMTAsImV4cCI6MjA5MTgxODAxMH0.MjR7z6cvQDH7T9hIW_t-6H_iYp-apbQVhLiGwQYdzHA";
+// ANON KEY (used by the mobile app) — read from env, never hardcode
+const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || "";
 
 const supabase = createClient(supabaseUrl, anonKey);
 
